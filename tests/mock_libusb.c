@@ -67,6 +67,14 @@ libusb_device *libusb_get_device(libusb_device_handle *dev_handle) {
   return dev_handle ? dev_handle->dev : NULL;
 }
 
+int libusb_get_device_descriptor(libusb_device *dev,
+                                 struct libusb_device_descriptor *desc) {
+  if (!dev)
+    return LIBUSB_ERROR_NO_DEVICE;
+  *desc = (struct libusb_device_descriptor){0};
+  return LIBUSB_SUCCESS;
+}
+
 uint8_t libusb_get_bus_number(libusb_device *dev) {
   return dev ? dev->bus : 0;
 }

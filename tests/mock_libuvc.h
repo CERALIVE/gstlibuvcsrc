@@ -169,6 +169,8 @@ void mock_uvc_set_device_descriptor(int idx, uint16_t vid, uint16_t pid,
  * -1 if none has been opened since mock_uvc_reset(). Lets a selection test prove
  * which device a given index selector resolved to. */
 int mock_uvc_opened_device_index(void);
+/* Per-camera mask of attempted USB string descriptor opens. */
+uint32_t mock_uvc_descriptor_open_mask(void);
 
 /* Pixel format the feeder crafts and uvc_get_format_descs() advertises. */
 void mock_uvc_set_frame_format(enum uvc_frame_format format);

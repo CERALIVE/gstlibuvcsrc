@@ -16,7 +16,20 @@
 
 **Disconnect detection (always on):** When the UVC device is unplugged mid-stream, libuvc stops delivering frames silently — in callback mode it does **not** invoke the callback with a NULL frame, it simply goes quiet (Task 4 spike). `create()` therefore infers a disconnect from sustained silence: it counts consecutive `g_async_queue_timeout_pop` timeouts (each `TIMEOUT_DURATION` = 1 s), and after `DISCONNECT_TIMEOUT_COUNT` (5) in a row — i.e. ~5 s with no frame — it treats the device as gone. The counter resets on every real frame and in `start()`, so an isolated gap never trips it. On a confirmed disconnect with `reconnect=false` (the default), it posts `GST_ELEMENT_ERROR(RESOURCE, READ)` and returns `GST_FLOW_ERROR`; downstream (cerastream) handles the error.
 
-**Reconnect (opt-in, default off):** With the `reconnect` property set to `true`, a confirmed disconnect first triggers an in-element reconnect before any error is posted. The path uses the spike's verified **native** teardown — `uvc_stop_streaming()` → `uvc_close()` → `uvc_unref_device()` (the callback thread joins cleanly and the libusb handle is closed exactly once) — then re-enumerates and re-resolves the `index` selector against a fresh device list (bus/address can change across a replug; a `vid:pid`/`serial:` selector survives it, a `bus:`/ordinal one may resolve to a different device), reopens, re-runs `uvc_get_stream_ctrl_format_size` with the negotiated geometry, and restarts streaming. Retries use bounded exponential backoff (1, 2, 4, 8, 16 s; `RECONNECT_MAX_RETRIES` = 5); the backoff is interruptible so a state change to NULL/PAUSED tears down promptly. If every retry is exhausted, it falls back to the disconnect error above. On success the IDR gate and PTS baseline are re-armed so the resumed stream waits for a fresh IDR.
+**Reconnect (opt-in, default off):** When `reconnect=true`, a confirmed
+disconnect first triggers an in-element reconnect. The native teardown runs
+`uvc_stop_streaming()` → `uvc_close()` → `uvc_unref_device()` and closes the
+libusb handle once. Legacy selectors then re-resolve `index` on a fresh list.
+After reopening, the element negotiates the same geometry and restarts
+streaming. The 1, 2, 4, 8, and 16 s backoffs are interruptible; exhausting
+them falls through to the disconnect error. A successful reopen re-arms
+the IDR gate and PTS baseline.
+
+**Exact `bus:` sessions:** Unlike the legacy selectors, reconnect and soft
+USB reset retry the bus/address from Start without consulting the current
+`index` property or falling back to another selector. Deep sysfs port recovery
+is not used for this mode; it could act on a different occupant of the port.
+The engine must re-resolve and admit a fresh Start once the address changes.
 
 **Critical teardown constraint:** `force_usb_release()` must NOT be called before `uvc_close()` — including on the reconnect path. The spike proved `force_usb_release()` + `uvc_close()` double-closes the libusb handle. The element's teardown (in `stop()` and reconnect) lets `uvc_close()` own the single `libusb_close()` call; `force_usb_release()` only drops interface claims on the still-open handle.
 

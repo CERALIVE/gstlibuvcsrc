@@ -8,8 +8,7 @@ project('libuvch264src', 'c',
 
 # Strict ISO C11 (-std=c11) hides the _DEFAULT_SOURCE/_GNU_SOURCE feature macros
 # the compiler-default dialect enabled implicitly. Without them POSIX usleep()
-# and the struct timeval embedded in <linux/videodev2.h> (used by the V4L2
-# capability probe) become incomplete/implicit and fail to compile. Define
+# is hidden. Define
 # _GNU_SOURCE so the pinned c11 standard matches the GNU-extension behaviour the
 # sibling CMake test build already relies on (CMAKE_C_STANDARD 11 +
 # CMAKE_C_EXTENSIONS ON == -std=gnu11).

@@ -289,6 +289,7 @@ typedef struct
   gint open_count;
   gint buffers_after;
   gboolean errored;
+  gboolean exact_bus;
 } WedgeResult;
 
 static void
@@ -308,6 +309,12 @@ run_wedge_scenario (gint hook_status, gboolean replug_heals,
 
   GstElement *src = NULL;
   GstElement *pipeline = build_pipeline (&src);
+  if (out->exact_bus) {
+    mock_uvc_set_device_count (2);
+    mock_uvc_set_device_descriptor (0, 0x2222, 0x1001, "123456789ABCDEF", 1, 7);
+    mock_uvc_set_device_descriptor (1, 0x2222, 0x1001, "123456789ABCDEF", 3, 7);
+    g_object_set (src, "index", "bus:3:7", NULL);
+  }
   /* reconnect stays FALSE: the recovery under test must not need the opt-in. */
   if (!auto_port_reset)
     g_object_set (src, "auto-port-reset", FALSE, NULL);
@@ -359,7 +366,7 @@ run_wedge_scenario (gint hook_status, gboolean replug_heals,
 
 GST_START_TEST (test_wedged_device_reset_recovers)
 {
-  WedgeResult res;
+  WedgeResult res = {0};
   run_wedge_scenario (0 /* LIBUSB_SUCCESS */ , TRUE, TRUE, &res);
 
   fail_unless (res.reset_calls == 1,
@@ -377,9 +384,22 @@ GST_START_TEST (test_wedged_device_reset_recovers)
 
 GST_END_TEST;
 
+GST_START_TEST (test_bus_reset_recovers_without_descriptor_opens)
+{
+  WedgeResult res = {.exact_bus = TRUE};
+  run_wedge_scenario (LIBUSB_SUCCESS, TRUE, TRUE, &res);
+  fail_unless (res.reset_calls == 1 && !res.errored && res.buffers_after >= 5,
+      "reset must restore camera B's frames");
+  fail_unless (mock_uvc_open_attempt_count () == 2 &&
+      mock_uvc_opened_device_index () == 1 && mock_uvc_descriptor_open_mask () == 0,
+      "start, negotiation and reset must only open camera B at its exact address");
+}
+
+GST_END_TEST;
+
 GST_START_TEST (test_wedged_device_reset_is_one_shot)
 {
-  WedgeResult res;
+  WedgeResult res = {0};
   /* The reset succeeds but the device stays silent, so no frame ever re-arms the
    * one-shot. The element must give up and report the disconnect rather than
    * resetting the port in a loop. */
@@ -397,7 +417,7 @@ GST_END_TEST;
 
 GST_START_TEST (test_absent_device_reset_fails_through)
 {
-  WedgeResult res;
+  WedgeResult res = {0};
   /* LIBUSB_ERROR_NO_DEVICE: the device really is gone, so the port reset cannot
    * happen. This is the negative control — the recovery must not swallow, delay
    * past its single attempt, or otherwise mask a genuine unplug. */
@@ -416,7 +436,7 @@ GST_END_TEST;
 
 GST_START_TEST (test_wedged_device_auto_port_reset_disabled)
 {
-  WedgeResult res;
+  WedgeResult res = {0};
   /* The opt-out must skip the reset entirely and use the existing disconnect
    * error path. The default path above intentionally remains unset/TRUE. */
   run_wedge_scenario (0 /* LIBUSB_SUCCESS */ , FALSE, FALSE, &res);
@@ -1474,6 +1494,51 @@ record_and_skip_backoff (GstLibuvcH264Src * self, gint attempt, guint backoff_s)
   return 0;
 }
 
+/* Same port and placeholder serial, but the USB address may change. The
+ * distinct peer shares the serial and the requested address on another bus. */
+GST_START_TEST (test_bus_reconnect_stays_at_original_locator)
+{
+  for (guint address_changed = 0; address_changed < 2; address_changed++) {
+    mock_uvc_reset ();
+    mock_uvc_set_device_count (2);
+    mock_uvc_set_device_descriptor (0, 0x2222, 0x1001, "123456789ABCDEF", 1, 7);
+    mock_uvc_set_device_descriptor (1, 0x2222, 0x1001, "123456789ABCDEF", 3, 7);
+    GstLibuvcH264Src *self = g_object_new (GST_TYPE_LIBUVC_H264_SRC,
+        "index", "bus:3:7", NULL);
+    GstBaseSrc *src = GST_BASE_SRC (self);
+    GstBaseSrcClass *klass = GST_BASE_SRC_GET_CLASS (src);
+    fail_unless (klass->start (src) && mock_uvc_opened_device_index () == 1,
+        "the exact start must open camera 1");
+    self->frame_format = UVC_FRAME_FORMAT_H264;
+    self->negotiated_width = 1920;
+    self->negotiated_height = 1080;
+    self->negotiated_framerate = 30;
+
+    if (address_changed) {
+      mock_uvc_set_device_descriptor (1, 0x2222, 0x1001, "123456789ABCDEF", 3, 8);
+      /* Changing the property is not authorization to redirect recovery. */
+      g_object_set (src, "index", "serial:123456789ABCDEF", NULL);
+    }
+    recorded_backoff_count = 0;
+    gst_libuvc_h264_src_set_reconnect_backoff_hook (record_and_skip_backoff);
+    gboolean reopened = gst_libuvc_h264_src_reconnect (self);
+    gst_libuvc_h264_src_set_reconnect_backoff_hook (NULL);
+    klass->stop (src);
+    gst_object_unref (self);
+
+    fail_unless (reopened == !address_changed &&
+        mock_uvc_open_attempt_count () == (address_changed ? 1 : 2) &&
+        mock_uvc_opened_device_index () == 1,
+        "recovery must open only the original locator (address_changed=%u)",
+        address_changed);
+    fail_unless (mock_uvc_descriptor_open_mask () == 0,
+        "exact start/reconnect attempted descriptor opens (mask %#x)",
+        mock_uvc_descriptor_open_mask ());
+  }
+}
+
+GST_END_TEST;
+
 GST_START_TEST (test_reconnect_backoff_sequence)
 {
   mock_uvc_reset ();
@@ -1618,11 +1683,13 @@ reconnect_suite (void)
   TCase *tc_recon = tcase_create ("reconnect_resume");
   tcase_set_timeout (tc_recon, 60);
   tcase_add_test (tc_recon, test_reconnect_resume);
+  tcase_add_test (tc_recon, test_bus_reconnect_stays_at_original_locator);
   suite_add_tcase (s, tc_recon);
 
   TCase *tc_wedge = tcase_create ("wedged_device_reset_recovers");
   tcase_set_timeout (tc_wedge, 60);
   tcase_add_test (tc_wedge, test_wedged_device_reset_recovers);
+  tcase_add_test (tc_wedge, test_bus_reset_recovers_without_descriptor_opens);
   suite_add_tcase (s, tc_wedge);
 
   TCase *tc_wedge_once = tcase_create ("wedged_device_reset_is_one_shot");

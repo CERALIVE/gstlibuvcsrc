@@ -8,7 +8,6 @@
 | NAL parsing / PTS / frame callback | `libuvch264src/src/frame_pipeline.c` |
 | Access-unit aggregation (`alignment=au`) | `libuvch264src/src/frame_pipeline.c` → `split_access_units()` |
 | PTZ probe/set + control socket | `libuvch264src/src/ptz_control.c` |
-| USB teardown + V4L2 probe | `libuvch264src/src/uvc_device.c` |
 | Wedged-device USB port-reset recovery | `libuvch264src/src/gstlibuvch264src.c` → `gst_libuvc_h264_src_reset_silent_device()` |
 | Deep USB recovery rung (post-reset `error -71`) | `libuvch264src/src/usb_port_recovery.c`; ladder position in `gstlibuvch264src.c` → `gst_libuvc_h264_src_deep_recovery()` |
 | SPS/PPS cache | `libuvch264src/src/spspps_cache.c` |
