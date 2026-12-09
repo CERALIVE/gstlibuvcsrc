@@ -22,6 +22,8 @@ struct _GstLibuvcH264Src {
   uvc_context_t *uvc_ctx;
   uvc_device_t *uvc_dev;
   uvc_device_handle_t *uvc_devh;
+  gboolean exact_bus_session;
+  guint8 selected_bus, selected_address;
   uvc_stream_ctrl_t uvc_ctrl;
   enum uvc_frame_format frame_format;
   gint negotiated_width;

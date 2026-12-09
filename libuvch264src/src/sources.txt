@@ -1,5 +1,4 @@
 gstlibuvch264src.c
-uvc_device.c
 frame_pipeline.c
 ptz_control.c
 spspps_cache.c

@@ -14,7 +14,6 @@ gstlibuvcsrc/
 │   │   ├── spspps_cache.{c,h}          # SPS/PPS/VPS disk cache (path safety, resolution key)
 │   │   ├── spspps_path.h               # Pure path-builder (no GObject dep, unit-testable)
 │   │   ├── ptz_control.{c,h}           # PTZ probe/set helpers + control socket bind/unbind/thread
-│   │   ├── uvc_device.{c,h}      # USB teardown helper + V4L2 capability probe
 │   │   ├── quirks.{c,h}                 # Generic table-driven pixel-rate limits and caps filtering; injectable test rows
 │   │   └── usb_port_recovery.{c,h}      # deep USB recovery: device `authorized` / port `disable` rung (no GObject, no libuvc, sysfs-root parameterized)
 │   ├── docs/notes/

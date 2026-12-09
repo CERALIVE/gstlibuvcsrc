@@ -48,7 +48,9 @@ The entire ctest suite is **mock-backed** — `tests/mock_libuvc.c` stands in fo
 **The suite does NOT prove (requires real hardware — out of scope here):**
 - Actual USB enumeration, `uvc_open()`/streaming against a physical DJI/UVC camera, real bandwidth at a given `max-payload`, or real PTZ motion on a device.
 - Whether a given camera actually emits multi-slice pictures or Access Unit Delimiters. The AU-alignment cases prove the element's grouping POLICY against crafted bitstreams; which shape a real DJI/UVC device puts on the wire at 1080p30 vs 2160p30 comes only from a board capture.
-- The V4L2 `VIDIOC_TRY_FMT` probe result for a real `/dev/videoN` (the test only asserts the probe is non-fatal when the node is absent).
+- Whether the installed libusb/kernel can enumerate with a real stuck camera.
+  The mock verifies that exact USB start, negotiation and recovery do not open
+  devices for USB strings. Both retained V4L2 start tests assert zero V4L2 opens.
 - Mid-stream physical replug/reconnect timing (the backoff schedule is asserted via a test hook, not a real unplug).
 - Real reset-to-advancing-frames timing. The mock pins the readiness POLICY (poll, reopen, require a frame, honour the bound) via the `MOCK_UVC_FRAME_SILENT` mode and the reset/poll hooks; the actual recovery duration on hardware comes only from `tests/board/wedge-recovery.sh`.
 

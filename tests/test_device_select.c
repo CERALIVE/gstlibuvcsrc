@@ -188,16 +188,15 @@ GST_START_TEST (test_device_restart_leak)
 
 GST_END_TEST;
 
-/* Three mock devices with distinct descriptors so each selector form resolves to
- * exactly one of them. */
+/* Bus, address, and serial are independent; two cameras share a serial. */
 static void
 configure_three_devices (void)
 {
   mock_uvc_reset ();
   mock_uvc_set_device_count (3);
-  mock_uvc_set_device_descriptor (0, 0x1111, 0x1001, "CAM-A", 1, 5);
-  mock_uvc_set_device_descriptor (1, 0x2222, 0x2002, "CAM-B", 3, 7);
-  mock_uvc_set_device_descriptor (2, 0xabcd, 0x3003, "CAM-C", 2, 4);
+  mock_uvc_set_device_descriptor (0, 0x1111, 0x1001, "123456789ABCDEF", 1, 7);
+  mock_uvc_set_device_descriptor (1, 0x2222, 0x2002, "123456789ABCDEF", 3, 7);
+  mock_uvc_set_device_descriptor (2, 0xabcd, 0x3003, "CAM-C", 3, 4);
 }
 
 /* Drive to PAUSED and report which enumerated device start() opened. Tears down
@@ -215,17 +214,18 @@ open_selected_device (GstElement * pipeline, gboolean * out_failed)
 
 GST_START_TEST (test_device_selector)
 {
-  const struct { const gchar *sel; int expect; } ok[] = {
-    { "0", 0 },                /* bare ordinal — cerastream's backward-compat path */
-    { "1", 1 },
-    { "2", 2 },
-    { "2222:2002", 1 },
-    { "abcd:3003", 2 },
-    { "ABCD:3003", 2 },        /* hex selector is case-insensitive */
-    { "serial:CAM-A", 0 },
-    { "serial:CAM-C", 2 },
-    { "bus:3:7", 1 },
-    { "bus:2:4", 2 },
+  const struct { const gchar *sel; int expect; uint32_t descriptors; } ok[] = {
+    { NULL, 0, 7 },
+    { "0", 0, 7 },
+    { "1", 1, 7 },
+    { "2", 2, 7 },
+    { "2222:2002", 1, 7 },
+    { "abcd:3003", 2, 7 },
+    { "ABCD:3003", 2, 7 },        /* hex selector is case-insensitive */
+    { "serial:123456789ABCDEF", 0, 7 }, /* legacy duplicate: first match */
+    { "serial:CAM-C", 2, 7 },
+    { "bus:3:7", 1, 0 },        /* same address as 0; same bus as 2 */
+    { "bus:3:4", 2, 0 },
   };
 
   for (gsize i = 0; i < G_N_ELEMENTS (ok); i++) {
@@ -234,11 +234,18 @@ GST_START_TEST (test_device_selector)
     gboolean failed = FALSE;
     int opened = open_selected_device (pipeline, &failed);
     gst_object_unref (pipeline);
+    const gchar *label = ok[i].sel != NULL ? ok[i].sel : "(default)";
 
-    fail_if (failed, "selector \"%s\": start() failed unexpectedly", ok[i].sel);
+    fail_if (failed, "selector \"%s\": start() failed unexpectedly", label);
     fail_unless (opened == ok[i].expect,
-        "selector \"%s\": opened device %d, expected %d", ok[i].sel, opened,
+        "selector \"%s\": opened device %d, expected %d", label, opened,
         ok[i].expect);
+    fail_unless (mock_uvc_open_attempt_count () == 1 &&
+        mock_uvc_descriptor_open_mask () == ok[i].descriptors,
+        "selector \"%s\": saw %d capture attempts and descriptor-open mask %#x; "
+        "expected one attempt and mask %#x", label,
+        mock_uvc_open_attempt_count (), mock_uvc_descriptor_open_mask (),
+        ok[i].descriptors);
   }
 
   /* A selector matching no enumerated device is a fatal RESOURCE/NOT_FOUND, not a
@@ -263,6 +270,9 @@ GST_START_TEST (test_device_selector)
 
     fail_unless (matched, "selector \"%s\": expected RESOURCE/NOT_FOUND",
         no_match[i]);
+    fail_unless (mock_uvc_open_attempt_count () == 0 &&
+        mock_uvc_descriptor_open_mask () == (g_str_has_prefix (no_match[i], "bus:") ? 0 : 7),
+        "selector \"%s\": unexpected native open during failed start", no_match[i]);
   }
 }
 

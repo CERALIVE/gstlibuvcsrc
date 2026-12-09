@@ -1,82 +1,72 @@
-/*
- * Tests for gst_libuvc_h264_src_v4l2_probe().
- *
- * Two ctest suites dispatched by argv[1]:
- *
- *   probe    (v4l2_probe)          probe runs without crashing on any index
- *   nonfatal (v4l2_probe_nonfatal) absent /dev/video node is non-fatal
- */
+/* Observe attempts even if /dev/videoN is absent; never open a host camera. */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <gst/check/gstcheck.h>
+#include <gst/base/gstbasesrc.h>
+#include "gstlibuvch264src.h"
+#include "mock_libuvc.h"
 
-#include <stdio.h>
-#include <string.h>
-#include <gst/gst.h>
-#include "../libuvch264src/src/uvc_device.h"
+static guint video_opens;
+static int rejection;
 
-/* uvc_device.c uses GST_DEBUG_OBJECT via GST_CAT_DEFAULT which resolves to
- * gst_libuvc_h264_src_debug. Normally defined in gstlibuvch264src.c; define
- * it here so this standalone test links without pulling in the full element. */
-GST_DEBUG_CATEGORY(gst_libuvc_h264_src_debug);
+int __real_open(const char *path, int flags, ...);
 
-static int g_failures;
-
-#define CHECK(cond, msg)                                                       \
-    do {                                                                       \
-        if (cond) {                                                            \
-            printf("  ok   - %s\n", msg);                                      \
-        } else {                                                               \
-            printf("  FAIL - %s\n", msg);                                      \
-            g_failures++;                                                      \
-        }                                                                      \
-    } while (0)
-
-static int run_probe(void) {
-    GstElement *pipeline = gst_pipeline_new(NULL);
-
-    gst_libuvc_h264_src_v4l2_probe(pipeline, 0);
-    CHECK(1, "probe index 0 returns without crash");
-
-    gst_libuvc_h264_src_v4l2_probe(pipeline, 999);
-    CHECK(1, "probe index 999 returns without crash");
-
-    gst_object_unref(pipeline);
-    return g_failures;
+int __wrap_open(const char *path, int flags, ...) {
+  if (g_str_has_prefix(path, "/dev/video")) {
+    video_opens++;
+    errno = rejection;
+    return -1;
+  }
+  if (flags & O_CREAT) {
+    va_list args;
+    va_start(args, flags);
+    int mode = va_arg(args, int);
+    va_end(args);
+    return __real_open(path, flags, mode);
+  }
+  return __real_open(path, flags);
 }
 
-static int run_nonfatal(void) {
-    GstElement *pipeline = gst_pipeline_new(NULL);
-
-    gst_libuvc_h264_src_v4l2_probe(pipeline, 9999);
-    CHECK(1, "absent V4L2 node is non-fatal");
-
-    gst_object_unref(pipeline);
-    return g_failures;
+static void start_without_video_node(const gchar *selector, int node_error,
+                                     int selected_index) {
+  mock_uvc_reset();
+  mock_uvc_set_device_count(2);
+  mock_uvc_set_device_descriptor(0, 0x2222, 0x1001, "123456789ABCDEF", 1, 7);
+  mock_uvc_set_device_descriptor(1, 0x2222, 0x1001, "123456789ABCDEF", 3, 7);
+  rejection = node_error;
+  video_opens = 0;
+  GstBaseSrc *src = g_object_new(GST_TYPE_LIBUVC_H264_SRC, NULL);
+  if (selector)
+    g_object_set(src, "index", selector, NULL);
+  GstBaseSrcClass *klass = GST_BASE_SRC_GET_CLASS(src);
+  gboolean started = klass->start(src);
+  klass->stop(src);
+  gst_object_unref(src);
+  fail_unless(started && mock_uvc_opened_device_index() == selected_index,
+              "selected USB camera %d must open", selected_index);
+  fail_unless(video_opens == 0, "attempted %u V4L2 node opens", video_opens);
 }
 
-int main(int argc, char **argv) {
-    gst_init(NULL, NULL);
-    GST_DEBUG_CATEGORY_INIT(gst_libuvc_h264_src_debug, "libuvch264src", 0,
-                            "libuvch264src element");
-
-    if (argc < 2) {
-        fprintf(stderr, "usage: %s <probe|nonfatal>\n", argv[0]);
-        gst_deinit();
-        return 2;
-    }
-
-    int failures;
-    if (strcmp(argv[1], "probe") == 0) {
-        printf("v4l2_probe:\n");
-        failures = run_probe();
-    } else if (strcmp(argv[1], "nonfatal") == 0) {
-        printf("v4l2_probe_nonfatal:\n");
-        failures = run_nonfatal();
-    } else {
-        fprintf(stderr, "unknown suite: %s\n", argv[1]);
-        gst_deinit();
-        return 2;
-    }
-
-    printf("%s: %d failure(s)\n", argv[1], failures);
-    gst_deinit();
-    return failures == 0 ? 0 : 1;
+GST_START_TEST(test_exact_usb_does_not_open_video_node)
+{
+  start_without_video_node("bus:3:7", EACCES, 1);
 }
+GST_END_TEST;
+
+GST_START_TEST(test_default_usb_does_not_need_video_node)
+{
+  start_without_video_node(NULL, ENOENT, 0);
+}
+GST_END_TEST;
+
+static Suite *v4l2_probe_suite(void) {
+  Suite *suite = suite_create("capture-without-v4l2-probe");
+  TCase *tc = tcase_create("start");
+  tcase_add_test(tc, test_exact_usb_does_not_open_video_node);
+  tcase_add_test(tc, test_default_usb_does_not_need_video_node);
+  suite_add_tcase(suite, tc);
+  return suite;
+}
+
+GST_CHECK_MAIN(v4l2_probe);

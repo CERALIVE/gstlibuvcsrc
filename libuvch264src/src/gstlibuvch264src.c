@@ -9,7 +9,6 @@
 #include "gstlibuvch264src.h"
 #include "gstlibuvch264src_internal.h"
 #include "gstlibuvch264src_error.h"
-#include "uvc_device.h"
 #include "frame_pipeline.h"
 #include "spspps_cache.h"
 #include "ptz_control.h"
@@ -682,11 +681,18 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     // change how the winning mode is probed. A device with no row gets zeroed
     // limits, which impose nothing.
     uvc_quirk_limits_t quirk_limits = {0};
-    uvc_device_descriptor_t *quirk_desc = NULL;
-    if (uvc_get_device_descriptor(self->uvc_dev, &quirk_desc) == UVC_SUCCESS
-        && quirk_desc != NULL) {
-        uvc_quirks_limits(quirk_desc->idVendor, quirk_desc->idProduct, &quirk_limits);
-        uvc_free_device_descriptor(quirk_desc);
+    if (self->exact_bus_session) {
+        libusb_device_handle *handle = uvc_get_libusb_handle(self->uvc_devh);
+        struct libusb_device_descriptor desc;
+        if (handle &&
+            libusb_get_device_descriptor(libusb_get_device(handle), &desc) == LIBUSB_SUCCESS)
+            uvc_quirks_limits(desc.idVendor, desc.idProduct, &quirk_limits);
+    } else {
+        uvc_device_descriptor_t *desc = NULL;
+        if (uvc_get_device_descriptor(self->uvc_dev, &desc) == UVC_SUCCESS && desc) {
+            uvc_quirks_limits(desc->idVendor, desc->idProduct, &quirk_limits);
+            uvc_free_device_descriptor(desc);
+        }
     }
 
     // Enumerate supported H264 / H265 resolutions and framerates
@@ -1290,13 +1296,25 @@ gst_libuvc_h264_src_selector_matches(const GstLibuvcDeviceSelector *sel,
   return FALSE;
 }
 
+static gboolean gst_libuvc_h264_src_recovery_selector(
+    GstLibuvcH264Src *self, GstLibuvcDeviceSelector *selector,
+    const gchar **error) {
+  if (self->exact_bus_session) {
+    *selector = (GstLibuvcDeviceSelector){
+      .type = UVC_SEL_BUS_ADDR, .bus = self->selected_bus, .addr = self->selected_address
+    };
+    return TRUE;
+  }
+  return gst_libuvc_h264_src_parse_selector(self->index, selector, error);
+}
+
 /* Resolve `selector` against a fresh enumeration, returning a REFERENCED device.
  *
  * With deadline == 0 this is the single-shot lookup start() and the reconnect
  * ladder have always done. With a nonzero deadline it keeps re-enumerating on a
  * micro-backoff until the device appears or the deadline passes: libuvc exposes
  * no "the device has finished re-enumerating" API, so a successful
- * uvc_find_devices() match IS that readiness signal after a port reset. Polling
+ * list match IS that readiness signal after a port reset. Polling
  * for it is what lets the recovery cost only as long as the device actually
  * takes, instead of a fixed settle sized for the slowest device anyone measured.
  *
@@ -1311,8 +1329,11 @@ static gboolean gst_libuvc_h264_src_resolve_device(
 
   for (;;) {
     uvc_device_t **dev_list = NULL;
-    gboolean enum_ok = (uvc_find_devices(self->uvc_ctx, &dev_list, 0, 0, NULL)
-                        >= 0 && dev_list != NULL);
+    /* uvc_find_devices() opens candidates for their strings even without filters. */
+    uvc_error_t rc = selector->type == UVC_SEL_BUS_ADDR
+        ? uvc_get_device_list(self->uvc_ctx, &dev_list)
+        : uvc_find_devices(self->uvc_ctx, &dev_list, 0, 0, NULL);
+    gboolean enum_ok = rc >= 0 && dev_list != NULL && dev_list[0] != NULL;
     if (enum_ok) {
       for (int i = 0; dev_list[i] != NULL; i++) {
         if (gst_libuvc_h264_src_selector_matches(selector, dev_list[i], i)) {
@@ -1329,8 +1350,9 @@ static gboolean gst_libuvc_h264_src_resolve_device(
           return TRUE;
         }
       }
-      uvc_free_device_list(dev_list, 1);
     }
+    if (dev_list != NULL)
+      uvc_free_device_list(dev_list, 1);
     if (out_enum_failed != NULL) {
       *out_enum_failed = !enum_ok;
     }
@@ -1379,6 +1401,7 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   self->reset_recovery_used = FALSE;
   self->frames_since_reset = 0;
   self->deep_recovery_used = FALSE;
+  self->exact_bus_session = FALSE;
   usb_recovery_target_clear(&self->recovery_target);
 
   // Resolve the device selector up-front, before touching libuvc, so a
@@ -1422,7 +1445,8 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
     if (enum_failed) {
       GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
           ("No UVC devices found"),
-          ("uvc_find_devices found no enumerable UVC device"));
+          ("%s found no enumerable UVC device", selector.type == UVC_SEL_BUS_ADDR
+              ? "uvc_get_device_list" : "uvc_find_devices"));
     } else {
       GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
           ("No UVC device matching \"%s\"", self->index ? self->index : "(null)"),
@@ -1445,7 +1469,11 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
     return FALSE;
   }
 
-  gst_libuvc_h264_src_v4l2_probe(GST_ELEMENT(self), (int)device_ordinal);
+  if (selector.type == UVC_SEL_BUS_ADDR) {
+    self->exact_bus_session = TRUE;
+    self->selected_bus = selector.bus;
+    self->selected_address = selector.addr;
+  }
 
   // Probe PTZ ranges so only axes the device actually exposes are driven (M6).
   gst_libuvc_h264_src_ptz_probe_capabilities(self);
@@ -1788,7 +1816,7 @@ static gboolean gst_libuvc_h264_src_reconnect_bounded(GstLibuvcH264Src *self,
                                                       gint max_retries) {
   GstLibuvcDeviceSelector selector = {0};
   const gchar *parse_err = NULL;
-  if (!gst_libuvc_h264_src_parse_selector(self->index, &selector, &parse_err)) {
+  if (!gst_libuvc_h264_src_recovery_selector(self, &selector, &parse_err)) {
     GST_ERROR_OBJECT(self, "Reconnect: invalid index \"%s\": %s",
                      self->index ? self->index : "(null)", parse_err);
     return FALSE;
@@ -1963,13 +1991,14 @@ static gboolean gst_libuvc_h264_src_recover_wedged_device(
     GstLibuvcH264Src *self) {
   GstLibuvcDeviceSelector selector = {0};
   const gchar *parse_err = NULL;
-  if (!gst_libuvc_h264_src_parse_selector(self->index, &selector, &parse_err)) {
+  if (!gst_libuvc_h264_src_recovery_selector(self, &selector, &parse_err)) {
     GST_ERROR_OBJECT(self, "Wedge recovery: invalid index \"%s\": %s",
                      self->index ? self->index : "(null)", parse_err);
     return FALSE;
   }
 
-  gst_libuvc_h264_src_capture_recovery_target(self);
+  if (selector.type != UVC_SEL_BUS_ADDR)
+    gst_libuvc_h264_src_capture_recovery_target(self);
 
   if (!gst_libuvc_h264_src_reset_silent_device(self)) {
     return FALSE;
@@ -2012,7 +2041,8 @@ static gboolean gst_libuvc_h264_src_recover_wedged_device(
   // has failed. `deep-port-recovery` opts into ONE further escalation from
   // here, and only from here: it is the rung below a reset that did not take,
   // never a substitute for one. A flush outranks it, and so does the one-shot.
-  if (!g_atomic_int_get(&self->flushing)
+  /* A physical port reprobe could act on a new occupant of the old port. */
+  if (selector.type != UVC_SEL_BUS_ADDR && !g_atomic_int_get(&self->flushing)
       && gst_libuvc_h264_src_deep_recovery(self)) {
     // Same reasoning as the post-reset re-init above: the escalation puts the
     // device through another re-enumeration, so the context must not straddle

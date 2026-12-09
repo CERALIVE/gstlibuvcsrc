@@ -174,6 +174,7 @@ static char g_dev_serial[MOCK_MAX_DEVICES][64];
 static uint8_t g_dev_bus[MOCK_MAX_DEVICES];
 static uint8_t g_dev_addr[MOCK_MAX_DEVICES];
 static int g_opened_device_index = -1;
+static uint32_t g_descriptor_open_mask;
 
 /* Apply MOCK_UVC_* environment overrides. Idempotent: only touches a field when
  * its variable is set, so it never clobbers a programmatic setter. Call with
@@ -254,6 +255,7 @@ void mock_uvc_reset(void) {
   memset(g_dev_bus, 0, sizeof(g_dev_bus));
   memset(g_dev_addr, 0, sizeof(g_dev_addr));
   g_opened_device_index = -1;
+  g_descriptor_open_mask = 0;
   apply_env_overrides_locked();
   pthread_mutex_unlock(&g_lock);
 }
@@ -297,6 +299,12 @@ int mock_uvc_opened_device_index(void) {
   return n;
 }
 
+uint32_t mock_uvc_descriptor_open_mask(void) {
+  pthread_mutex_lock(&g_lock);
+  uint32_t mask = g_descriptor_open_mask;
+  pthread_mutex_unlock(&g_lock);
+  return mask;
+}
 void mock_uvc_set_frame_format(enum uvc_frame_format format) {
   pthread_mutex_lock(&g_lock);
   g_frame_format = format;
@@ -703,9 +711,7 @@ void uvc_exit(uvc_context_t *ctx) {
   free(ctx);
 }
 
-uvc_error_t uvc_find_devices(uvc_context_t *ctx, uvc_device_t ***devs,
-                             int vid, int pid, const char *sn) {
-  (void)vid; (void)pid; (void)sn;
+uvc_error_t uvc_get_device_list(uvc_context_t *ctx, uvc_device_t ***devs) {
   if (!ctx)
     return UVC_ERROR_INVALID_PARAM;
 
@@ -713,10 +719,6 @@ uvc_error_t uvc_find_devices(uvc_context_t *ctx, uvc_device_t ***devs,
   int n = g_device_count;
   pthread_mutex_unlock(&g_lock);
 
-  if (n <= 0) {
-    *devs = NULL;
-    return UVC_ERROR_NO_DEVICE;
-  }
   if (n > MOCK_MAX_DEVICES)
     n = MOCK_MAX_DEVICES;
 
@@ -735,6 +737,26 @@ uvc_error_t uvc_find_devices(uvc_context_t *ctx, uvc_device_t ***devs,
   pthread_mutex_unlock(&g_lock);
 
   *devs = list;
+  return UVC_SUCCESS;
+}
+
+uvc_error_t uvc_find_devices(uvc_context_t *ctx, uvc_device_t ***devs,
+                             int vid, int pid, const char *sn) {
+  (void)vid; (void)pid; (void)sn;
+  uvc_error_t rc = uvc_get_device_list(ctx, devs);
+  if (rc != UVC_SUCCESS)
+    return rc;
+  if ((*devs)[0] == NULL) {
+    uvc_free_device_list(*devs, 1);
+    *devs = NULL;
+    return UVC_ERROR_NO_DEVICE;
+  }
+  /* The fork tries a descriptor open for every UVC candidate, even unfiltered. */
+  for (int i = 0; (*devs)[i] != NULL; i++) {
+    uvc_device_descriptor_t *desc = NULL;
+    if (uvc_get_device_descriptor((*devs)[i], &desc) == UVC_SUCCESS)
+      uvc_free_device_descriptor(desc);
+  }
   return UVC_SUCCESS;
 }
 
@@ -776,6 +798,7 @@ uvc_error_t uvc_get_device_descriptor(uvc_device_t *dev,
   pthread_mutex_lock(&g_lock);
   int idx = dev->index;
   if (idx >= 0 && idx < MOCK_MAX_DEVICES) {
+    g_descriptor_open_mask |= UINT32_C(1) << idx;
     d->idVendor = g_dev_vid[idx];
     d->idProduct = g_dev_pid[idx];
     if (g_dev_serial[idx][0] != '\0')

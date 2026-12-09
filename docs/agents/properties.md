@@ -15,7 +15,12 @@ Selects one device from the libuvc enumeration. Accepts four forms:
 | `"serial:<sn>"` | `"serial:CAM-001"` | Exact USB serial-number string |
 | `"bus:<b>:<a>"` | `"bus:1:5"` | Decimal USB bus number and device address |
 
-A malformed selector posts `GST_ELEMENT_ERROR(RESOURCE, SETTINGS)` and fails `start()` loudly — the old `atoi()` silent-select-0 trap is gone. `vid:pid` and `serial:` selectors survive a device replug (bus/address can change); `bus:` and ordinal selectors may resolve to a different physical device after replug.
+A malformed selector posts `GST_ELEMENT_ERROR(RESOURCE, SETTINGS)` rather
+than starting ordinal 0. Default/ordinal, VID/PID and serial retain legacy
+enumeration and first-match behavior, including for duplicate serials. Only
+`bus:` selects without probing USB strings. An exact bus session retries only
+its original locator; if it disappears, a new start must supply a current
+address. A reused address does not prove physical identity.
 
 ### `pan` / `tilt` (int, range ±648000, default 0)
 

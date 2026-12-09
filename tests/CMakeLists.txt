@@ -996,50 +996,16 @@ add_gstcheck_multicase_test(test_pts_monotonic "pts-monotonic"
   "${STATIC_SUITE_SANITIZER}" "${_pts_monotonic_cases}")
 
 # -----------------------------------------------------------------------------
-# V4L2 capability probe tests (Task 23).
-#
-# Compiles uvc_device.c directly into the test executable (no plugin .so, no
-# mock) and calls gst_libuvc_h264_src_v4l2_probe() with indices guaranteed
-# absent on any CI host. Verifies the probe is non-fatal and does not crash
-# regardless of whether a real /dev/videoN node exists.
+# Start itself must make no V4L2 node open attempts, present or absent.
 # -----------------------------------------------------------------------------
-add_executable(test_v4l2_probe
-  test_v4l2_probe.c
-  ${CMAKE_SOURCE_DIR}/libuvch264src/src/uvc_device.c
+add_static_gstcheck_exe(test_v4l2_probe)
+target_link_options(test_v4l2_probe PRIVATE "LINKER:--wrap=open")
+set(_v4l2_cases
+  "v4l2_probe:test_exact_usb_does_not_open_video_node"
+  "v4l2_probe_nonfatal:test_default_usb_does_not_need_video_node"
 )
-target_include_directories(test_v4l2_probe PRIVATE
-  ${CMAKE_SOURCE_DIR}/libuvch264src/src
-  ${LIBUVC_EXTRA_INCLUDES}
-  ${LIBUVC_INCLUDE_DIRS}
-)
-target_link_libraries(test_v4l2_probe PRIVATE
-  PkgConfig::GST
-  PkgConfig::GST_BASE
-  PkgConfig::LIBUSB
-  ${LIBUVC_LINK_TARGET}
-)
-
-set(_probe_env
-  "GST_PLUGIN_SYSTEM_PATH="
-  "GST_REGISTRY=${CMAKE_BINARY_DIR}/v4l2probe-registry.bin"
-  "GST_REGISTRY_FORK=no"
-  "HOME=${CMAKE_BINARY_DIR}"
-)
-if(LIBUVC_RUNTIME_DIR)
-  list(APPEND _probe_env "LD_LIBRARY_PATH=${LIBUVC_RUNTIME_DIR}")
-endif()
-
-add_test(NAME v4l2_probe COMMAND test_v4l2_probe probe)
-set_tests_properties(v4l2_probe PROPERTIES
-  ENVIRONMENT "${_probe_env}"
-  TIMEOUT 30
-)
-
-add_test(NAME v4l2_probe_nonfatal COMMAND test_v4l2_probe nonfatal)
-set_tests_properties(v4l2_probe_nonfatal PROPERTIES
-  ENVIRONMENT "${_probe_env}"
-  TIMEOUT 30
-)
+add_gstcheck_multicase_test(test_v4l2_probe "start-without-v4l2"
+  "${STATIC_SUITE_SANITIZER}" "${_v4l2_cases}")
 
 # -----------------------------------------------------------------------------
 # Deep USB recovery helper tests (Task 11).
@@ -1334,11 +1300,13 @@ add_static_gstcheck_exe(test_reconnect)
 set(_reconnect_cases
   "disconnect_error:test_disconnect_error"
   "reconnect_resume:test_reconnect_resume"
+  "bus_reconnect_stays_at_original_locator:test_bus_reconnect_stays_at_original_locator"
   "reconnect_idr_regate:test_reconnect_idr_regate"
   "reconnect_exhaustion:test_reconnect_exhaustion"
   "reconnect_backoff_sequence:test_reconnect_backoff_sequence"
   "reconnect_backoff_interrupt:test_reconnect_backoff_interrupt"
   "wedged_device_reset_recovers:test_wedged_device_reset_recovers"
+  "bus_reset_recovers_without_descriptor_opens:test_bus_reset_recovers_without_descriptor_opens"
   "wedged_device_reset_is_one_shot:test_wedged_device_reset_is_one_shot"
   "wedged_device_auto_port_reset_disabled:test_wedged_device_auto_port_reset_disabled"
   "absent_device_reset_fails_through:test_absent_device_reset_fails_through"

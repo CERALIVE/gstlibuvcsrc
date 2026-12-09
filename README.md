@@ -513,3 +513,9 @@ malformed selector fails `start()` loudly with a `RESOURCE/SETTINGS` error rathe
 than silently selecting device 0. If enumeration works but `start()` cannot claim
 the interface, check that no other process (a desktop webcam app, `v4l2` capture)
 already holds the device.
+
+When one camera must not be probed, use an exact `index="bus:<bus>:<addr>"`.
+Only this selector avoids opening other cameras to read their USB strings.
+Reconnect and USB reset retry the original address without falling back to
+another selector. If the address changes, resolve it again before starting a
+new capture. A USB address is not a permanent camera ID.

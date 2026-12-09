@@ -61,7 +61,7 @@ See the build contract for staging and pinned dependency commands.
 | PTZ CONTROL SURFACE | [ptz-control-surface.md](docs/agents/ptz-control-surface.md) |
 | DISCONNECT / RECONNECT BEHAVIOR | [disconnect-reconnect-behavior.md](docs/agents/disconnect-reconnect-behavior.md) |
 | OUTPUT BUFFER CONTRACT (`alignment=au`) | [output-buffer-contract-alignment-au.md](docs/agents/output-buffer-contract-alignment-au.md) |
-| V4L2 CAPABILITY PROBE | [v4l2-capability-probe.md](docs/agents/v4l2-capability-probe.md) |
+| No V4L2 probe for UVC capture | [v4l2-capability-probe.md](docs/agents/v4l2-capability-probe.md) |
 | BUILD | [build.md](docs/agents/build.md) |
 | TEST | [test.md](docs/agents/test.md) |
 | VERSION SCHEME | [version-scheme.md](docs/agents/version-scheme.md) |
