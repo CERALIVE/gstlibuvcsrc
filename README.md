@@ -519,3 +519,7 @@ Only this selector avoids opening other cameras to read their USB strings.
 Reconnect and USB reset retry the original address without falling back to
 another selector. If the address changes, resolve it again before starting a
 new capture. A USB address is not a permanent camera ID.
+
+## License
+
+gstlibuvcsrc is licensed under the GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later). The original plugin declares "LGPL" in its GST_PLUGIN_DEFINE (UnlimitedIRL-Team/libuvch264src, gstlibuvch264src.c), which its maintainers pointed to as the plugin's license in UnlimitedIRL-Team/libuvch264src#3. The declaration names no version; following GStreamer's convention, CeraLive reads it as LGPL-2.1-or-later until upstream states otherwise. CeraLive's changes are offered under the same license.
