@@ -570,6 +570,26 @@ static size_t craft_access_unit(uint8_t *buf, enum uvc_frame_format fmt,
 /* Feeder thread.                                                             */
 /* -------------------------------------------------------------------------- */
 
+uint8_t *mock_uvc_load_es(const char *path, size_t *length) {
+  *length = 0;
+  FILE *file = fopen(path, "rb");
+  if (!file)
+    return NULL;
+  uint8_t *bytes = NULL;
+  long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+  if (size > 0 && fseek(file, 0, SEEK_SET) == 0) {
+    bytes = malloc((size_t)size);
+    if (bytes && fread(bytes, 1, (size_t)size, file) == (size_t)size)
+      *length = (size_t)size;
+    else {
+      free(bytes);
+      bytes = NULL;
+    }
+  }
+  fclose(file);
+  return bytes;
+}
+
 static void *feeder_main(void *arg) {
   uvc_device_handle_t *h = arg;
 
@@ -592,21 +612,10 @@ static void *feeder_main(void *arg) {
   size_t es_len = 0;
   const char *es_file = getenv("MOCK_UVC_ES_FILE");
   if (es_file != NULL && *es_file != '\0') {
-    FILE *f = fopen(es_file, "rb");
-    if (f != NULL) {
-      fseek(f, 0, SEEK_END);
-      long sz = ftell(f);
-      fseek(f, 0, SEEK_SET);
-      if (sz > 0) {
-        es_buf = malloc((size_t)sz);
-        if (es_buf != NULL && fread(es_buf, 1, (size_t)sz, f) == (size_t)sz) {
-          es_len = (size_t)sz;
-        } else {
-          free(es_buf);
-          es_buf = NULL;
-        }
-      }
-      fclose(f);
+    es_buf = mock_uvc_load_es(es_file, &es_len);
+    if (!es_buf) {
+      fprintf(stderr, "MOCK_UVC_ES_FILE: missing, empty or unreadable input\n");
+      return NULL;
     }
   }
 
@@ -1178,6 +1187,17 @@ uvc_error_t uvc_start_streaming(uvc_device_handle_t *devh,
   }
   devh->started = 1;
   return UVC_SUCCESS;
+}
+
+bool mock_uvc_feed_once(uvc_frame_callback_t *cb, void *user) {
+  uint8_t frame_buf[MOCK_FRAME_BUF_CAP];
+  uvc_device_handle_t h = {.lock = PTHREAD_MUTEX_INITIALIZER, .frame_buf = frame_buf};
+  mock_uvc_reset();
+  mock_uvc_set_max_frames(1);
+  bool started = uvc_start_streaming(&h, NULL, cb, user, 0) == UVC_SUCCESS;
+  bool joined = started && pthread_join(h.feeder, NULL) == 0;
+  pthread_mutex_destroy(&h.lock);
+  return joined;
 }
 
 void uvc_stop_streaming(uvc_device_handle_t *devh) {

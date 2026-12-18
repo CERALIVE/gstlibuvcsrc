@@ -30,13 +30,17 @@ Requires supported camera formats and USB access; portability is not hardware qu
 
 ## COMMANDS
 
+For the picture ledger keep the CMake build and private libuvc prefix inside the checkout.
+Run all four `uvc_quality_` registrations, including asymmetric camera checks.
+
 ```bash
 bash scripts/check-source-list.sh
 bash tests/build-suite-contract.sh
 bash scripts/check-libuvc-fork.sh
 cmake -B build -DENABLE_SANITIZERS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 cmake --build build
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure --no-tests=error
+QUALITY_BUILD=build bash tests/qa/uvc-quality.sh selftest
 bash scripts/check-reproducibility.sh
 bash tests/board/negotiation-matrix-selftest.sh
 ```

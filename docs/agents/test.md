@@ -6,18 +6,41 @@ The separate `bash tests/build-suite-contract.sh` fixture test covers matching
 Trixie/Bookworm builds, mismatched suites, a non-Debian identity and missing suite
 metadata (including an inherited environment value). It runs in the CI guard job.
 
-Hardware-independent ctest suite. Two build shapes:
+Hardware-independent CTest suite. Examples of build shapes:
 
-**Mock-backed plugin (`.so` loaded via `GST_PLUGIN_PATH`):** `test_plugin_load`, `test_mock_smoke` (+ `_asan`, `_tsan` variants). The mock plugin links the element TUs against `mock_libuvc.c` instead of real libuvc.
+**Real module:** `test_plugin_load` checks registration. `test_uvc_quality`
+loads the actual module and calls its callback with a test clock. It also
+exercises the mock feeder separately. The board probe runs only synthetic
+sources, synthetic USB identity files and a direct custody refusal during
+`uvc_quality_selftest`. The same registration exercises schema mutations,
+receipt replacement, common timing windows, shifted duplicates and the
+paired measurement reducer. The [executable rules](../../tests/qa/quality_rules.py)
+drive reason-specific boundary checks, including fractional input and receiver stalls,
+phase sweeps, report-only diagnostics and current/companion manifest symmetry.
+Keep `QUALITY_BUILD` and the private libuvc install under the checkout.
+See [picture qualification](../../tests/README.md)
+for the separation between a picture verdict and an optimization decision.
+None of the synthetic tests is a physical verdict.
+`uvc_quality_mutations` is also required. It exercises the independent
+schema sweep, jittered captures, attribution and end-of-window losses
+without hardware. `uvc_quality_stalls` checks measured gap overlap,
+per-camera and per-stage rank comparisons, positive process CPU and
+contract coverage. `uvc_quality_legs` checks asymmetric paired timing,
+shared and absent serials, closing witnesses and the required rule inventory.
+All four registrations have separate 90-second deadlines.
 
-**Static-registration (element TUs + mock linked into one exe):** all other test targets. Mock state is in-process, so counters and config are directly readable without env vars.
+**Mock-backed module:** `test_mock_smoke` and its sanitizer variants use
+the element linked to `mock_libuvc.c` via `GST_PLUGIN_PATH`.
+
+**Static registration:** suites such as `test_au_alignment` link the element
+and mock into one executable with in-process counters and configuration.
 
 ```bash
 # Run the full suite (with sanitizers)
-cmake -B build -DENABLE_SANITIZERS=ON && cmake --build build && ctest --test-dir build --output-on-failure
+cmake -B build -DENABLE_SANITIZERS=ON && cmake --build build && ctest --test-dir build --output-on-failure --no-tests=error
 
 # Run without sanitizers (faster)
-cmake -B build && cmake --build build && ctest --test-dir build --output-on-failure
+cmake -B build && cmake --build build && ctest --test-dir build --output-on-failure --no-tests=error
 
 # Run a specific target
 ctest --test-dir build -R "ptz_properties|ptz_capability_gate"
@@ -31,7 +54,13 @@ ctest --test-dir build -R "ptz_properties|ptz_capability_gate"
 
 ### Hardware-Independent Test Scope
 
-The entire ctest suite is **mock-backed** — `tests/mock_libuvc.c` stands in for libuvc and `tests/mock_libusb.c` for libusb, so CI needs no UVC camera. This bounds what the suite can and cannot prove:
+Streaming tests are **mock-backed**. `uvc_quality_selftest` also loads the
+real CMake module and checks the selected library against its configure-time
+digest. It calls `frame_callback` with a test clock, never Start. Only the
+synthetic coreelements route of the pad probe runs under CTest. See the
+[runner contract](../../tests/README.md) for manifests, corpus generation,
+and board gates. An explicitly requested unreadable mock ES now fails closed;
+the default crafted feeder remains available when no file is requested.
 
 **The suite proves (in software, deterministically):**
 - Element registration, pad templates, property/signal surface, and caps negotiation (`test_plugin_load`, `test_compat`, `test_functional`, `test_negotiate`).

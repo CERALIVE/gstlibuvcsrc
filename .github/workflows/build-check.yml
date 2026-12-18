@@ -187,14 +187,32 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build
 
-      - name: Run ctest (full suite incl. TSan/ASAN)
-        run: ctest --test-dir build --output-on-failure
+      - name: Run ctest (full suite incl. TSan/ASAN and picture ledger)
+        run: |
+          ctest --test-dir build --show-only=json-v1 | python3 -c '
+          import json, sys
+          inventory = json.load(sys.stdin)["tests"]
+          labels = {"picture-ledger", "physical-witnesses", "corpus-integrity", "feeder", "custody"}
+          labels.update({"shared-window", "device-identity", "matched-pairs", "schema-sweep"})
+          labels.update({"protocol-boundaries", "fractional-clock", "index-symmetry"})
+          labels.update({"phase-sweep", "report-only", "input-stalls"})
+          sweep = {"picture-ledger", "receiver-stalls", "raw-custody", "closing-witness", "report-only", "schema-sweep"}
+          stalls = {"picture-ledger", "window-overlap", "stall-profiles", "positive-cpu", "contract-coverage"}
+          legs = {"picture-ledger", "asymmetric-legs", "closing-witness", "device-identity", "rule-inventory"}
+          for name, required in (("uvc_quality_selftest", labels), ("uvc_quality_mutations", sweep),
+                                 ("uvc_quality_stalls", stalls), ("uvc_quality_legs", legs)):
+              tests = [t for t in inventory if t["name"] == name]
+              if len(tests) != 1 or not any(p["name"] == "LABELS" and required <= set(p["value"])
+                  for p in tests[0]["properties"]):
+                  sys.exit("Missing required picture check: " + name)'
+          ctest --test-dir build --output-on-failure --no-tests=error
+          bash tests/board/negotiation-matrix-selftest.sh
 
       - name: Functional Test Summary
-        if: always()
+        if: success()
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           ## 🔌 Functional test suite (ctest + TSan/ASAN)
 
-          `ctest --test-dir build` ran the full hardware-independent suite against the libuvc mock: plugin-load smoke, mock streaming, lifecycle, device selection, negotiate edges, SPS/PPS overflow (ASan), frame/PTS thread-safety (TSan), and the consolidated functional caps (H.264/H.265) + backpressure suite.
+          The hardware-independent suite passed. It covers real plugin loading and callback replay, mock streaming and feeder failures, synthetic physical witnesses, corpus integrity, raw custody, phase and mutation sweeps, closing witnesses, window-edge stalls, paired stall profiles, CPU attribution, report-only diagnostics, ASan and TSan. It does not qualify hardware.
           EOF

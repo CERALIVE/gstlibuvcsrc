@@ -1,0 +1,287 @@
+# Picture ledger
+
+Run from the repository root with Bash, GNU timeout, Python 3.10+ and an
+in-tree CMake build. Stage the pinned private libuvc install inside this
+checkout too, not a system copy. The selftest defaults to `build/qa`; set `QUALITY_BUILD=build` for
+the standard CI build. It needs no encoder, recording, USB access or board.
+
+```sh
+bash tests/qa/uvc-quality.sh selftest
+bash tests/board/negotiation-matrix-selftest.sh
+```
+
+## Generate independent inputs
+
+The optional generator needs FFmpeg with libx264 and libx265 and ffprobe.
+It creates new directories only. Solid colours are synthetic CC0 fixtures.
+Each sequence decodes red, green, blue in order. Each IDR has two slices.
+Green repeats the parameter sets in separate deliveries. Blue changes
+only the PPS. `expected.json` pins the reconstructed AU bytes separately
+from decoded frame hashes. Keep all generated media in ignored scratch.
+
+```sh
+python3 -B tests/qa/header_corpus.py build/headers
+python3 -B tests/qa/header_cases.py build/headers build/qa build/qa/libuvc-install/lib/libuvc.so
+M=build/headers/h264-320x256/valid/manifest.json
+bash tests/qa/uvc-quality.sh replay --manifest "$M"
+bash tests/qa/uvc-quality.sh compare --manifest "$M"
+```
+
+Replace the last generator argument with the selected private library for
+pkg-config builds. Each case has its own manifest and private result directory.
+Faults characterize raw forwarding, not decodability. `policy.json` separates
+structural production goals, observation and strict lab hypotheses; replay
+does not enable any of them. Never substitute a crafted mock for decoder proof.
+
+Registration requires the exact four configurations and the complete
+`expected.json` digest maps: six AVC or seven HEVC deliveries, stream,
+probe and decoded hashes. It checks concatenation and reconstructs the
+three picture hashes before deriving faults. Replay and comparison recheck
+all four indices against `corpus.indices` under `corpus.root`. Regenerate
+the manifests, not the footage, when migrating an old unsealed corpus.
+`oracle` identifies a separate file by path and digest. It binds reference,
+case, tuple and ordered delivery expectations (including input digests,
+excluding paths) via `quality_manifest.oracle_digest`. Freeze it separately
+before testing a candidate. Unsealed non-corpus checks support only `raw`
+and explicitly report `single-manifest`, not a reference comparison.
+
+## Schema 1
+
+Use trusted local builds only. Hashes detect drift, not malicious executables.
+Paths resolve inside this checkout, with no symlink traversal. Freeze the
+manifest before capture. Use a new output directory for every attempt.
+`compare` reads but never runs the host binaries or rewrites the ledger.
+
+* `case`, `reference`, `variant` are identifiers. `order` includes both
+  reference and variant. `tuples` is `[[codec,width,height,fps_num,fps_den]]`
+  with `h264` or `h265`. Use one manifest per tuple and variant. Keep raw and
+  corrected expected bytes separate. For A/A and optimization runs reuse
+  exactly the same delivery list and expected pictures, not candidate output.
+* `output` is a new private directory. `artifacts` maps `helper`, `plugin`,
+  `library` to `{path,sha256}` for `test_uvc_quality`, the module and resolved
+  library. The helper must match the plugin's private C layout. `class: host`
+  requires empty `devices` and `allowlist`. `class: package` additionally
+  requires `package: {path,sha256}`, the Debian contract and matching payload
+  bytes. Neither proves physical behavior.
+* `deliveries` lists zero-based `id`, consecutive uint32 `sequence` (include
+  holes as lost packet events), `arrival` and injected `delay` in nanoseconds,
+  `input: {path,sha256}`, boolean `packet_error`, `suppression` (`parameters`,
+  `pre-idr`, `packet-error`, or empty) and ordered `pictures` with unique
+  `id`, `size` and `sha256` per output AU. An empty picture list requires an
+  explicit reason. Damaged packets model upstream non-publication; this is
+  not proof of libuvc packet handling. Include at least one emitted picture.
+* The driver hashes the actual callback input and poisons it before mapping
+  queued buffers. Each AU has size, hash, offset/end, PTS, DTS, duration and
+  output time. Replay times use a monotonic **test clock**, not host CPU
+  timing. Multiple pictures share an arrival; the PTS guard advances by 1 ns.
+  `ledger.json` must contain every interval and `RUN_COMPLETE`. A capture
+  marker is not a verdict. Only a successful comparison scores pictures.
+
+## Approved fixture only
+
+`board --manifest "$M" --cell "$CELL"` and `restore --manifest "$M" --cell
+"$CELL"` use the same script. They require prior exclusive custody,
+`CERALIVE_BOARD_TEST=1`, and `QUALITY_CUSTODY` equal to the SHA-256 of
+Python's `json.dumps(manifest, sort_keys=True).encode()`. The independent
+bench custodian must approve the exact manifest and provision a root-owned,
+non-group/world-writable `/run/uvc-quality.lock` with `quality_custody.grant`
+contents: one line each for digest, cell, absolute probe and module paths,
+caps, count, ordered locators, absolute library path, then probe, module and
+library SHA-256 values, then one comma-separated `locator,port,vendor,product,serial_hash,firmware,speed,driver`
+record per camera. Never replace a live lock. The native child verifies
+the inherited locked descriptor and grant before initializing GStreamer.
+It rechecks live identity before the state transition and after teardown.
+It holds custody through exit. Run restore even after failure: check exclusive
+reacquisition, child teardown receipt and original driver bindings. No global
+installation is made. Missing evidence requires bench intervention.
+
+Use `class: physical`, `quality_probe` as helper, and `bench` instead of
+`deliveries`. Bind `cell` (`rock-single`, `rock-dual`, `orange-single`,
+`orange-dual`), `board` hostname, `kernel`, `suite`, `scene`, `audio`,
+`engine`, `limits`, `governor`, `affinity`, `cooling`, and unique `run` IDs.
+`devices` lists one or two distinct exact `bus:B:A` locators (`locator`),
+`port`, `vendor` and `product` as four lowercase hex digits, `serial_hash`
+of the raw sysfs serial file (SHA-256 of zero bytes when the attribute
+is absent), `speed`, `firmware`
+(bcdDevice), `driver` for interfaces 1.0 and 1.1, `model`, `endpoint`,
+and distinct `scene_id` and `sync_id`. Use distinct counter ranges per leg.
+Serials need not be unique. Absence must match the grant, not a wildcard.
+Both checks still require the exact port, bus address and driver bindings.
+`allowlist` contains one object with exactly this `board`, `cell`, `devices`,
+`run` and `actions: ["board","restore"]`.
+
+The isolated source probe records each leg concurrently to `probe.log`.
+An independent synchronized scene/receiver fixture must supply
+`output/witness.json` with `schema: 1`, `manifest` custody digest,
+`terminal: "RUN_COMPLETE"` and `records` ordered within each zero-based
+`leg`: `au_sha256` at capture, `arrival`, `sequence`, `packet_error`,
+`input_id`, `decoded_id`, `program_id`, `receiver`, `audio_marker`,
+`serial_hash`, `scene_id`, `sync_id`. Include a separate `deliveries`
+array ordered per leg: `leg`, `sequence` (uint32), `arrival`, `packet_error`,
+`suppression` and `offsets`. One delivery may own consecutive output offsets
+or none for `parameters` or `pre-idr`. Each output references its delivery's
+sequence and arrival. A damaged delivery fails this continuous-window check.
+Times are monotonic ns on a common timebase. Compare IDs, not compressed
+bytes across encoders. The continuous window includes 15 seconds of warmup
+and 120 seconds of measurement. Full-process CPU includes startup and must
+not be used for adoption. A single reference capture can earn a picture
+verdict, not performance credit or engine qualification. The public
+comparator checks a matched table only for an explicitly paired order.
+
+For an offline physical verdict, retain the same absolute staging paths.
+An independent custodian must observe the approved capture, teardown and
+external receiver and provision `/etc/uvc-quality/receipts/<digest>.json`
+on the verifier through a trusted channel. It contains `schema: 1`, `manifest`
+(custody digest), `cell`, `allowlist`, `loaded` (observed artifact hashes),
+`terminal: "RUN_COMPLETE"` and `files` mapping `custody`, `probe.log`,
+`ledger.json`, `witness.json`, `teardown`, `restoration.json` to their
+SHA-256 values. Restore writes its receipt after checking drivers and
+reacquiring the lock. Each attested file is read once into a bounded
+snapshot. Only those authenticated bytes are parsed and scored. Check
+collected evidence before teardown if needed, but an incomplete capture
+cannot pass. Always run restore after capture, including failures. Repeat
+compare after restore and independent sealing for the final verdict. This
+trust anchor and its parents must be root-owned and not writable by group
+or others. The runner never creates it. A local manifest or invented logs
+are not proof. Without trusted independent custody, physical proof stays
+open. This is not protection against a dishonest custodian or privileged
+host. The synthetic scorer tests never issue a physical verdict.
+
+### Continuous matched runs
+
+Raw probe guards establish actual common coverage. `coverage` contains
+`leg`, common `start`, `end` and actual guard times `first`, `last` in
+monotonic ns. The probe collects ceil(136 x fps) + 3 buffers per camera.
+The extra second covers at least 1 s of startup skew at nominal cadence.
+This is an acquisition reserve, not a skew threshold. Require at least
+135 s from the latest first guard to the earliest last guard. Use the
+midpoint of the larger gap between leading camera phases in the next
+cycle, leaving one period for input transit when available. If less
+time remains, start at the latest leading guard. Do not look at the
+measurement to choose the phase. This keeps integer-rate boundaries off
+the nominal frames instead of letting microsecond jitter at the warmup
+cut decide success. Retain all interior witnesses, including context.
+The counter must advance at the camera scene rate, not just once per
+observed buffer. Every leg needs a picture at or after the exclusive
+end on each clock: input arrival, sink output and receiver. A parameter
+delivery cannot close the interval. Always retain the final raw picture
+with its witnesses, even when the preceding sink output reached the end. The
+next counter then exposes a final loss. If the selected pictures still
+do not cover all three clocks, reject with `missing closing witness`.
+Across runs the earliest raw guard must not precede the previous run's
+latest guard on any camera. Touching intervals are allowed.
+The measured denominator includes **every** output
+in `[start+15s,start+135s)`. An exact closing observation is evidence but
+not measured. Use integer nanoseconds and the full rate numerator and
+denominator, not rounded fps or a repeatedly added truncated period.
+Report the nominal set {floor(120 x fps), ceil(120 x fps)} per leg and
+whether the actual count belongs to it. An edge crossing can change the
+actual count without a missing picture. Validate complete delivery order,
+advancing counters, program and decoded identities instead of gating on
+that set. The tuple and leg configuration stay fixed, not their count ratio.
+
+Arrival may lead the boundary; receiver and audio observations follow the
+selected picture, not the capture cutoff. The two-frame gap rule applies
+to consecutive input, sink and receiver observations independently.
+For each stage use its own timestamps. Charge only the intersection of
+the gap with the measured window, even if a picture arrives after the
+cutoff. If the first picture on a clock follows the opening, include
+silence from the opening to that picture, clipped at the end.
+At 25 Hz, 80 ms inside is allowed; 80 ms plus one nanosecond
+is a stall. A gap mostly in warmup or reserve with no more than two
+periods inside is reported as context, not a failure. Order and picture
+integrity still apply throughout the continuous capture.
+Parameter events cannot hide a gap and pictures sharing a delivery have
+zero arrival gap. Compare integer ns times the rate numerator to twice
+the denominator times one second. It is not a receiver latency budget. A measured 10 ms or 12 ms
+delay is not inherently a regression: compare p99 to reference plus
+measured A/A repeatability. Use a common monotonic clock. Associate the
+audio witness with its scene marker on that clock; report signed audio
+minus sink time and compare the largest absolute measured skew per camera.
+Two pictures from one callback may share host output time and have PTS
+one nanosecond apart. Their counts and timing stay visible; picture validity
+alone does not authorize a performance change.
+
+Standalone: reject any measured gap over two periods. Matched: compare
+each candidate with its own reference, in either order. For each camera
+and observation stage, sort the measured stall lengths longest first.
+The candidate may not have more stalls, and its k-th longest stall must
+not exceed the reference's k-th longest. Picture positions do not need
+to match. The independent `stalls` count may not grow;
+a zero count cannot conceal a new pause in the actual timestamps.
+
+Require distinct advancing scene IDs, disjoint picture counters and
+independent sync identities. Repeated pictures within a controlled advancing
+leg are unexplained duplicates. Across legs, matching bytes or simultaneous
+audio timestamps alone cannot establish a copied source. Report matching
+bytes, displaced matches and runs without a similarity threshold.
+Do not trim failure intervals or count recovery drills as continuous trials.
+
+One capture can be inspected but does not receive a physical performance
+verdict. For each tuple use ten reference runs followed by `AB BA AB BA AB`
+in `order` (A is the reference, B the candidate). Provision an independent
+root-owned `/etc/uvc-quality/pairs/<conditions>.json` with `terminal` set
+to `RUN_COMPLETE`, a `purpose` (`target`, `outside` or `correctness`) and
+ordered `runs`, each with a unique lane-local `manifest` path
+and a `metrics` object. `quality_pairs.conditions` hashes the fixed inputs,
+including the fixture, cooling and engine identifiers, excluding run ID.
+The custodian must verify these identifiers, attribution, environmental
+provenance, control results, audio, recovery and thermal evidence independently.
+The supplied path must appear exactly once and bind the same run digest as
+every companion. A helper-only difference is not a different plugin and
+library pair. The runner cannot provision those facts. Missing evidence
+means no verdict.
+
+Bind each row to `run` (manifest digest), `variant`, `conditions`, `loaded`
+(digest of the loaded map), `start`, `warmup_ns`, `measured_ns`, per-leg
+`counts` and `decoded`. Use measured CPU ns (`cpu_ns`, process user plus
+system), `system_ns`, `irq_ns`, `startup_ns`, `rss_kib`, `cadence_ns`
+(p99 deviation), `latency_ns`, `skew_ns`, `stop_ns`, `recovery_ns`.
+`system_ns` counts aggregate CPU time across CPUs over the same measured
+interval, including all threads in `cpu_ns`. A smaller total contradicts
+that attribution. Do not use normalized utilization. IRQ is reported
+separately. Zero startup, latency and IRQ samples are valid. Every run
+needs positive process CPU, including candidates and both sides of A/A.
+This is not an estimate of the minimum plausible CPU cost on a device.
+`rss_kib` is the same full-process peak as `peak_rss_kib`, not a
+second estimate. A contradiction invalidates the run before measuring noise.
+`exclusive`, `restored`, `complete`, `eligible`, `equal_control` and
+`unequal_rejected` must be true; `throttled` and `backlog_growth` false,
+`failure_windows` empty. Divide CPU by verified delivered
+pictures across the fixed mix. Every target pair must improve. The median
+relative reduction must be at least 10% and strictly exceed maximum absolute
+relative A/A variation. Off-target regression may not exceed that noise.
+Correctness changes report cost without a speed requirement. Other quality
+guards use the largest absolute paired reference difference for that metric.
+Compare latency, skew and cadence independently for each camera against
+that same camera in its paired reference. Only that camera's five A/A
+pairs set its latency and skew allowances. Cadence uses paired reference
+plus 1 ms, not the A/A spread. The three scalar timing fields still attest
+the maxima across legs, but those maxima do not set comparison limits.
+The report includes each leg's timing and the measured `repeatability`
+per metric. Stop, recovery, system CPU per picture and peak RSS have
+one observation each for the whole run.
+Stricter product limits remain mandatory. This does not authorize a release.
+
+Run `python3 -B tests/qa/quality_rules.py` to render the executable rule
+table. Each boundary row supplies a scorer callable, stimulus, and exact
+outcome at three ticks or three named alternatives. External rows require
+hardware-provisioned evidence. A flag is not proof of chronology.
+Run with `--report-only` for the diagnostic inventory. Physical comparison
+prints `OBSERVATIONS` as JSON separate from the verdict. Supply the current
+protocol and runner sentences on standard input with `--check-contract`.
+Every supplied sentence needs a citation or an explicit reviewed non-rule
+entry, regardless of wording. Required rule keys are checked separately
+so deleting one clause cannot hide behind a shared citation.
+Checking sentences does not prove that the
+implementation of every rule is correct. No checkout outside this
+repository is opened. Run all four required registrations with
+`ctest --test-dir build/qa -R '^uvc_quality_' --no-tests=error`.
+`uvc_quality_selftest` checks every index position, all three observation
+points and healthy and missing-picture phase sweeps. `uvc_quality_mutations`
+checks malformed inputs, clock jitter and final-picture loss in single
+and dual captures at all eight rates. `uvc_quality_stalls` checks both
+window edges, ranked stall profiles, CPU attribution and sentence coverage.
+`uvc_quality_legs` exercises asymmetric timing, serial identity, tight
+closing witnesses and removal of individual rules.
+None grants hardware approval.

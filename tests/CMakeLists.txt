@@ -1787,3 +1787,52 @@ set(_compat_cases
 # start()-driven suites (RESOURCE_LOCK, applied by helper).
 add_gstcheck_multicase_test(test_compat "compat"
   "${STATIC_SUITE_SANITIZER}" "${_compat_cases}")
+
+add_executable(test_uvc_quality test_uvc_quality.c mock_libuvc.c)
+target_include_directories(test_uvc_quality PRIVATE
+  ${CMAKE_SOURCE_DIR}/libuvch264src/src ${LIBUVC_EXTRA_INCLUDES}
+  ${LIBUVC_INCLUDE_DIRS} ${LIBUSB_INCLUDE_DIRS})
+target_link_libraries(test_uvc_quality PRIVATE PkgConfig::GST_CHECK
+  PkgConfig::GST_BASE Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_options(test_uvc_quality PRIVATE -fvisibility=hidden)
+apply_sanitizer_flags(test_uvc_quality "${STATIC_SUITE_SANITIZER}")
+add_dependencies(test_uvc_quality gstlibuvch264src)
+if(LIBUVC_RUNTIME_DIR)
+  set(_quality_lib ${LIBUVC_RUNTIME_DIR}/libuvc.so)
+else()
+  set(_quality_lib ${LIBUVC_LIBDIR}/libuvc.so)
+endif()
+file(SHA256 "${_quality_lib}" _quality_hash)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/quality-lib.sha256" "${_quality_hash}\n")
+add_executable(quality_probe board/quality_probe.c)
+target_compile_definitions(quality_probe PRIVATE QUALITY_CORE="${GST_PLUGINS_DIR}/libgstcoreelements.so")
+target_link_libraries(quality_probe PRIVATE PkgConfig::GST ${CMAKE_DL_LIBS})
+apply_sanitizer_flags(quality_probe "${STATIC_SUITE_SANITIZER}")
+setup_gst_test_environment(quality "${STATIC_SUITE_SANITIZER}")
+add_test(NAME uvc_quality_selftest
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/qa/uvc-quality.sh selftest)
+set_tests_properties(uvc_quality_selftest PROPERTIES TIMEOUT 90
+  LABELS "picture-ledger;physical-witnesses;corpus-integrity;feeder;custody;shared-window;device-identity;matched-pairs;schema-sweep;protocol-boundaries;fractional-clock;index-symmetry;phase-sweep;report-only;input-stalls"
+  ENVIRONMENT "${GST_TEST_ENV};QUALITY_BUILD=${CMAKE_BINARY_DIR}"
+  FAIL_REGULAR_EXPRESSION "Sanitizer:;runtime error:")
+add_test(NAME uvc_quality_mutations
+  COMMAND python3 -EBs tests/qa/quality_review_test.py)
+set_tests_properties(uvc_quality_mutations PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90
+  LABELS "picture-ledger;receiver-stalls;raw-custody;closing-witness;report-only;schema-sweep"
+  ENVIRONMENT "${GST_TEST_ENV};QUALITY_BUILD=${CMAKE_BINARY_DIR}"
+  FAIL_REGULAR_EXPRESSION "Sanitizer:;runtime error:")
+add_test(NAME uvc_quality_stalls
+  COMMAND python3 -EBs tests/qa/quality_stall_test.py)
+set_tests_properties(uvc_quality_stalls PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90
+  LABELS "picture-ledger;window-overlap;stall-profiles;positive-cpu;contract-coverage"
+  ENVIRONMENT "${GST_TEST_ENV};QUALITY_BUILD=${CMAKE_BINARY_DIR}"
+  FAIL_REGULAR_EXPRESSION "Sanitizer:;runtime error:")
+add_test(NAME uvc_quality_legs
+  COMMAND python3 -EBs tests/qa/quality_leg_test.py)
+set_tests_properties(uvc_quality_legs PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90
+  LABELS "picture-ledger;asymmetric-legs;closing-witness;device-identity;rule-inventory"
+  ENVIRONMENT "${GST_TEST_ENV};QUALITY_BUILD=${CMAKE_BINARY_DIR}"
+  FAIL_REGULAR_EXPRESSION "Sanitizer:;runtime error:")

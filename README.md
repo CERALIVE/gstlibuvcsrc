@@ -439,17 +439,21 @@ sudo cp /usr/local/lib/libuvc.* /usr/lib/${MULTIARCH}/
 
 ## Running Tests
 
-The test suite is hardware-independent — it uses a libuvc mock and does not require a UVC device.
+CTest needs no UVC device. Streaming fixtures use a mock. The
+[picture ledger](tests/README.md) calls the built plugin directly without
+starting capture. Its selftest needs Bash, Python 3.10+ and coreelements.
+Run the full CTest suite for the separate dual-camera and closing witness tests.
+Use a build directory and a private libuvc install inside this checkout.
 
 Run `bash tests/build-suite-contract.sh` for the build-container suite gate's
 positive and negative fixtures; this needs no Docker daemon or hardware.
 
 ```bash
 # With sanitizers (recommended)
-cmake -B build -DENABLE_SANITIZERS=ON && cmake --build build && ctest --test-dir build --output-on-failure
+cmake -B build -DENABLE_SANITIZERS=ON && cmake --build build && ctest --test-dir build --output-on-failure --no-tests=error
 
 # Without sanitizers (faster)
-cmake -B build && cmake --build build && ctest --test-dir build --output-on-failure
+cmake -B build && cmake --build build && ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
 ---

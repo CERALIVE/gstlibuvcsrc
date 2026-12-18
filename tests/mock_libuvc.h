@@ -23,6 +23,7 @@
 #define MOCK_LIBUVC_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <libuvc/libuvc.h>
 
@@ -142,6 +143,11 @@ typedef enum {
  * unlimited feed, nominal PTZ ranges, NORMAL format descriptor). Also re-reads
  * environment overrides. */
 void mock_uvc_reset(void);
+
+/* Shared with synchronous callback replay. Caller frees the returned bytes. */
+uint8_t *mock_uvc_load_es(const char *path, size_t *length);
+/* Start the real mock feeder for a single publication and join before returning. */
+bool mock_uvc_feed_once(uvc_frame_callback_t *cb, void *user);
 
 /* Shape of the advertised format/frame descriptor; see mock_uvc_format_mode_t. */
 void mock_uvc_set_format_mode(mock_uvc_format_mode_t mode);
