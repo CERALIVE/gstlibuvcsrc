@@ -1557,6 +1557,35 @@ set(_stream_control_cases
 add_gstcheck_multicase_test(test_stream_control "stream-control"
   "${STATIC_SUITE_SANITIZER}" "${_stream_control_cases}" NO_RESOURCE_LOCK)
 
+# Recovery waits and reconnect tries on a counter instead of a clock.
+add_static_gstcheck_exe(test_recovery_budget WRAP g_get_monotonic_time
+  g_cond_wait_until g_async_queue_timeout_pop uvc_find_devices uvc_open
+  uvc_get_stream_ctrl_format_size uvc_probe_stream_ctrl uvc_start_streaming
+  uvc_get_device_descriptor buffer_has_picture)
+set(_recovery_budget_cases
+  "recovery_budget_ladder:test_recovery_budget_ladder"
+  "recovery_budget_junk:test_recovery_budget_junk"
+  "recovery_budget_order:test_recovery_budget_order"
+  "recovery_budget_deadline:test_recovery_budget_deadline"
+  "recovery_budget_default:test_recovery_budget_default"
+  "recovery_budget_zero:test_recovery_budget_zero"
+  "recovery_budget_stop:test_recovery_budget_stop"
+  "recovery_budget_flush:test_recovery_budget_flush"
+  "recovery_budget_held:test_recovery_budget_held"
+  "recovery_budget_credit:test_recovery_budget_credit"
+  "recovery_budget_late:test_recovery_budget_late"
+  "recovery_budget_lookup:test_recovery_budget_lookup"
+  "recovery_budget_wait:test_recovery_budget_wait"
+  "recovery_budget_resumed:test_recovery_budget_resumed"
+  "recovery_budget_delivery:test_recovery_budget_delivery"
+  "recovery_budget_edge:test_recovery_budget_edge"
+  "recovery_budget_forced:test_recovery_budget_forced"
+  "recovery_budget_log:test_recovery_budget_log"
+  "recovery_budget_success:test_recovery_budget_success"
+)
+add_gstcheck_multicase_test(test_recovery_budget "recovery-budget"
+  "${STATIC_SUITE_SANITIZER}" "${_recovery_budget_cases}" NO_RESOURCE_LOCK)
+
 # -----------------------------------------------------------------------------
 # PTS drift-bound regression guard (Task 1, harden-v2). Committed RED.
 #

@@ -112,9 +112,9 @@ static gboolean nal_is_slice(nal_unit_type_t type) {
     return type == UNIT_FRAME_IDR || type == UNIT_FRAME_NON_IDR;
 }
 
-static gboolean hevc_has_slice_payload(const nal_unit_t *unit, gsize prefix) {
+static gboolean slice_has_payload(const nal_unit_t *unit, gsize prefix, gsize header) {
     gsize end = unit->len;
-    const gsize payload = prefix + 2;
+    const gsize payload = prefix + header;
 
     /* The scanner leaves a final start code with no following header in
        the wire span. Ignore its 00 00 01 suffix and any preceding zeros
@@ -153,7 +153,7 @@ gsize parse_nal_units(enum uvc_frame_format format,
         /* The scanner knows the type from one byte. Only the bounded span
            tells us whether both HEVC header bytes and a slice bit exist. */
         if (format == UVC_FRAME_FORMAT_H265 && nal_is_slice(units[i].type) &&
-            !hevc_has_slice_payload(&units[i], prefix))
+            !slice_has_payload(&units[i], prefix, 2))
             units[i].type = UNIT_INVALID;
 
         i++;
@@ -169,6 +169,33 @@ gsize parse_nal_units(enum uvc_frame_format format,
     }
 
     return i;
+}
+
+/* TRUE when a buffer on its way downstream holds a slice with data in it. Headers,
+ * delimiters, SEI and a slice header on its own say nothing about the camera. */
+gboolean buffer_has_picture(enum uvc_frame_format format, GstBuffer *buffer) {
+    GstMapInfo map;
+    gsize offset = 0;
+    gsize prefix = 0;
+    gboolean found = FALSE;
+
+    if (!gst_buffer_map(buffer, &map, GST_MAP_READ)) return FALSE;
+
+    int type = find_nal_unit(format, map.data, map.size, 0, 1, &offset, &prefix);
+    while (type >= 0 && !found) {
+        nal_unit_t unit = { .type = type, .ptr = map.data + offset };
+        gsize start = offset;
+        gsize unit_prefix = prefix;
+
+        type = find_nal_unit(format, map.data, map.size, offset + prefix, 1,
+                             &offset, &prefix);
+        unit.len = ((type >= 0) ? offset : map.size) - start;
+        found = nal_is_slice(unit.type) &&
+                slice_has_payload(&unit, unit_prefix,
+                                  (format == UVC_FRAME_FORMAT_H265) ? 2 : 1);
+    }
+    gst_buffer_unmap(buffer, &map);
+    return found;
 }
 
 static gboolean nal_is_parameter_set(nal_unit_type_t type) {

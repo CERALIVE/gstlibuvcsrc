@@ -181,24 +181,33 @@ static void gst_libuvc_h264_src_drain_queue(GstLibuvcH264Src *self) {
 
 static GstLibuvcResetPollHook gst_libuvc_reset_poll_hook = NULL;
 
-/* Park for wait_us on reconnect_cond instead of sleeping, so unlock() - which
+/* Park until end on reconnect_cond instead of sleeping, so unlock() - which
  * sets flushing and broadcasts the cond - wakes every waiter at once and a
  * NULL/PAUSED transition never blocks out a full wait window. Returns FALSE
  * when a flush asked us to bail. */
 static gboolean gst_libuvc_h264_src_interruptible_wait(GstLibuvcH264Src *self,
-                                                       gint64 wait_us) {
-  if (wait_us > 0) {
-    gint64 deadline = g_get_monotonic_time() + wait_us;
-    g_mutex_lock(&self->reconnect_lock);
-    while (!g_atomic_int_get(&self->flushing)) {
-      if (!g_cond_wait_until(&self->reconnect_cond, &self->reconnect_lock,
-                             deadline)) {
-        break;
-      }
+                                                       gint64 end) {
+  g_mutex_lock(&self->reconnect_lock);
+  while (!g_atomic_int_get(&self->flushing)) {
+    if (!g_cond_wait_until(&self->reconnect_cond, &self->reconnect_lock, end)) {
+      break;
     }
-    g_mutex_unlock(&self->reconnect_lock);
   }
+  g_mutex_unlock(&self->reconnect_lock);
   return !g_atomic_int_get(&self->flushing);
+}
+
+/* A recovery deadline is a monotonic time; 0 means there is none. */
+static gboolean deadline_passed(gint64 deadline) {
+  return deadline != 0 && g_get_monotonic_time() >= deadline;
+}
+
+/* The time to stop waiting: wait_us from now, or an earlier deadline. A fixed end
+ * stays right however late the wait itself begins. The clock counts microseconds since
+ * boot and a wait is at most minutes, so adding or subtracting these cannot wrap. */
+static gint64 end_of_wait(gint64 deadline, gint64 wait_us) {
+  gint64 end = g_get_monotonic_time() + wait_us;
+  return deadline != 0 ? MIN(deadline, end) : end;
 }
 
 static void gst_libuvc_h264_src_class_init(GstLibuvcH264SrcClass *klass) {
@@ -493,7 +502,8 @@ typedef enum {
 
 static int gst_libuvc_h264_src_probe_stream_ctrl(GstLibuvcH264Src *self,
         uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format,
-        gint width, gint height, gint framerate, GstLibuvcProbePolicy policy) {
+        gint width, gint height, gint framerate, GstLibuvcProbePolicy policy,
+        gint64 deadline) {
     int res;
 
     /* libuvc ignores a failed GET_MAX and then sends what it finds here, which
@@ -509,12 +519,15 @@ static int gst_libuvc_h264_src_probe_stream_ctrl(GstLibuvcH264Src *self,
 
     res = uvc_get_stream_ctrl_format_size(self->uvc_devh, ctrl, format,
                                           width, height, framerate);
-    if (policy == PROBE_POLICY_RETRY && res == UVC_ERROR_INVALID_MODE) {
+    if (policy == PROBE_POLICY_RETRY && res == UVC_ERROR_INVALID_MODE &&
+        !deadline_passed(deadline)) {
         GST_INFO_OBJECT(self,
             "Retrying stream-control probe after %s (%d) for %dx%d@%d",
             uvc_strerror(res), res, width, height, framerate);
-        res = uvc_get_stream_ctrl_format_size(self->uvc_devh, ctrl, format,
-                                              width, height, framerate);
+        /* Writing that line can have taken the rest of the time. */
+        if (!deadline_passed(deadline))
+            res = uvc_get_stream_ctrl_format_size(self->uvc_devh, ctrl, format,
+                                                  width, height, framerate);
     }
 
     return res;
@@ -525,13 +538,16 @@ static int gst_libuvc_h264_src_probe_stream_ctrl(GstLibuvcH264Src *self,
  * target whenever an override is refused or wedges stream start
  * (bmaxpayload-analysis.md §5.4): the stream comes up on the device value rather
  * than failing. Returns FALSE only if the clean re-negotiation itself fails (a
- * genuine device error, not a payload mismatch); ctrl is then not a mode the
- * device agreed to, and the caller must not start on it. */
+ * genuine device error, not a payload mismatch) or the deadline (0 = none) leaves
+ * no time for it; ctrl is then not a mode the device agreed to, and the caller
+ * must not start on it. */
 static gboolean gst_libuvc_h264_src_negotiate_clean_payload(GstLibuvcH264Src *self,
         uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format,
-        gint width, gint height, gint fps) {
+        gint width, gint height, gint fps, gint64 deadline) {
+  if (deadline_passed(deadline))
+    return FALSE;
   int res = gst_libuvc_h264_src_probe_stream_ctrl(self, ctrl, format, width, height,
-                                                  fps, PROBE_POLICY_RETRY);
+                                                  fps, PROBE_POLICY_RETRY, deadline);
   if (res < 0) {
     GST_WARNING_OBJECT(self, "max-payload fallback: clean re-negotiation failed: %s",
                        uvc_strerror(res));
@@ -549,11 +565,12 @@ static gboolean gst_libuvc_h264_src_negotiate_clean_payload(GstLibuvcH264Src *se
  * - never trusting the read-back-free SET_CUR inside uvc_stream_start (the
  * silent-divergence trap). On any re-probe failure or read-back mismatch it
  * reverts to the device-negotiated value (graceful fallback); a refused hint alone
- * never fails the stream. Returns FALSE when that fallback fails as well. hinted
- * tells whether ctrl carries an accepted override. */
+ * never fails the stream. Returns FALSE when that fallback fails as well, or when the
+ * deadline (0 = none) leaves no time to probe. hinted tells whether ctrl carries an
+ * accepted override. */
 static gboolean gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
         uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format,
-        gint width, gint height, gint fps, gboolean *hinted) {
+        gint width, gint height, gint fps, gint64 deadline, gboolean *hinted) {
   GST_OBJECT_LOCK(self);
   guint requested = self->max_payload;
   GST_OBJECT_UNLOCK(self);
@@ -570,6 +587,9 @@ static gboolean gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
   if (clamped != requested)
     GST_WARNING_OBJECT(self, "max-payload %u out of range [%u, %u]; clamped to %u",
                        requested, MAX_PAYLOAD_MIN_LEGAL, MAX_PAYLOAD_MAX, clamped);
+  /* The lock and the warning can have taken the rest of the time. */
+  if (deadline_passed(deadline))
+    return FALSE;
 
   guint32 device_default = ctrl->dwMaxPayloadTransferSize;
 
@@ -584,7 +604,7 @@ static gboolean gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
         clamped, res < 0 ? uvc_strerror(res) : "read-back mismatch",
         committed, device_default);
     return gst_libuvc_h264_src_negotiate_clean_payload(self, ctrl, format,
-                                                       width, height, fps);
+                                                       width, height, fps, deadline);
   }
 
   GST_INFO_OBJECT(self,
@@ -953,7 +973,7 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     gboolean hinted;
     int res = gst_libuvc_h264_src_probe_stream_ctrl(self, &ctrl, frame_format,
                                                     width, height, framerate,
-                                                    probe_policy);
+                                                    probe_policy, 0);
     if (res < 0) {
         GST_ERROR_OBJECT(self, "Unable to get stream control: %s", uvc_strerror(res));
         goto out;
@@ -962,7 +982,7 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     // Opt-in max-payload override (Task 12). Unset leaves negotiation unchanged;
     // a set value is probe/committed with read-back and falls back gracefully.
     if (!gst_libuvc_h264_src_apply_max_payload(self, &ctrl, frame_format, width,
-                                               height, framerate, &hinted)) {
+                                               height, framerate, 0, &hinted)) {
         goto out;
     }
 
@@ -1436,17 +1456,20 @@ static void set_opened_index(GstLibuvcH264Src *self, const gchar *index) {
  *
  * With deadline == 0 this is the single-shot lookup start() and the reconnect
  * ladder have always done. With a nonzero deadline it keeps re-enumerating on a
- * micro-backoff until the device appears or the deadline passes: libuvc exposes
- * no "the device has finished re-enumerating" API, so a successful
- * list match IS that readiness signal after a port reset. Polling
+ * micro-backoff until the device appears or the deadline passes, and never looks
+ * again after it. libuvc exposes no "the device has finished re-enumerating" API,
+ * so a successful list match IS that readiness signal after a port reset. Polling
  * for it is what lets the recovery cost only as long as the device actually
  * takes, instead of a fixed settle sized for the slowest device anyone measured.
+ *
+ * strict also stops reading candidates at the deadline, because reading one opens it.
+ * start() does without: its deadline ends the polling, never a look it has begun.
  *
  * out_enum_failed distinguishes "no devices at all" from "none matched", so the
  * caller can keep posting the two different errors it always posted. */
 static gboolean gst_libuvc_h264_src_resolve_device(
     GstLibuvcH264Src *self, const GstLibuvcDeviceSelector *selector,
-    gint64 deadline, uvc_device_t **out_dev, long *out_ordinal,
+    gint64 deadline, gboolean strict, uvc_device_t **out_dev, long *out_ordinal,
     gboolean *out_enum_failed) {
   guint interval_ms = RESET_POLL_INITIAL_MS;
   gint attempt = 0;
@@ -1459,7 +1482,7 @@ static gboolean gst_libuvc_h264_src_resolve_device(
         : uvc_find_devices(self->uvc_ctx, &dev_list, 0, 0, NULL);
     gboolean enum_ok = rc >= 0 && dev_list != NULL && dev_list[0] != NULL;
     if (enum_ok) {
-      for (int i = 0; dev_list[i] != NULL; i++) {
+      for (int i = 0; dev_list[i] != NULL && !(strict && deadline_passed(deadline)); i++) {
         if (gst_libuvc_h264_src_selector_matches(selector, dev_list[i], i)) {
           /* The list free unrefs every entry, so take our own ref first. */
           uvc_ref_device(dev_list[i]);
@@ -1481,7 +1504,7 @@ static gboolean gst_libuvc_h264_src_resolve_device(
       *out_enum_failed = !enum_ok;
     }
 
-    if (deadline == 0 || g_get_monotonic_time() >= deadline) {
+    if (deadline == 0 || deadline_passed(deadline)) {
       return FALSE;
     }
 
@@ -1491,7 +1514,8 @@ static gboolean gst_libuvc_h264_src_resolve_device(
     }
     attempt++;
     interval_ms = MIN(interval_ms * 2, (guint) RESET_POLL_MAX_MS);
-    if (!gst_libuvc_h264_src_interruptible_wait(self, wait_us)) {
+    if (!gst_libuvc_h264_src_interruptible_wait(self, end_of_wait(deadline, wait_us))
+        || deadline_passed(deadline)) {
       return FALSE;
     }
   }
@@ -1523,6 +1547,7 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   reset_clock_locked(self);
   GST_OBJECT_UNLOCK(self);
   self->consecutive_timeouts = 0;
+  self->reconnect_attempts = 0;
   self->reset_recovery_used = FALSE;
   self->frames_since_reset = 0;
   self->deep_recovery_used = FALSE;
@@ -1565,7 +1590,7 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   }
 
   gboolean enum_failed = FALSE;
-  if (!gst_libuvc_h264_src_resolve_device(self, &selector, resolve_deadline,
+  if (!gst_libuvc_h264_src_resolve_device(self, &selector, resolve_deadline, FALSE,
                                           &self->uvc_dev, &device_ordinal,
                                           &enum_failed)) {
     if (enum_failed) {
@@ -1827,23 +1852,24 @@ gboolean gst_libuvc_h264_src_reset_silent_device(GstLibuvcH264Src *self) {
  * the wedge recovery (resolve_deadline = its budget, so the resolve step polls
  * for re-enumeration). Returns TRUE only once uvc_start_streaming() succeeded -
  * which is NOT by itself proof the device is delivering; see
- * gst_libuvc_h264_src_await_first_frame().
+ * gst_libuvc_h264_src_await_first_picture().
  *
  * `deadline` (0 = none) bounds the WHOLE call, not just the resolve: libuvc's
  * open and format negotiation are synchronous USB control transfers with their
  * own timeouts, and on a device that is still re-enumerating they can each block
- * for seconds. Checking between every step caps the overrun at one such call
- * instead of letting a full reopen sequence run minutes past its budget. */
+ * for seconds. Checking before every one of them, the optional payload ones
+ * included, caps the overrun at one such call instead of letting a full reopen
+ * sequence run minutes past its budget. */
 static gboolean gst_libuvc_h264_src_reopen_once(
     GstLibuvcH264Src *self, const GstLibuvcDeviceSelector *selector,
     gint64 deadline) {
   uvc_device_t *selected = NULL;
-  if (!gst_libuvc_h264_src_resolve_device(self, selector, deadline,
+  if (!gst_libuvc_h264_src_resolve_device(self, selector, deadline, TRUE,
                                           &selected, NULL, NULL)) {
     return FALSE;
   }
 
-  if (deadline != 0 && g_get_monotonic_time() >= deadline) {
+  if (deadline_passed(deadline)) {
     uvc_unref_device(selected);
     return FALSE;
   }
@@ -1861,13 +1887,14 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   // the mode without the hint either does the reopen fail, before any start.
   uvc_stream_ctrl_t ctrl;
   gboolean hinted;
-  if ((deadline != 0 && g_get_monotonic_time() >= deadline)
+  if (deadline_passed(deadline)
       || gst_libuvc_h264_src_probe_stream_ctrl(self, &ctrl, self->frame_format,
           self->negotiated_width, self->negotiated_height,
-          self->negotiated_framerate, PROBE_POLICY_RETRY) < 0
+          self->negotiated_framerate, PROBE_POLICY_RETRY, deadline) < 0
+      || deadline_passed(deadline)
       || !gst_libuvc_h264_src_apply_max_payload(self, &ctrl, self->frame_format,
           self->negotiated_width, self->negotiated_height,
-          self->negotiated_framerate, &hinted)) {
+          self->negotiated_framerate, deadline, &hinted)) {
     gst_libuvc_h264_src_close_handle(self);
     uvc_unref_device(self->uvc_dev);
     self->uvc_dev = NULL;
@@ -1890,7 +1917,7 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   // transfer-buffers count must be re-armed here like max-payload (Task 11).
   gst_libuvc_h264_src_apply_transfer_buffers(self);
 
-  if ((deadline != 0 && g_get_monotonic_time() >= deadline)
+  if (deadline_passed(deadline)
       || uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl, frame_callback,
                              self, 0) < 0) {
     gst_libuvc_h264_src_close_handle(self);
@@ -1924,8 +1951,11 @@ static void gst_libuvc_h264_src_teardown_handle(GstLibuvcH264Src *self) {
   }
 }
 
-static gboolean gst_libuvc_h264_src_reconnect_bounded(GstLibuvcH264Src *self,
-                                                      gint max_retries) {
+/* Climb the ladder from *attempt until a reopen starts streaming. Every wait that
+ * ran out costs an attempt, whatever the reopen after it came to, so a caller that
+ * gets no picture can come back for the rest of the same ladder. */
+static gboolean gst_libuvc_h264_src_climb_ladder(GstLibuvcH264Src *self,
+                                                 gint *attempt) {
   GstLibuvcDeviceSelector selector = {0};
   const gchar *parse_err = NULL;
   g_autofree gchar *index = selection_snapshot(self);
@@ -1938,75 +1968,93 @@ static gboolean gst_libuvc_h264_src_reconnect_bounded(GstLibuvcH264Src *self,
   gst_libuvc_h264_src_teardown_handle(self);
   gst_libuvc_h264_src_drain_queue(self);
 
-  guint backoff_s = RECONNECT_BACKOFF_INITIAL_S;
-  for (int attempt = 0; attempt < max_retries; attempt++) {
+  while (*attempt < RECONNECT_MAX_RETRIES) {
+    guint backoff_s = RECONNECT_BACKOFF_INITIAL_S << *attempt;
     gint64 wait_us = (gint64) backoff_s * G_USEC_PER_SEC;
     if (gst_libuvc_reconnect_backoff_hook != NULL) {
-      wait_us = gst_libuvc_reconnect_backoff_hook(self, attempt, backoff_s);
+      wait_us = gst_libuvc_reconnect_backoff_hook(self, *attempt, backoff_s);
     }
 
     // Interruptible backoff, so unlock() wakes us at once on a NULL/PAUSED
     // transition instead of blocking for the full (up to 16 s) backoff window.
-    if (!gst_libuvc_h264_src_interruptible_wait(self, wait_us)) {
+    if (!gst_libuvc_h264_src_interruptible_wait(self, end_of_wait(0, wait_us))) {
       return FALSE;
     }
 
+    (*attempt)++;
     GST_DEBUG_OBJECT(self, "Reconnect attempt %d/%d (after %u s backoff)",
-                     attempt + 1, max_retries, backoff_s);
-    backoff_s *= 2;
-
-    if (!gst_libuvc_h264_src_reopen_once(self, &selector, 0)) {
-      continue;
+                     *attempt, RECONNECT_MAX_RETRIES, backoff_s);
+    if (gst_libuvc_h264_src_reopen_once(self, &selector, 0)) {
+      return TRUE;
     }
-
-    GST_INFO_OBJECT(self, "Reconnect succeeded on attempt %d", attempt + 1);
-    return TRUE;
   }
 
   GST_WARNING_OBJECT(self, "Reconnect exhausted after %d attempts",
-                     max_retries);
+                     RECONNECT_MAX_RETRIES);
   return FALSE;
 }
 
 gboolean gst_libuvc_h264_src_reconnect(GstLibuvcH264Src *self) {
-  return gst_libuvc_h264_src_reconnect_bounded(self, RECONNECT_MAX_RETRIES);
+  gint attempt = 0;
+  return gst_libuvc_h264_src_climb_ladder(self, &attempt);
+}
+
+/* Take units off one queue until one of them has a picture, then put them all back in
+ * front. Waiting for more stops at end. What is there by then may still count until
+ * cutoff, so a thread that gets to it late does not give up on a working camera.
+ * A flush replaces the queue, so whatever is held from it goes with it. unlock()
+ * leaves its sentinel on the queue it retires: this cannot wait on a dead one. */
+static gboolean gst_libuvc_h264_src_find_picture(GstLibuvcH264Src *self,
+    GAsyncQueue *queue, gint64 end, gint64 cutoff) {
+  GQueue held = G_QUEUE_INIT; /* newest first */
+  gboolean found = FALSE;
+
+  while (!found && !deadline_passed(cutoff)) {
+    gint64 left = end - g_get_monotonic_time();
+    gpointer item = g_async_queue_timeout_pop(queue, MAX(left, 0));
+    if (item == NULL || item == FLUSH_SENTINEL) {
+      break;
+    }
+    g_queue_push_head(&held, item);
+    found = buffer_has_picture(self->frame_format, item);
+  }
+
+  /* It only counts in time and on the queue create() reads. The lock keeps a flush
+   * from coming between that look and the units going back. */
+  found = found && !deadline_passed(cutoff);
+  GST_OBJECT_LOCK(self);
+  found = found && queue == self->frame_queue && !g_atomic_int_get(&self->flushing);
+  while (found && !g_queue_is_empty(&held)) {
+    g_async_queue_push_front(queue, g_queue_pop_head(&held));
+  }
+  GST_OBJECT_UNLOCK(self);
+
+  g_queue_clear_full(&held, release_frame);
+  return found;
 }
 
 /* EMPIRICAL readiness. libuvc offers no way to ask whether a streaming endpoint
  * is live, and a successful uvc_start_streaming() provably lies about it: a
  * reopen issued too soon after a port reset returns OK from both uvc_open() and
  * uvc_start_streaming() and then delivers nothing, which is indistinguishable
- * from the wedge the reset was meant to clear. A DELIVERED FRAME is the only
- * trustworthy signal, so wait for one - and hand it back to create() via
- * push_front rather than dropping it, so proving recovery costs no video. */
-static gboolean gst_libuvc_h264_src_await_first_frame(GstLibuvcH264Src *self,
-                                                      gint64 wait_us) {
-  gint64 deadline = g_get_monotonic_time() + wait_us;
+ * from the wedge the reset was meant to clear. A DELIVERED PICTURE is the only
+ * trustworthy signal: the feeder queues other units too, and a camera can send
+ * those without ever sending video. Wait for one until `end`, accept it until
+ * `cutoff`, and leave it for create(), behind whatever came before it, so that proving
+ * recovery costs no video and changes no order. A flush that starts and ends meanwhile
+ * does not end the wait. */
+static gboolean gst_libuvc_h264_src_await_first_picture(GstLibuvcH264Src *self,
+                                                        gint64 end, gint64 cutoff) {
+  gboolean found = FALSE;
 
-  for (;;) {
-    gint64 remaining = deadline - g_get_monotonic_time();
-    if (remaining <= 0) {
-      return FALSE;
-    }
-
+  while (!found && !g_atomic_int_get(&self->flushing) && !deadline_passed(cutoff)) {
     g_autoptr(GAsyncQueue) queue = ref_frame_queue(self);
-    gpointer item = g_async_queue_timeout_pop(queue, remaining);
-    if (item == NULL) {
-      return FALSE;
+    found = gst_libuvc_h264_src_find_picture(self, queue, end, cutoff);
+    if (deadline_passed(end)) {
+      break;
     }
-    if (queue_flushed(self, queue)) {
-      if (item != FLUSH_SENTINEL) {
-        gst_buffer_unref(item);
-      }
-      return FALSE;
-    }
-    if (item == FLUSH_SENTINEL) {
-      continue;
-    }
-
-    g_async_queue_push_front(queue, item);
-    return TRUE;
   }
+  return found;
 }
 
 static gboolean gst_libuvc_h264_src_settle_until_frame(
@@ -2194,16 +2242,16 @@ static gboolean gst_libuvc_h264_src_recover_wedged_device(
   return FALSE;
 }
 
-/* Poll re-enumeration, reopen, and require a DELIVERED frame, until `deadline`.
+/* Poll re-enumeration, reopen, and require a DELIVERED picture, until `deadline`.
  * Split out of the recovery so the post-escalation retry proves recovery by
  * exactly the same standard as the first pass - a successful
- * uvc_start_streaming() is not evidence, only a frame is. */
+ * uvc_start_streaming() is not evidence, only a picture in time is. */
 static gboolean gst_libuvc_h264_src_settle_until_frame(
     GstLibuvcH264Src *self, const GstLibuvcDeviceSelector *selector,
     gint64 deadline, gint64 started, gint *attempt) {
   guint retry_ms = RESET_POLL_INITIAL_MS;
   while (!g_atomic_int_get(&self->flushing)
-         && g_get_monotonic_time() < deadline) {
+         && !deadline_passed(deadline)) {
     if (!gst_libuvc_h264_src_reopen_once(self, selector, deadline)) {
       // MEASURED on hardware: the first reopen after a real port reset routinely
       // fails - the device is listed again but still refuses uvc_open() or the
@@ -2214,8 +2262,8 @@ static gboolean gst_libuvc_h264_src_settle_until_frame(
       GST_DEBUG_OBJECT(self,
           "Wedge recovery: device not reopenable yet; retrying in %u ms",
           retry_ms);
-      if (!gst_libuvc_h264_src_interruptible_wait(self,
-              (gint64) retry_ms * G_TIME_SPAN_MILLISECOND)) {
+      if (!gst_libuvc_h264_src_interruptible_wait(self, end_of_wait(deadline,
+              (gint64) retry_ms * G_TIME_SPAN_MILLISECOND))) {
         break;
       }
       retry_ms = MIN(retry_ms * 2, (guint) RESET_POLL_MAX_MS);
@@ -2223,10 +2271,8 @@ static gboolean gst_libuvc_h264_src_settle_until_frame(
     }
     (*attempt)++;
 
-    gint64 remaining = deadline - g_get_monotonic_time();
-    gint64 proof_us = MIN(remaining, (gint64) TIMEOUT_DURATION);
-    if (proof_us > 0
-        && gst_libuvc_h264_src_await_first_frame(self, proof_us)) {
+    if (gst_libuvc_h264_src_await_first_picture(self,
+            end_of_wait(deadline, TIMEOUT_DURATION), deadline)) {
       GST_INFO_OBJECT(self,
           "Wedge recovery: frames advancing again %" G_GINT64_FORMAT
           " ms after the port reset (reopen attempt %d)",
@@ -2283,7 +2329,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
       if (self->max_payload_hinted &&
           gst_libuvc_h264_src_negotiate_clean_payload(self, &ctrl,
               self->frame_format, self->negotiated_width,
-              self->negotiated_height, self->negotiated_framerate)) {
+              self->negotiated_height, self->negotiated_framerate, 0)) {
         GST_WARNING_OBJECT(self,
             "stream start failed with max-payload override (%s); retrying with "
             "device-negotiated payload", uvc_strerror(res));
@@ -2304,8 +2350,20 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
   // Bounded wait so unlock() can interrupt a stalled capture: the timeout is a
   // backstop for a silent source, while unlock()'s sentinel wakes us at once.
   while (TRUE) {
+    // A reconnect attempt stays open until a picture goes out, also across a flush: the
+    // camera owes one within the time that a disconnect takes to notice. Nothing else
+    // ends the silence, so nothing else goes out before that picture is there.
+    gboolean silent = FALSE;
+    if (self->reconnect_attempts > 0) {
+      gint64 end = end_of_wait(0, (gint64) DISCONNECT_TIMEOUT_COUNT * TIMEOUT_DURATION);
+      silent = !gst_libuvc_h264_src_await_first_picture(self, end, end);
+    }
+
     g_autoptr(GAsyncQueue) queue = ref_frame_queue(self);
-    gpointer item = g_async_queue_timeout_pop(queue, TIMEOUT_DURATION);
+    gpointer item = silent ? NULL : g_async_queue_timeout_pop(queue, TIMEOUT_DURATION);
+    // Look first, then check for a flush: one that comes meanwhile takes the picture.
+    gboolean ends_attempt = self->reconnect_attempts > 0 && item != NULL
+        && item != FLUSH_SENTINEL && buffer_has_picture(self->frame_format, item);
 
     if (queue_flushed(self, queue)) {
       if (item != NULL && item != FLUSH_SENTINEL) {
@@ -2320,7 +2378,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
       // is how a disconnect is detected. Count consecutive timeouts; a single
       // gap is tolerated, but DISCONNECT_TIMEOUT_COUNT in a row means the device
       // is gone.
-      if (++self->consecutive_timeouts < DISCONNECT_TIMEOUT_COUNT) {
+      if (!silent && ++self->consecutive_timeouts < DISCONNECT_TIMEOUT_COUNT) {
         continue;
       }
 
@@ -2330,7 +2388,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
       // Opt-in reconnect: try to resume before erroring. Default off, so a
       // disconnect always surfaces as a RESOURCE/READ error downstream.
       if (self->reconnect_enabled) {
-        if (gst_libuvc_h264_src_reconnect(self)) {
+        if (gst_libuvc_h264_src_climb_ladder(self, &self->reconnect_attempts)) {
           self->consecutive_timeouts = 0;
           continue;
         }
@@ -2394,6 +2452,16 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
       if (++self->frames_since_reset >= rearm_frames) {
         self->reset_recovery_used = FALSE;
       }
+    }
+    if (ends_attempt) {
+      GST_INFO_OBJECT(self, "Reconnect succeeded on attempt %d", self->reconnect_attempts);
+      // Writing that line can block, and a flush meanwhile takes the picture. So this
+      // check comes last: nothing that can wait may stand between it and the return.
+      if (queue_flushed(self, queue)) {
+        gst_buffer_unref(item);
+        return GST_FLOW_FLUSHING;
+      }
+      self->reconnect_attempts = 0;
     }
     *buf = item;
     return GST_FLOW_OK;

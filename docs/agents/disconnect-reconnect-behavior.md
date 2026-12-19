@@ -8,8 +8,10 @@
 - **A successful `uvc_start_streaming()` is not proof of recovery.** A reopen issued too soon after the reset returns OK from both `uvc_open()` and `uvc_start_streaming()` and then delivers zero frames — indistinguishable from the wedge just cleared. libuvc exposes no readiness API, so a **delivered frame is the readiness signal**; the recovery waits for one and, if the reopen came too early, tears it down and tries again. The proving frame is pushed back to the queue front, so it is never dropped.
 - **No device-measured timing constant is encoded anywhere.** The recovery ends the moment frames actually flow, so a device that comes back in 200 ms costs 200 ms. `reset-settle-max-ms` (default 8000) budgets the element's own readiness loop, not the synchronous libuvc teardown between attempts (see the property docs — measured worst case ~22 s against an 8 s budget). The re-enumeration poll backs off 25 → 200 ms and is interruptible, so a NULL/PAUSED transition never waits it out.
 - **The libuvc context is re-created on the recovery path.** MEASURED: after a real port reset the device re-enumerates, and a context held open across that reset can no longer open it — a freshly started process streamed again 14.4 s in while the element, on its original context, could not reopen at all inside a 30 s budget. `uvc_exit()` + `uvc_init()` is what makes the recovery equivalent to the fresh process that demonstrably works; it took the measured recovery from *never* to **288 ms**.
-- It is **still one port reset per silence episode, not the `reconnect` ladder**. Retries inside the budget are reopens only — the reset itself never repeats. `reconnect` remains the property that buys the 1/2/4/8/16 s retry schedule; when `reconnect=true` that path runs instead and is unchanged.
+- It is **still one port reset per silence episode, not the `reconnect` ladder**. Retries inside the budget are reopens only — the reset itself never repeats. `reconnect` remains the property that buys the 1/2/4/8/16 s retry schedule; when `reconnect=true` that path runs instead, under the rules for **Reconnect** below.
 - The one-shot re-arms only after the device has PROVEN it recovered (`reset-rearm-frames`, default 30 — ~1 s at 30 fps). Re-arming on the first frame back lets a device that emits one frame and re-wedges reset the port forever.
+- **Nothing new starts once the budget is spent.** Every wait between polls and reopens ends at the deadline at the latest, even if it begins late, and the wait for the first picture is cut to the time left. The deadline is checked before each enumeration, read of a candidate's descriptor (which opens it), open, negotiation and start, including the optional payload probe, its clean fallback and that fallback's `INVALID_MODE` retry, and again after a log line that comes first. A picture that only turns up after the deadline is not accepted. One that was there when a reopen's own second ended still counts while the budget lasts, even if the thread got to it late. A libuvc call already running is never interrupted.
+- Proof is a delivered picture with slice data in it. Parameter sets, SEI, a slice header with no data behind it and anything the IDR gate holds back do not count. Units queued ahead of that picture are delivered before it, in order. The same rule ends a reconnect.
 - Cost to a genuinely absent device: nothing — the reset fails and the error surfaces immediately, without spending the budget.
 - Real-hardware coverage: `tests/board/wedge-recovery.sh` (manual, board-only, never registered with ctest) induces a real wedge with a gated SIGKILL and measures reset-to-advancing-frames against the bound.
 - **When the reset itself does not take**, the opt-in `deep-port-recovery` rung escalates once more (see its property docs). It is default-off, sits strictly below the reset in the ladder, and is skipped entirely whenever the reset already recovered the device.
@@ -24,6 +26,21 @@ After reopening, the element negotiates the same geometry and restarts
 streaming. The 1, 2, 4, 8, and 16 s backoffs are interruptible; exhausting
 them falls through to the disconnect error. A successful reopen re-arms
 the IDR gate and PTS baseline.
+
+A reopen that starts streaming still costs its attempt until a picture arrives.
+If none does within the same five seconds that detect a disconnect, the next
+attempt follows on the next backoff. Five attempts without a picture end in the
+disconnect error, about 61 s after the last picture if every reopen succeeded but
+stayed silent. A picture after those five seconds is too late. The first one handed
+downstream ends the count, and a later silence gets all five again. A stop or flush
+ends any of these waits at once and wins over the error. If a reopened camera was still
+open then, playing on gives the same camera five new seconds for a picture. Its attempt
+stays used, and units without a picture neither end that wait nor make it longer.
+
+A flush proves nothing about the camera. If it takes the first picture away before
+that is handed downstream, the attempt stays used and the same camera goes on. A flush
+already over again does not end the wait for the first picture or make it longer.
+Nothing taken from the queue before a flush is delivered after it.
 
 **Exact `bus:` sessions:** Unlike the legacy selectors, reconnect and soft
 USB reset retry the bus/address from Start without consulting the current

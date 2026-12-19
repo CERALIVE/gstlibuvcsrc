@@ -62,6 +62,9 @@ struct _GstLibuvcH264Src {
    * timeouts. Reset in start() and whenever a real frame arrives. */
   gint consecutive_timeouts;
   gboolean reconnect_enabled; /* PROP_RECONNECT: opt-in in-element auto-reconnect */
+  /* Attempts used since create() last handed on a picture. It survives a flush, which
+   * proves nothing about the camera. Only create() and start() touch it. */
+  gint reconnect_attempts;
   /* One-shot USB port-reset recovery for a WEDGED device: enumerated, answering
    * every control transfer, yet delivering no payload on the streaming endpoint.
    * Close/reopen and a kernel-driver reattach both leave it wedged; only a port
@@ -200,6 +203,8 @@ typedef gint64 (*GstLibuvcReconnectBackoffHook)(GstLibuvcH264Src *self,
 void gst_libuvc_h264_src_set_reconnect_backoff_hook(
     GstLibuvcReconnectBackoffHook hook);
 
+/* One climb of a fresh backoff ladder, as far as the first reopen that starts
+ * streaming. create() stays on its ladder until that reopen delivers a picture. */
 gboolean gst_libuvc_h264_src_reconnect(GstLibuvcH264Src *self);
 
 /* Test seam for the USB port reset, mirroring the backoff hook above: a test

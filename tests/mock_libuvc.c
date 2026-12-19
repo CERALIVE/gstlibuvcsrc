@@ -514,6 +514,8 @@ static size_t append_nal_h264(uint8_t *p, uint8_t nal_type, size_t payload_len) 
   p[n++] = (uint8_t)(0x60 | (nal_type & 0x1F)); /* nal_ref_idc=3, type */
   memset(p + n, 0x00, payload_len);
   n += payload_len;
+  if (nal_type == 1 || nal_type == 5)
+    p[n - 1] = 0x80; /* slices only: the stop bit, as in append_nal_h265() */
   return n;
 }
 

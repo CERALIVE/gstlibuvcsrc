@@ -36,6 +36,8 @@ gsize parse_nal_units(enum uvc_frame_format format,
 gsize split_access_units(enum uvc_frame_format format,
                          const nal_unit_t *units, gsize count,
                          gsize *starts, gsize max_starts);
+G_GNUC_INTERNAL
+gboolean buffer_has_picture(enum uvc_frame_format format, GstBuffer *buffer);
 void frame_callback(uvc_frame_t *frame, void *ptr);
 
 G_END_DECLS

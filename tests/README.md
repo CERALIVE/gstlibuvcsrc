@@ -64,6 +64,35 @@ current size. Each then restarts the camera with the latest request. `resume`
 plays again after recovery gave up and closed the camera. Only this
 executable wraps the libuvc negotiation, buffer count and start calls.
 
+## Recovery budget
+
+Run `ctest --test-dir build/qa -R '^recovery_budget_' --output-on-failure --no-tests=error`.
+The clock is a counter that only waits and slowed camera calls move, so the
+whole ladder runs in no time and the same way every time. `ladder` reopens four
+silent cameras before one that works, then checks that the next silence gets all
+five attempts again. `junk` sends headers, noise and slices without data, which
+must end both recoveries as silence would. `order` puts such units and a refused
+header ahead of the first picture and expects everything once and in order.
+`deadline` spends a 400 ms reset budget in every wait and camera call in turn and
+counts what still starts afterwards. `default` and `zero` check the thirty
+picture re-arm and recovery without a deadline. `stop` interrupts every wait and
+plays on: a camera left open gets three seconds for its picture without another
+start, and a closed one gives an error. `flush` starts and ends a flush inside the
+wait for the first picture. `held` does so while a unit without a picture is held
+back, which must not turn up afterwards.
+`credit` flushes the picture itself, once found and once ready to hand on, and
+expects the same camera and count to go on. `late` brings it a microsecond before
+the five seconds end and then at the end. `lookup` spends the reset budget while
+searching and expects no further camera to be read or opened. `wait` makes looking
+at the clock take time and expects no wait past the end. `resumed` plays on after a
+pause with a camera that sends units but no picture, or one too late. `delivery`
+pauses during either look at the first picture. `edge` brings a picture just before a
+reset reopen's second ends and gets to it late. `forced` starts again without a stop
+and without time to poll, and expects one search. `log` lets a log line take the last
+of the reset budget and expects the probe after it not to start. `success` pauses from
+another thread while the success is being logged. Only this executable wraps
+the clock, both waits, the picture check and the libuvc open and negotiation calls.
+
 ## Control socket
 
 Run `ctest --test-dir build/qa -R '^socket_' --output-on-failure --no-tests=error`.
