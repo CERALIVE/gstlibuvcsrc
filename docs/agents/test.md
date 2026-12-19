@@ -37,6 +37,9 @@ and mock into one executable with in-process counters and configuration.
 `test_cache_publish` alone wraps filesystem calls. Keep its ten `cache_publish_`
 registrations and `CACHE_CASE` values aligned with the CI inventory check.
 See [cache publication](../../tests/README.md#cache-publication).
+Keep the eleven `cache_session_` registrations and `GST_CHECKS` filters
+aligned with CI. See [cache sessions](../../tests/README.md#cache-sessions)
+for first-picture and cache destination checks across mock opens.
 
 ```bash
 # Run the full suite (with sanitizers)

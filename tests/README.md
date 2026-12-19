@@ -10,6 +10,17 @@ bash tests/qa/uvc-quality.sh selftest
 bash tests/board/negotiation-matrix-selftest.sh
 ```
 
+## Cache sessions
+
+Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.
+The eleven cases use mock opens and real negotiation and callback code.
+`avc`, `hevc` and `codec` check startup bytes and codec changes. `selector`
+and `geometry` change keys with a missing file or just a VPS. `reopen` and
+`restart` check that live headers survive a missing or replaced disk file.
+`reload` switches to a second camera with its own file. `setter`, `bus` and
+`pending` edit the selector before negotiation, before exact-bus recovery
+and during legacy reconnect backoff. They check which file gets written.
+
 ## Cache publication
 
 Run `ctest --test-dir build/qa -R '^cache_publish_' --output-on-failure --no-tests=error`.

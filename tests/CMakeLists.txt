@@ -1088,6 +1088,14 @@ endforeach()
 add_gstcheck_multicase_test(test_cache_publish "cache-publish"
   "${STATIC_SUITE_SANITIZER}" "${_publish_cases}")
 
+add_static_gstcheck_exe(test_cache_session)
+set(_session_cases "")
+foreach(scenario avc hevc codec selector geometry reopen restart reload setter bus pending)
+  list(APPEND _session_cases "cache_session_${scenario}:test_session_${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_cache_session "cache-session"
+  "${STATIC_SUITE_SANITIZER}" "${_session_cases}")
+
 # -----------------------------------------------------------------------------
 # Access-unit alignment tests (Task 15).
 #

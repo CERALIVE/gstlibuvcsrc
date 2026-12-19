@@ -35,8 +35,10 @@ static void warn_once(GstLibuvcH264Src *self, enum cache_issue issue,
  * before any file I/O - it must NEVER be held across fopen/fread/fwrite. */
 void spspps_key_snapshot(GstLibuvcH264Src *self, spspps_key_t *key) {
     GST_OBJECT_LOCK(self);
-    key->have_index = self->index &&
-        g_strlcpy(key->index, self->index, sizeof(key->index)) < sizeof(key->index);
+    /* Only direct callers without an open handle use the pending property. */
+    const gchar *index = self->opened_index ? self->opened_index : self->index;
+    key->have_index = index &&
+        g_strlcpy(key->index, index, sizeof(key->index)) < sizeof(key->index);
     if (!key->have_index)
         key->index[0] = '\0';
     key->is_h265 = (self->frame_format == UVC_FRAME_FORMAT_H265);

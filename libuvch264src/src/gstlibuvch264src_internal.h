@@ -23,7 +23,7 @@ struct _GstLibuvcH264Src {
   uvc_device_t *uvc_dev;
   uvc_device_handle_t *uvc_devh;
   gboolean exact_bus_session;
-  guint8 selected_bus, selected_address;
+  gchar *opened_index; /* Selector used to open the handle, not the next request. */
   uvc_stream_ctrl_t uvc_ctrl;
   enum uvc_frame_format frame_format;
   gint negotiated_width;
@@ -145,6 +145,10 @@ struct _GstLibuvcH264Src {
   gboolean pan_supported, tilt_supported, zoom_supported;
   gboolean ptz_supported;
   guint cache_warnings; /* Atomic, one bit per reason for this instance. */
+  /* Held sets survive stop, independently of the next open and caps probe. */
+  gchar *header_index;
+  enum uvc_frame_format header_format;
+  gint header_width, header_height;
 };
 
 /* Test seam for the reconnect backoff (Task 7). A hook is invoked at the start

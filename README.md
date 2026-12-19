@@ -365,6 +365,14 @@ Readers see the previous file until the replacement has been written and
 closed successfully. A failed save leaves the previous file in place and
 capture continues. An unchanged set does not trigger another write.
 
+The cache uses the selector string that opened the device. Editing `index`
+does not redirect reads or writes until an open uses that value. The same
+element keeps its in-memory headers when it reopens with the same selector,
+codec and resolution. A change to any of the three clears the previous sets
+before loading the new key. H.264 starts with its built-in SPS/PPS defaults;
+H.265 has no built-in headers. An ordinal such as `0` identifies a selection,
+not a particular physical camera.
+
 A missing file is normal. Unset, empty or relative `HOME`, a truncated selector or
 an overlong filename disables disk access for that key. Check the
 `libuvch264src` GStreamer warning log for cache failures. Each source logs

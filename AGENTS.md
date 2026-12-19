@@ -33,6 +33,7 @@ Requires supported camera formats and USB access; portability is not hardware qu
 For the picture ledger keep the CMake build and private libuvc prefix inside the checkout.
 Run all four `uvc_quality_` registrations, including asymmetric camera checks.
 Keep all ten `cache_publish_` cases in CTest and the CI inventory guard.
+Keep all eleven `cache_session_` cases in both inventories.
 
 ```bash
 bash scripts/check-source-list.sh

@@ -380,6 +380,43 @@ static void gst_libuvc_h264_src_class_init(GstLibuvcH264SrcClass *klass) {
   gobject_class->finalize = gst_libuvc_h264_src_finalize;
 }
 
+static void restore_h264_defaults(GstLibuvcH264Src *self) {
+  static const unsigned char sps[] = { 0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35, 0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x3A, 0x98, 0x03, 0xC7, 0x0C, 0xA8 };
+  static const unsigned char pps[] = { 0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0xB0 };
+  self->sps_length = sizeof(sps);
+  memcpy(self->sps, sps, sizeof(sps));
+  self->pps_length = sizeof(pps);
+  memcpy(self->pps, pps, sizeof(pps));
+}
+
+/* Run before starting the feeder. Compare the full selector even if it is
+ * too long for disk caching. A same-key reopen keeps the latest live sets. */
+static void prepare_headers(GstLibuvcH264Src *self) {
+  GST_OBJECT_LOCK(self);
+  if (self->header_format == self->frame_format &&
+      self->header_width == self->negotiated_width &&
+      self->header_height == self->negotiated_height &&
+      g_strcmp0(self->header_index, self->opened_index) == 0) {
+    GST_OBJECT_UNLOCK(self);
+    return;
+  }
+
+  g_free(self->header_index);
+  self->header_index = g_strdup(self->opened_index);
+  GST_OBJECT_UNLOCK(self);
+
+  self->header_format = self->frame_format;
+  self->header_width = self->negotiated_width;
+  self->header_height = self->negotiated_height;
+  self->vps_length = self->sps_length = self->pps_length = 0;
+  if (self->frame_format == UVC_FRAME_FORMAT_H264)
+    restore_h264_defaults(self);
+
+  spspps_key_t key;
+  spspps_key_snapshot(self, &key);
+  load_spspps(self, &key);
+}
+
 static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   self->index = g_strdup(DEFAULT_DEVICE_INDEX);
   self->uvc_ctx = NULL;
@@ -418,13 +455,7 @@ static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   g_mutex_init(&self->reconnect_lock);
   g_cond_init(&self->reconnect_cond);
 
-  gchar sps[] = { 0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35, 0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x3A, 0x98, 0x03, 0xC7, 0x0C, 0xA8 };
-  self->sps_length = sizeof(sps);
-  memcpy(self->sps, sps, self->sps_length);
-
-  gchar pps[] = { 0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0xB0 };
-  self->pps_length = sizeof(pps);
-  memcpy(self->pps, pps, self->pps_length);
+  restore_h264_defaults(self);
 
   gst_base_src_set_live(GST_BASE_SRC(self), TRUE);
   gst_base_src_set_format(GST_BASE_SRC(self), GST_FORMAT_TIME);
@@ -860,9 +891,7 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
 
     GST_INFO_OBJECT(basesrc, "Negotiated caps: %" GST_PTR_FORMAT, best_caps);
 
-    spspps_key_t cache_key;
-    spspps_key_snapshot(self, &cache_key);
-    load_spspps(self, &cache_key);
+    prepare_headers(self);
 
     result = TRUE;
 
@@ -912,9 +941,7 @@ static void gst_libuvc_h264_src_set_property(GObject *object, guint prop_id,
 
   switch (prop_id) {
     case PROP_INDEX:
-      /* self->index is read on the libuvc callback thread (the SPS/PPS cache key
-       * snapshot). Mutate it under the object lock so that free/replace and the
-       * snapshot's read form a proper happens-before instead of a use-after-free. */
+      /* Selection snapshots this request before parsing or enumerating. */
       GST_OBJECT_LOCK(self);
       g_free(self->index);
       self->index = g_value_dup_string(value);
@@ -1163,6 +1190,7 @@ typedef enum {
 
 typedef struct {
   GstLibuvcSelectorType type;
+  const gchar *index;    /* borrows the caller's snapshot through all retries */
   long ordinal;
   guint16 vid, pid;
   const gchar *serial;   /* borrows the index string, not owned */
@@ -1195,6 +1223,7 @@ static gboolean
 gst_libuvc_h264_src_parse_selector(const gchar *index,
                                    GstLibuvcDeviceSelector *sel,
                                    const gchar **errmsg) {
+  sel->index = index;
   if (index == NULL) {
     *errmsg = "index is NULL";
     return FALSE;
@@ -1296,16 +1325,19 @@ gst_libuvc_h264_src_selector_matches(const GstLibuvcDeviceSelector *sel,
   return FALSE;
 }
 
-static gboolean gst_libuvc_h264_src_recovery_selector(
-    GstLibuvcH264Src *self, GstLibuvcDeviceSelector *selector,
-    const gchar **error) {
-  if (self->exact_bus_session) {
-    *selector = (GstLibuvcDeviceSelector){
-      .type = UVC_SEL_BUS_ADDR, .bus = self->selected_bus, .addr = self->selected_address
-    };
-    return TRUE;
-  }
-  return gst_libuvc_h264_src_parse_selector(self->index, selector, error);
+static gchar *selection_snapshot(GstLibuvcH264Src *self) {
+  /* Exact bus recovery stays pinned to Start, including the original spelling. */
+  GST_OBJECT_LOCK(self);
+  gchar *index = g_strdup(self->exact_bus_session ? self->opened_index : self->index);
+  GST_OBJECT_UNLOCK(self);
+  return index;
+}
+
+static void set_opened_index(GstLibuvcH264Src *self, const gchar *index) {
+  GST_OBJECT_LOCK(self);
+  g_free(self->opened_index);
+  self->opened_index = g_strdup(index);
+  GST_OBJECT_UNLOCK(self);
 }
 
 /* Resolve `selector` against a fresh enumeration, returning a REFERENCED device.
@@ -1408,9 +1440,10 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   // malformed index fails loudly here instead of silently selecting device 0.
   GstLibuvcDeviceSelector selector = {0};
   const gchar *parse_err = NULL;
-  if (!gst_libuvc_h264_src_parse_selector(self->index, &selector, &parse_err)) {
+  g_autofree gchar *index = selection_snapshot(self);
+  if (!gst_libuvc_h264_src_parse_selector(index, &selector, &parse_err)) {
     GST_ELEMENT_ERROR(self, RESOURCE, SETTINGS,
-        ("Invalid device index \"%s\"", self->index ? self->index : "(null)"),
+        ("Invalid device index \"%s\"", index ? index : "(null)"),
         ("%s", parse_err));
     return FALSE;
   }
@@ -1449,7 +1482,7 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
               ? "uvc_get_device_list" : "uvc_find_devices"));
     } else {
       GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
-          ("No UVC device matching \"%s\"", self->index ? self->index : "(null)"),
+          ("No UVC device matching \"%s\"", index),
           ("selector matched none of the enumerated UVC devices"));
     }
     uvc_exit(self->uvc_ctx);
@@ -1469,11 +1502,8 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
     return FALSE;
   }
 
-  if (selector.type == UVC_SEL_BUS_ADDR) {
-    self->exact_bus_session = TRUE;
-    self->selected_bus = selector.bus;
-    self->selected_address = selector.addr;
-  }
+  self->exact_bus_session = selector.type == UVC_SEL_BUS_ADDR;
+  set_opened_index(self, index);
 
   // Probe PTZ ranges so only axes the device actually exposes are driven (M6).
   gst_libuvc_h264_src_ptz_probe_capabilities(self);
@@ -1578,6 +1608,7 @@ static gboolean gst_libuvc_h264_src_stop(GstBaseSrc *src) {
     uvc_exit(self->uvc_ctx);
     self->uvc_ctx = NULL;
   }
+  set_opened_index(self, NULL);
 
   // control_mutex is NOT cleared here: stop() runs on every restart and is even
   // re-entered from start()'s cleanup path, so clearing it would leave the
@@ -1761,6 +1792,8 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   // Re-arm the stream state BEFORE the feeder spawns so frame_callback sees the
   // reset (pthread_create in uvc_start_streaming is the happens-before edge):
   // re-latch the PTS baseline and re-engage the IDR gate after the gap.
+  set_opened_index(self, selector->index);
+  prepare_headers(self);
   self->had_idr = FALSE;
   self->send_sps_pps = FALSE;
   self->base_time = G_MAXUINT64;
@@ -1816,9 +1849,10 @@ static gboolean gst_libuvc_h264_src_reconnect_bounded(GstLibuvcH264Src *self,
                                                       gint max_retries) {
   GstLibuvcDeviceSelector selector = {0};
   const gchar *parse_err = NULL;
-  if (!gst_libuvc_h264_src_recovery_selector(self, &selector, &parse_err)) {
+  g_autofree gchar *index = selection_snapshot(self);
+  if (!gst_libuvc_h264_src_parse_selector(index, &selector, &parse_err)) {
     GST_ERROR_OBJECT(self, "Reconnect: invalid index \"%s\": %s",
-                     self->index ? self->index : "(null)", parse_err);
+                     index ? index : "(null)", parse_err);
     return FALSE;
   }
 
@@ -1991,9 +2025,10 @@ static gboolean gst_libuvc_h264_src_recover_wedged_device(
     GstLibuvcH264Src *self) {
   GstLibuvcDeviceSelector selector = {0};
   const gchar *parse_err = NULL;
-  if (!gst_libuvc_h264_src_recovery_selector(self, &selector, &parse_err)) {
+  g_autofree gchar *index = selection_snapshot(self);
+  if (!gst_libuvc_h264_src_parse_selector(index, &selector, &parse_err)) {
     GST_ERROR_OBJECT(self, "Wedge recovery: invalid index \"%s\": %s",
-                     self->index ? self->index : "(null)", parse_err);
+                     index ? index : "(null)", parse_err);
     return FALSE;
   }
 
@@ -2281,6 +2316,7 @@ static void gst_libuvc_h264_src_finalize(GObject *object) {
 
     // Force cleanup
     gst_libuvc_h264_src_stop(GST_BASE_SRC(self));
+    g_free(self->header_index);
 
     if (self->index) {
         g_free(self->index);

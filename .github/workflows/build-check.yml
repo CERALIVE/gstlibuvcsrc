@@ -198,6 +198,12 @@ jobs:
               if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
                   "CACHE_CASE=" + case in p["value"] for p in tests[0]["properties"]):
                   sys.exit("Missing cache publication case: " + name)
+          for case in "avc hevc codec selector geometry reopen restart reload setter bus pending".split():
+              name = "cache_session_" + case
+              tests = [t for t in inventory if t["name"] == name]
+              if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
+                  "GST_CHECKS=test_session_" + case in p["value"] for p in tests[0]["properties"]):
+                  sys.exit("Missing cache session case: " + name)
           labels = {"picture-ledger", "physical-witnesses", "corpus-integrity", "feeder", "custody"}
           labels.update({"shared-window", "device-identity", "matched-pairs", "schema-sweep"})
           labels.update({"protocol-boundaries", "fractional-clock", "index-symmetry"})
