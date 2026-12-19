@@ -296,6 +296,106 @@ static void cache_parameter_set(GstLibuvcH264Src *self, const nal_unit_t *unit,
     self->send_sps_pps = TRUE;
 }
 
+typedef struct {
+    GAsyncQueue *queue;
+    guint64 generation;
+    GstClockTime now;
+    GstClockTime first_pts;
+    GstClockTime duration;
+} DeliveryTime;
+
+/* Sample at arrival. A clock reset invalidates the reading; a flush cancels
+   the delivery altogether, even if unlock_stop has already cleared flushing. */
+static gboolean sample_clock(GstLibuvcH264Src *self, DeliveryTime *time) {
+    for (;;) {
+        GST_OBJECT_LOCK(self);
+        if (!self->clock || g_atomic_int_get(&self->flushing) ||
+            (time->queue && time->queue != self->frame_queue)) {
+            GST_OBJECT_UNLOCK(self);
+            return FALSE;
+        }
+        if (!time->queue)
+            time->queue = g_async_queue_ref(self->frame_queue);
+        time->generation = self->clock_generation;
+        GstClock *clock = gst_object_ref(self->clock);
+        GstClockTime base = self->base_time;
+        GST_OBJECT_UNLOCK(self);
+
+        GstClockTime now = gst_clock_get_time(clock);
+        gst_object_unref(clock);
+        if (base == G_MAXUINT64)
+            base = gst_element_get_base_time(GST_ELEMENT(self));
+
+        GST_OBJECT_LOCK(self);
+        gboolean current = time->generation == self->clock_generation &&
+                           time->queue == self->frame_queue;
+        if (current)
+            self->base_time = base;
+        GST_OBJECT_UNLOCK(self);
+        if (current) {
+            time->now = now;
+            return TRUE;
+        }
+    }
+}
+
+/* Commit the entire delivery once. A later reset must not see any further
+   writes from these pictures, even if it happens between queue pushes. */
+static gboolean reserve_times(GstLibuvcH264Src *self, DeliveryTime *time, gsize pictures) {
+    for (;;) {
+        GST_OBJECT_LOCK(self);
+        if (time->generation == self->clock_generation && time->queue == self->frame_queue)
+            break;
+        GST_OBJECT_UNLOCK(self);
+        if (!sample_clock(self, time))
+            return FALSE;
+    }
+
+    if (!pictures) {
+        GST_OBJECT_UNLOCK(self);
+        return TRUE;
+    }
+
+    /* Leave space for every sibling and the last picture's duration.
+       The delivery is at most G_MAXINT bytes and the interval is a gint64,
+       so subtracting both from the largest valid time cannot underflow. */
+    time->duration = self->frame_interval > 0
+                   ? (GstClockTime) self->frame_interval : GST_CLOCK_TIME_NONE;
+    GstClockTime span = pictures - 1;
+    GstClockTime latest = GST_CLOCK_TIME_NONE - 1 - span;
+    if (GST_CLOCK_TIME_IS_VALID(time->duration))
+        latest -= time->duration;
+
+    const gchar *warning = NULL;
+    gboolean have_previous = GST_CLOCK_TIME_IS_VALID(self->prev_pts);
+    if (have_previous && self->prev_pts >= latest) {
+        /* Not even the next tick can start this delivery in the old baseline. */
+        reset_clock_locked(self);
+        self->base_time = time->now;
+        time->first_pts = 0;
+        warning = "picture timestamp range exhausted; reset clock baseline";
+    } else if (time->now < self->base_time) {
+        time->first_pts = have_previous ? self->prev_pts + 1 : 0;
+        warning = "clock earlier than base time; clamped picture timestamp";
+    } else {
+        time->first_pts = time->now - self->base_time;
+        if (have_previous && time->first_pts <= self->prev_pts) {
+            time->first_pts = self->prev_pts + 1;
+            warning = "non-monotonic running-time "
+                      "(clock swap/relatch/reconnect?); clamped PTS to prev_pts + 1";
+        } else if (time->first_pts > latest) {
+            time->first_pts = latest;
+            warning = "picture timestamps exceed clock range; clamped delivery";
+        }
+    }
+    self->prev_pts = time->first_pts + span;
+    GST_OBJECT_UNLOCK(self);
+
+    if (warning)
+        GST_WARNING_OBJECT(self, "%s", warning);
+    return TRUE;
+}
+
 /* Framerate-mismatch behavior (harden-v2 Task 9; Oracle Option B).
  *
  * The negotiated framerate (caps 1/fps, used for DURATION and the live-source
@@ -344,34 +444,14 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
     gsize data_bytes = frame->data_bytes;
     gboolean updated_sps_pps = FALSE;
 
-    /* The clock and the PTS baseline are shared with set_clock(), which can swap
-       the clock or reset the baseline from another thread. Snapshot the clock
-       under the object lock and take our own ref, so reading the time (the
-       expensive part) and dropping the ref happen outside the lock and can never
-       race a concurrent unref/free. */
-    GstClock *clock = NULL;
-    GstClockTime base_time = 0;
-    GST_OBJECT_LOCK(self);
-    if (self->clock) {
-        clock = gst_object_ref(self->clock);
-        base_time = self->base_time;
+    DeliveryTime time = {0};
+    if (!sample_clock(self, &time)) {
+        if (time.queue)
+            g_async_queue_unref(time.queue);
+        return;
     }
-    GST_OBJECT_UNLOCK(self);
-
-    if (!clock) return;
-    GstClockTime now = gst_clock_get_time(clock);
-    gst_object_unref(clock);
-
-    /* Latch the running base time on the first frame after a (re)start or clock
-       change. gst_element_get_base_time() takes the object lock itself, so read
-       it before re-entering our critical section, then commit under the lock. */
-    if (base_time == G_MAXUINT64) {
-        base_time = gst_element_get_base_time(GST_ELEMENT(self));
-        GST_OBJECT_LOCK(self);
-        self->base_time = base_time;
-        GST_OBJECT_UNLOCK(self);
-    }
-    GstClockTime ts = now - base_time;
+    gboolean reserved = FALSE;
+    gsize picture_index = 0;
 
     /* Size the array to the actual NAL count so a multi-slice frame (4K can
        carry well over a dozen slices) delivers every slice instead of dropping
@@ -427,6 +507,25 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         }
 
         GstBuffer *buffer = gst_buffer_new_allocate(NULL, prefix_len + payload_len, NULL);
+        if (!reserved) {
+            /* From the first forwarded AU onward the IDR gate is open.
+               Count each later picture once, regardless of slice count. */
+            gsize pictures = has_slice;
+            for (gsize b = a + 1; b < au_count; b++) {
+                gsize limit = b + 1 < au_count ? au_starts[b + 1] : c;
+                for (gsize i = au_starts[b]; i < limit; i++) {
+                    if (nal_is_slice(units[i].type)) {
+                        pictures++;
+                        break;
+                    }
+                }
+            }
+            if (!reserve_times(self, &time, pictures)) {
+                gst_buffer_unref(buffer);
+                break;
+            }
+            reserved = TRUE;
+        }
         gsize at = 0;
         gboolean prefixed = FALSE;
         for (gsize i = first; i < end; i++) {
@@ -455,56 +554,12 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
             self->had_idr = TRUE;
         }
 
-        // Set timestamps on the buffer
         if (has_slice) {
-            /* Option B: stamp the running-time the frame actually arrived at,
-               ts = now - base_time (computed above). The arrival clock IS the PTS
-               clock, so PTS can never drift from real time and no interval
-               estimator/stretch/resync is needed.
-
-               PTS convention for an aggregated access unit: the AU carries the
-               arrival running-time of the delivery it came from - identically the
-               PTS its FIRST slice would have been stamped with, since every NAL of
-               one delivery shares a single arrival instant. */
-            GstClockTime timestamp = ts;
-            GstClockTime duration;
-
-            /* base_time / prev_pts / frame_interval are shared with set_clock()
-               and change_state(); take the object lock for this read-modify-write.
-               The buffer fields are written afterwards from locals so the alloc/
-               fill and the queue push stay outside the lock. */
-            GST_OBJECT_LOCK(self);
-
-            /* prev_pts == G_MAXUINT64 is the rebaseline sentinel (first frame
-               after start/reconnect/clock-change or a PAUSED->PLAYING relatch):
-               latch ts as-is. Otherwise a ts at or behind the last PTS nudges one
-               tick forward so downstream never sees a backwards or repeated PTS.
-               Rare in normal flow (clock swap/relatch/reconnect); also covers a
-               delivery that carried more than one access unit, whose AUs share a
-               single arrival ts. Slices of ONE picture no longer reach here
-               separately - they are aggregated into the single buffer above. */
-            gboolean clamped = self->prev_pts != G_MAXUINT64 && timestamp <= self->prev_pts;
-            if (clamped) {
-                timestamp = self->prev_pts + 1;
-            }
-            self->prev_pts = timestamp;
-
-            /* DURATION is the nominal frame interval (1/fps) from the negotiated
-               caps framerate, never an inter-arrival delta. GST_CLOCK_TIME_NONE
-               until negotiate() resolves the framerate. */
-            duration = (self->frame_interval > 0)
-                       ? (GstClockTime) self->frame_interval : GST_CLOCK_TIME_NONE;
-
-            GST_OBJECT_UNLOCK(self);
-
-            if (clamped)
-                GST_WARNING_OBJECT(self, "non-monotonic running-time "
-                    "(clock swap/relatch/reconnect?); clamped PTS to prev_pts + 1");
-
+            GstClockTime timestamp = time.first_pts + picture_index++;
             /* DTS == PTS: DJI/UVC H.264/H.265 has no B-frames */
             GST_BUFFER_PTS(buffer) = timestamp;
             GST_BUFFER_DTS(buffer) = timestamp;
-            GST_BUFFER_DURATION(buffer) = duration;
+            GST_BUFFER_DURATION(buffer) = time.duration;
             GST_LOG_OBJECT(self, "PTS %" GST_TIME_FORMAT, GST_TIME_ARGS(timestamp));
         }
 
@@ -514,9 +569,10 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         GST_BUFFER_OFFSET_END(buffer) = self->frame_offset + 1;
         self->frame_offset++;
 
-        g_async_queue_push(self->frame_queue, buffer);
+        g_async_queue_push(time.queue, buffer);
     }
 
+    g_async_queue_unref(time.queue);
     g_free(au_starts);
     g_free(units);
 

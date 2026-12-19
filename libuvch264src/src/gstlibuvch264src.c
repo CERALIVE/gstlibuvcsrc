@@ -157,6 +157,32 @@ static void gst_libuvc_h264_src_apply_transfer_buffers(GstLibuvcH264Src *self);
 static const gchar flush_sentinel = 0;
 #define FLUSH_SENTINEL ((gpointer) &flush_sentinel)
 
+static void release_frame(gpointer item) {
+  if (item != FLUSH_SENTINEL)
+    gst_buffer_unref(item);
+}
+
+static GAsyncQueue *ref_frame_queue(GstLibuvcH264Src *self) {
+  GST_OBJECT_LOCK(self);
+  GAsyncQueue *queue = g_async_queue_ref(self->frame_queue);
+  GST_OBJECT_UNLOCK(self);
+  return queue;
+}
+
+static gboolean queue_flushed(GstLibuvcH264Src *self, GAsyncQueue *queue) {
+  GST_OBJECT_LOCK(self);
+  gboolean flushed = queue != self->frame_queue || g_atomic_int_get(&self->flushing);
+  GST_OBJECT_UNLOCK(self);
+  return flushed;
+}
+
+static void gst_libuvc_h264_src_drain_queue(GstLibuvcH264Src *self) {
+  g_autoptr(GAsyncQueue) queue = ref_frame_queue(self);
+  gpointer item;
+  while ((item = g_async_queue_try_pop(queue)) != NULL)
+    release_frame(item);
+}
+
 static GstLibuvcResetPollHook gst_libuvc_reset_poll_hook = NULL;
 
 /* Park for wait_us on reconnect_cond instead of sleeping, so unlock() - which
@@ -422,7 +448,7 @@ static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   self->uvc_devh = NULL;
   self->deliverable_caps = NULL;
   self->clock = NULL;
-  self->frame_queue = g_async_queue_new();
+  self->frame_queue = g_async_queue_new_full(release_frame);
   self->streaming = FALSE;
   self->flushing = 0;
   self->consecutive_timeouts = 0;
@@ -440,8 +466,9 @@ static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   self->auto_port_reset = TRUE;
   memset(&self->recovery_target, 0, sizeof self->recovery_target);
   self->frame_offset = 0;
-  self->base_time = G_MAXUINT64;
-  self->prev_pts = G_MAXUINT64;
+  GST_OBJECT_LOCK(self);
+  reset_clock_locked(self);
+  GST_OBJECT_UNLOCK(self);
   
   // Control socket initialization
   self->control_socket_enabled = FALSE;
@@ -1136,20 +1163,12 @@ static gboolean gst_libuvc_h264_set_clock(GstElement *element, GstClock *clock) 
 
   GST_OBJECT_LOCK(self);
 
-  if (self->clock) {
-    gst_object_unref(self->clock);
-    self->clock = NULL;
-  }
-
-  if (clock) {
-    self->clock = gst_object_ref(clock);
-    /* Rebaseline: re-latch base_time and prev_pts on the next frame at the new
-       clock's running-time instead of clamping against a stale PTS. */
-    self->base_time = G_MAXUINT64;
-    self->prev_pts = G_MAXUINT64;
-  }
-
+  GstClock *old = self->clock;
+  self->clock = clock ? gst_object_ref(clock) : NULL;
+  reset_clock_locked(self);
   GST_OBJECT_UNLOCK(self);
+  if (old)
+    gst_object_unref(old);
 
   return GST_ELEMENT_CLASS(gst_libuvc_h264_src_parent_class)->set_clock(element, clock);
 }
@@ -1166,8 +1185,7 @@ gst_libuvc_h264_src_change_state(GstElement *element, GstStateChange transition)
 
   if (transition == GST_STATE_CHANGE_PAUSED_TO_PLAYING) {
     GST_OBJECT_LOCK(self);
-    self->base_time = G_MAXUINT64;
-    self->prev_pts = G_MAXUINT64;
+    reset_clock_locked(self);
     GST_OBJECT_UNLOCK(self);
   }
 
@@ -1427,8 +1445,9 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   self->had_idr = FALSE;
   self->send_sps_pps = FALSE;
   self->frame_offset = 0;
-  self->prev_pts = G_MAXUINT64;
-  self->base_time = G_MAXUINT64;
+  GST_OBJECT_LOCK(self);
+  reset_clock_locked(self);
+  GST_OBJECT_UNLOCK(self);
   self->consecutive_timeouts = 0;
   self->reset_recovery_used = FALSE;
   self->frames_since_reset = 0;
@@ -1571,12 +1590,7 @@ static gboolean gst_libuvc_h264_src_stop(GstBaseSrc *src) {
   }
 
   // Clear frame queue
-  if (self->frame_queue) {
-    GstBuffer *buffer;
-    while ((buffer = g_async_queue_try_pop(self->frame_queue)) != NULL) {
-      gst_buffer_unref(buffer);
-    }
-  }
+  gst_libuvc_h264_src_drain_queue(self);
 
   // Let uvc_close() own the single libusb_close(). libuvc's native teardown
   // (uvc_close -> uvc_release_if -> libusb_release_interface, then exactly one
@@ -1619,8 +1633,12 @@ static gboolean gst_libuvc_h264_src_unlock(GstBaseSrc *src) {
 
   GST_DEBUG_OBJECT(self, "Unlock: interrupting create()");
 
+  GST_OBJECT_LOCK(self);
   g_atomic_int_set(&self->flushing, 1);
-  g_async_queue_push(self->frame_queue, FLUSH_SENTINEL);
+  reset_clock_locked(self);
+  g_autoptr(GAsyncQueue) queue = g_async_queue_ref(self->frame_queue);
+  GST_OBJECT_UNLOCK(self);
+  g_async_queue_push(queue, FLUSH_SENTINEL);
 
   // Wake a reconnect backoff parked in g_cond_wait_until() (Task 7). The flag is
   // set before the broadcast and re-checked by the waiter under reconnect_lock,
@@ -1637,16 +1655,15 @@ static gboolean gst_libuvc_h264_src_unlock_stop(GstBaseSrc *src) {
 
   GST_DEBUG_OBJECT(self, "Unlock stop: resuming create()");
 
+  /* Draining alone misses a callback already between timestamp and push.
+     Its reference keeps the old queue alive, but never visible to a new create. */
+  GAsyncQueue *fresh = g_async_queue_new_full(release_frame);
+  GST_OBJECT_LOCK(self);
+  GAsyncQueue *old = self->frame_queue;
+  self->frame_queue = fresh;
   g_atomic_int_set(&self->flushing, 0);
-
-  // Drop sentinels (and any frames buffered during the flush) so the next
-  // create() resumes from a clean queue.
-  gpointer item;
-  while ((item = g_async_queue_try_pop(self->frame_queue)) != NULL) {
-    if (item != FLUSH_SENTINEL) {
-      gst_buffer_unref(item);
-    }
-  }
+  GST_OBJECT_UNLOCK(self);
+  g_async_queue_unref(old);
 
   return TRUE;
 }
@@ -1790,8 +1807,9 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   prepare_headers(self);
   self->had_idr = FALSE;
   self->send_sps_pps = FALSE;
-  self->base_time = G_MAXUINT64;
-  self->prev_pts = G_MAXUINT64;
+  GST_OBJECT_LOCK(self);
+  reset_clock_locked(self);
+  GST_OBJECT_UNLOCK(self);
 
   // The reopened handle starts at the library default, so the opt-in
   // transfer-buffers count must be re-armed here like max-payload (Task 11).
@@ -1829,17 +1847,6 @@ static void gst_libuvc_h264_src_teardown_handle(GstLibuvcH264Src *self) {
   if (self->uvc_dev) {
     uvc_unref_device(self->uvc_dev);
     self->uvc_dev = NULL;
-  }
-}
-
-/* Drop everything queued before a reopen so a resumed stream never forwards a
- * frame captured before the break (offset/PTS would be inconsistent). */
-static void gst_libuvc_h264_src_drain_queue(GstLibuvcH264Src *self) {
-  gpointer stale;
-  while ((stale = g_async_queue_try_pop(self->frame_queue)) != NULL) {
-    if (stale != FLUSH_SENTINEL) {
-      gst_buffer_unref(stale);
-    }
   }
 }
 
@@ -1908,11 +1915,12 @@ static gboolean gst_libuvc_h264_src_await_first_frame(GstLibuvcH264Src *self,
       return FALSE;
     }
 
-    gpointer item = g_async_queue_timeout_pop(self->frame_queue, remaining);
+    g_autoptr(GAsyncQueue) queue = ref_frame_queue(self);
+    gpointer item = g_async_queue_timeout_pop(queue, remaining);
     if (item == NULL) {
       return FALSE;
     }
-    if (g_atomic_int_get(&self->flushing)) {
+    if (queue_flushed(self, queue)) {
       if (item != FLUSH_SENTINEL) {
         gst_buffer_unref(item);
       }
@@ -1922,7 +1930,7 @@ static gboolean gst_libuvc_h264_src_await_first_frame(GstLibuvcH264Src *self,
       continue;
     }
 
-    g_async_queue_push_front(self->frame_queue, item);
+    g_async_queue_push_front(queue, item);
     return TRUE;
   }
 }
@@ -2170,8 +2178,9 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
   uvc_error_t res;
 
   if (!self->streaming) {
-    self->base_time = G_MAXUINT64;
-    self->prev_pts = G_MAXUINT64;
+    GST_OBJECT_LOCK(self);
+    reset_clock_locked(self);
+    GST_OBJECT_UNLOCK(self);
 
     self->streaming = TRUE;
 
@@ -2214,9 +2223,10 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
   // Bounded wait so unlock() can interrupt a stalled capture: the timeout is a
   // backstop for a silent source, while unlock()'s sentinel wakes us at once.
   while (TRUE) {
-    gpointer item = g_async_queue_timeout_pop(self->frame_queue, TIMEOUT_DURATION);
+    g_autoptr(GAsyncQueue) queue = ref_frame_queue(self);
+    gpointer item = g_async_queue_timeout_pop(queue, TIMEOUT_DURATION);
 
-    if (g_atomic_int_get(&self->flushing)) {
+    if (queue_flushed(self, queue)) {
       if (item != NULL && item != FLUSH_SENTINEL) {
         gst_buffer_unref(item);
       }
@@ -2328,15 +2338,7 @@ static void gst_libuvc_h264_src_finalize(GObject *object) {
     // stop() above already released the bound path; free the configured one.
     g_free(self->control_socket_path);
 
-    if (self->frame_queue) {
-        GstBuffer *buffer;
-        while ((buffer = g_async_queue_try_pop(self->frame_queue)) != NULL) {
-            gst_buffer_unref(buffer);
-        }
-        
-        g_async_queue_unref(self->frame_queue);
-        self->frame_queue = NULL;
-    }
+    g_async_queue_unref(self->frame_queue);
 
     // Sole clear point for control_mutex (paired with g_mutex_init in init): the
     // control thread was already joined by stop() above, so this is race-free.

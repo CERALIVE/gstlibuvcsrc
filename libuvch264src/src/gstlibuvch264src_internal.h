@@ -51,7 +51,9 @@ struct _GstLibuvcH264Src {
    * read-only as "deliverable-caps". Guarded by the GST_OBJECT lock because a
    * consumer reads it from a different thread than negotiate() writes it. */
   GstCaps *deliverable_caps;
-  GAsyncQueue *frame_queue;
+  /* Publish the replacement atomically across flush threads. The object
+     lock still protects loading the pointer and taking a reference together. */
+  _Atomic(GAsyncQueue *) frame_queue;
   gboolean streaming;
   gint flushing; /* atomic: set by unlock(), checked by create() to bail out */
   /* Sustained-silence disconnect detection + opt-in reconnect (Task 18). libuvc
@@ -122,6 +124,7 @@ struct _GstLibuvcH264Src {
   gboolean deep_recovery_used;
   UsbRecoveryTarget recovery_target;
   GstClock *clock;
+  guint64 clock_generation; /* Object lock, like clock, base_time and prev_pts. */
   GstClockTime base_time;
   GstClockTime prev_pts;
   /* Nominal frame interval (1/fps in ns) resolved by negotiate() from the
@@ -170,6 +173,13 @@ struct _GstLibuvcH264Src {
   enum uvc_frame_format header_format;
   gint header_width, header_height;
 };
+
+/* Caller holds GST_OBJECT_LOCK. Even the same clock can have a new base. */
+static inline void reset_clock_locked(GstLibuvcH264Src *self) {
+  self->clock_generation++;
+  self->base_time = G_MAXUINT64;
+  self->prev_pts = G_MAXUINT64;
+}
 
 /* Test seam for the reconnect backoff (Task 7). A hook is invoked at the start
  * of every backoff interval with the attempt index and the nominal backoff

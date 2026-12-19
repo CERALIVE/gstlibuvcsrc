@@ -1799,6 +1799,26 @@ if(ENABLE_SANITIZERS)
   add_clock_discontinuity_variant("tsan" "thread")
 endif()
 
+add_static_gstcheck_exe(test_clock_reset WRAP gst_clock_get_time
+  gst_element_get_base_time gst_buffer_new_allocate g_async_queue_push)
+set(_clock_reset_cases
+  "clock_reset_normal:test_clock_reset_normal"
+  "clock_reset_latch:test_clock_reset_latch"
+  "clock_reset_commit:test_clock_reset_commit"
+  "clock_reset_resume:test_clock_reset_resume"
+  "clock_reset_repeat:test_clock_reset_repeat"
+  "clock_reset_remove:test_clock_reset_remove"
+  "clock_reset_reserved:test_clock_reset_reserved"
+  "clock_reset_flush:test_clock_reset_flush"
+  "clock_reset_publish:test_clock_reset_publish"
+  "clock_reset_early:test_clock_reset_early"
+  "clock_reset_range:test_clock_reset_range"
+  "clock_reset_limit:test_clock_reset_limit"
+  "clock_reset_exhausted:test_clock_reset_exhausted"
+)
+add_gstcheck_multicase_test(test_clock_reset "clock-reset"
+  "${STATIC_SUITE_SANITIZER}" "${_clock_reset_cases}" NO_RESOURCE_LOCK)
+
 # -----------------------------------------------------------------------------
 # mpegtsmux jitter-tolerance QA (Task 14, harden-v2).
 #

@@ -36,6 +36,7 @@ gstlibuvcsrc/
 │   ├── test_negotiate.c     # Caps negotiation: leak (LSAN), zero-format, framerate edge cases, inventory log
 │   ├── test_usb_teardown.c  # USB teardown: single libusb_close, real interface count
 │   ├── test_pts_thread_safety.c # PTS/clock race + frame throughput
+│   ├── test_clock_reset.c   # Clock changes during a delivery and across flush
 │   ├── test_pts_monotonic.c # PTS monotonicity + restart IDR gate
 │   ├── test_live_source.c   # LATENCY query, buffer OFFSET, SPS/PPS write-on-change
 │   ├── test_sps_bounds.c    # SPS/PPS/VPS NAL copy bounds (heap overflow guard)

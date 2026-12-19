@@ -403,6 +403,11 @@ Capture still waits for an IDR picture before forwarding video.
 
 ### A/V-sync note
 
+Pictures already assigned timestamps together keep them through a clock change.
+After a clock change or resume, the next delivery uses the new running time,
+even if it is earlier than the previous timestamp. If the clock has not reached
+the new base, timestamps start at zero. A flush clears queued and in-flight pictures.
+
 This element stamps PTS as pipeline running-time. Residual A/V drift with a Bluetooth microphone is a downstream concern — the BT clock runs independently of the pipeline clock. Add `audioresample` in the audio branch to absorb BT clock drift, or clock-slave the audio source to the pipeline master clock.
 
 ---

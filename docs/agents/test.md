@@ -34,6 +34,8 @@ the element linked to `mock_libuvc.c` via `GST_PLUGIN_PATH`.
 
 **Static registration:** suites such as `test_au_alignment` link the element
 and mock into one executable with in-process counters and configuration.
+Keep the thirteen `clock_reset_` cases and their `GST_CHECKS` filters aligned with CI.
+See [clock resets](../../tests/README.md#clock-resets).
 Keep the twelve `au_hevc_` cases and their `GST_CHECKS` filters aligned with CI.
 See [HEVC pictures](../../tests/README.md#hevc-pictures).
 `test_cache_publish` alone wraps filesystem calls. Keep its ten `cache_publish_`

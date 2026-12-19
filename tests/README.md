@@ -21,6 +21,19 @@ families before and after IDR. `short_idr` checks incomplete IDR input and
 `gate3`, `gate4`, `time3` and `time4` cover terminal start codes before and
 after startup. `gate0` and `time0` do the same for trailing zero bytes.
 
+## Clock resets
+
+Run `ctest --test-dir build/qa -R '^clock_reset_' --output-on-failure --no-tests=error`.
+`normal` checks steady timing and forward and backward clock changes.
+`latch`, `commit`, `resume`, `repeat` and `remove` pause the callback before
+it can commit picture timestamps. `reserved` changes the clock after the first
+timestamp is committed. `flush` and `publish` check that neither queued nor
+in-flight pictures reach the next delivery after a flush. Only the test
+executable wraps clock reads, buffer allocation and queue pushes.
+`early` starts two nanoseconds before the base. `range` and `limit` check
+three pictures just beyond and exactly at the last usable start time.
+`exhausted` checks the reset when the previous picture leaves no room.
+
 ## Cache sessions
 
 Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.

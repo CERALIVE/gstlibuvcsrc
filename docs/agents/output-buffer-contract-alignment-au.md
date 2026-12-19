@@ -24,9 +24,27 @@ byte spans but neither open the gate nor earn a picture timestamp.
 - Parameter sets are still consumed from the wire and re-prepended from the cache. They are written immediately **before** the access unit's first IDR slice, never at the head of the buffer, so an AUD stays the very first NAL of its access unit.
 - The pre-first-IDR gate, the SPS/PPS/VPS bounds clamp, and the write-on-change cache policy are unchanged.
 
-**PTS convention.** An aggregated access unit carries the arrival running-time of the delivery it came from — identically the PTS its **first** slice would have been stamped with under the per-NAL path, since every NAL of one delivery shares a single arrival instant. `GST_BUFFER_OFFSET` is now an access-unit counter rather than a NAL counter; for the single-slice case the sequence is unchanged. The `prev_pts` monotonic clamp no longer fires for slices of one picture (they are aggregated); it still covers a delivery that carried more than one access unit, whose AUs share an arrival `ts`.
+**PTS convention.** The first picture uses the delivery's arrival running time.
+Only that first timestamp is clamped against `prev_pts`. Each additional
+picture gets the next nanosecond. Slices of one picture share a timestamp.
+`GST_BUFFER_OFFSET` counts access units, not individual NAL units.
+
+If the clock is earlier than the base, use zero or the previous timestamp
+plus one nanosecond. Reserve room for every picture and the last picture's
+nominal duration when known. If the delivery would end beyond the last valid
+time, use the latest start that fits. If even that start would repeat or
+precede the previous timestamp, reset the clock baseline to the sampled time
+and start this delivery at zero. Each adjustment warns once per delivery.
 
 Regression-guarded by `tests/test_au_alignment.c` (`au_single_slice_characterization`, `au_multi_slice_aud`, `au_aud_less_fallback`).
+
+**Clock resets.** Check the clock generation under the object lock before
+saving the base time and before reserving timestamps for the whole delivery.
+If it changed, sample again without repeating parsing or cache updates.
+Without a clock there is no new reservation. A clock change leaves already
+reserved pictures together. The next reservation uses the new running time.
+A flush retires the queue
+so a late push cannot reach the next stream. See `tests/test_clock_reset.c`.
 
 ---
 
