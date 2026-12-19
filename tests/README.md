@@ -45,6 +45,25 @@ and `geometry` change keys with a missing file or just a VPS. `reopen` and
 `pending` edit the selector before negotiation, before exact-bus recovery
 and during legacy reconnect backoff. They check which file gets written.
 
+## Stream control
+
+Run `ctest --test-dir build/qa -R '^stream_control_' --output-on-failure --no-tests=error`.
+`normal` checks an accepted hint, an accepted hint the camera cannot start
+with, and a refused hint. `restart` sets both hints back to 0 between sessions.
+`start_refused` and `reopen_refused` fail the negotiation that follows a refused
+hint, at start and on the first reopened handle. `fallback` fails the start on
+an accepted hint, then fails the retry's negotiation as well. `unrelated` fails
+a start that carries no hint, then starts the same control. `count_refused`
+fails the transfer buffer count on a reopened handle. `caps_refused` makes the
+base class `set_caps` hook return FALSE, and `pipeline` checks that both refusals reach the bus as an error
+without a picture, and that the next start works. `no_maximum` starts and
+reopens a camera that does not answer GET_MAX. The `live_` cases send a
+RECONFIGURE event to a running source: `same` with nothing changed, `hint` after
+both settings were edited, and `mode` from a sink that no longer takes the
+current size. Each then restarts the camera with the latest request. `resume`
+plays again after recovery gave up and closed the camera. Only this
+executable wraps the libuvc negotiation, buffer count and start calls.
+
 ## Control socket
 
 Run `ctest --test-dir build/qa -R '^socket_' --output-on-failure --no-tests=error`.

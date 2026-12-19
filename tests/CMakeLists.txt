@@ -1535,6 +1535,28 @@ set(_transfer_buffers_off_cases
 add_gstcheck_multicase_test(test_transfer_buffers_off "transfer-buffers-off"
   "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_off_cases}")
 
+# Refused payload hints, buffer counts, starts and caps.
+add_static_gstcheck_exe(test_stream_control WRAP uvc_get_stream_ctrl_format_size
+  uvc_probe_stream_ctrl uvc_set_transfer_buffers uvc_start_streaming)
+set(_stream_control_cases
+  "stream_control_normal:test_stream_control_normal"
+  "stream_control_restart:test_stream_control_restart"
+  "stream_control_start_refused:test_stream_control_start_refused"
+  "stream_control_reopen_refused:test_stream_control_reopen_refused"
+  "stream_control_fallback:test_stream_control_fallback"
+  "stream_control_unrelated:test_stream_control_unrelated"
+  "stream_control_count_refused:test_stream_control_count_refused"
+  "stream_control_caps_refused:test_stream_control_caps_refused"
+  "stream_control_pipeline:test_stream_control_pipeline"
+  "stream_control_no_maximum:test_stream_control_no_maximum"
+  "stream_control_live_same:test_stream_control_live_same"
+  "stream_control_live_hint:test_stream_control_live_hint"
+  "stream_control_live_mode:test_stream_control_live_mode"
+  "stream_control_resume:test_stream_control_resume"
+)
+add_gstcheck_multicase_test(test_stream_control "stream-control"
+  "${STATIC_SUITE_SANITIZER}" "${_stream_control_cases}" NO_RESOURCE_LOCK)
+
 # -----------------------------------------------------------------------------
 # PTS drift-bound regression guard (Task 1, harden-v2). Committed RED.
 #

@@ -50,6 +50,7 @@ gstlibuvcsrc/
 │   ├── test_cve_2026_1991.c # CVE-2026-1991 regression: null-deref guard in scan-streaming path
 │   ├── test_cache_race.c    # SPS/PPS cache concurrent read/write race (TSan)
 │   ├── test_transfer_buffers.c # transfer-buffers property: sentinel/clamp/reconnect re-arm, fork-only gated
+│   ├── test_stream_control.c # Refused payload hints, buffer counts, starts and caps; read-back per handle
 │   ├── test_quirks.c        # vid:pid quirk lookup/limits, universal probe-retry policy, Osmo pixel-rate cap, synthetic-row caps filtering
 │   ├── test_usb_port_recovery.c # deep-recovery helper against a synthetic sysfs tree: rung selection + leaf-target vetoes
 │   ├── board/               # Manual hardware drills plus hardware-free harness self-tests

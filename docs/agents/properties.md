@@ -59,9 +59,15 @@ runs instead. See DISCONNECT / RECONNECT BEHAVIOR.
 
 USB payload transfer size hint in bytes (`dwMaxPayloadTransferSize`). `0` (the default) leaves the device-negotiated value unchanged. A nonzero value is clamped to `[512, 4194304]`, applied via UVC probe/commit with read-back, and falls back to the device-negotiated value if the device refuses it. Read-back reports the effective committed value. See `libuvch264src/docs/notes/bmaxpayload-analysis.md` for tuning guidance.
 
+If the device also refuses the mode without the hint, negotiation or that reopen fails and nothing starts. When the first start of a session fails with an accepted hint in effect, it gets one clean retry; any other failure there posts its error directly. A reopened handle that fails to start is closed, and the recovery that opened it decides whether to try again, hint included. The effective value belongs to the open device handle. It is recorded when a stream starts. Before that, after a failed start, after stop and between reconnect attempts the property reports the request.
+
+While the camera runs, a renegotiation request from downstream does not touch it. The request is accepted if downstream still takes the current caps, and refused otherwise. An edited `max-payload` or `transfer-buffers` waits for the next start. Until then `max-payload` keeps reporting the value in effect, and so does `transfer-buffers` if a count was applied. With no override, a refused count or no fork API, it reports the latest request.
+
 ### `transfer-buffers` (uint, range 0..255, default `0`)
 
 USB transfer buffer count hint: the number of USB transfer buffers `libuvc` submits per stream. `0` (the default, and the sentinel) leaves the library's default count unchanged — no device write at all. A nonzero value is clamped to `[2, 100]` and applied via the CeraLive fork's `uvc_set_transfer_buffers()` right before streaming starts, in both the initial `start()` and on every reconnect re-arm (the fork API rejects the call mid-stream, so it must precede `uvc_start_streaming()`). Read-back reports the effective (clamped) value once applied; before that it reports the requested value. Requires the CeraLive libuvc fork (backs fork item A2, `libuvch264src/docs/notes/camera-compat.md` §3); on upstream libuvc (`LIBUVC_USE_FORK=OFF`) a nonzero request is a no-op with one warning, and the property itself is otherwise harmless to set on either build.
+
+The effective value is forgotten when the device handle closes. If libuvc refuses the count on the next handle, a warning is logged, the library default applies and the property reports the request.
 
 ### `reset-settle-max-ms` (uint, range 0..120000, default `8000`)
 

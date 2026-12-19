@@ -216,6 +216,12 @@ jobs:
               if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
                   "GST_CHECKS=test_session_" + case in p["value"] for p in tests[0]["properties"]):
                   sys.exit("Missing cache session case: " + name)
+          for case in "normal restart start_refused reopen_refused fallback unrelated count_refused caps_refused pipeline no_maximum live_same live_hint live_mode resume".split():
+              name = "stream_control_" + case
+              tests = [t for t in inventory if t["name"] == name]
+              if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
+                  "GST_CHECKS=test_" + name in p["value"] for p in tests[0]["properties"]):
+                  sys.exit("Missing stream control case: " + name)
           socket = [("socket_" + case, "GST_CHECKS=test_socket_" + case) for case in
                     "stop_silent_client silent_client_bound auto_names auto_exhausted configuration runtime_dir".split()]
           for group, cases in (("occupied", "live prelisten stale file symlink"),

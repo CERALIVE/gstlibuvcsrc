@@ -58,6 +58,9 @@ setup (void)
   self = g_object_new (GST_TYPE_LIBUVC_H264_SRC, "index", A, NULL);
   src = GST_BASE_SRC (self);
   klass = GST_BASE_SRC_GET_CLASS (src);
+  /* Negotiation needs a pad that takes caps. An inactive one refuses them. */
+  GST_PAD_MODE (GST_BASE_SRC_PAD (src)) = GST_PAD_MODE_PUSH;
+  GST_PAD_UNSET_FLUSHING (GST_BASE_SRC_PAD (src));
   self->clock = gst_system_clock_obtain ();
   old_home = g_strdup (g_getenv ("HOME"));
   home = g_dir_make_tmp ("cache-session-XXXXXX", NULL);

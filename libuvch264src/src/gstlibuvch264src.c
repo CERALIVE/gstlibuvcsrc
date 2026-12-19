@@ -145,10 +145,6 @@ static gboolean gst_libuvc_h264_src_set_ptz(GstLibuvcH264Src *self,
 static GstCaps *gst_libuvc_h264_src_filter_deliverable_caps(GstLibuvcH264Src *self,
                                             GstCaps *advertised,
                                             guint vendor_id, guint product_id);
-static gboolean gst_libuvc_h264_src_negotiate_clean_payload(GstLibuvcH264Src *self,
-                                            gint width, gint height, gint fps);
-static void gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
-                                            gint width, gint height, gint fps);
 static void gst_libuvc_h264_src_apply_transfer_buffers(GstLibuvcH264Src *self);
 
 /* GAsyncQueue forbids NULL payloads, so create() can never receive a NULL
@@ -489,25 +485,58 @@ static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   gst_base_src_set_format(GST_BASE_SRC(self), GST_FORMAT_TIME);
 }
 
-/* Re-run a CLEAN device negotiation (NO payload override) so self->uvc_ctrl
- * holds the device-negotiated dwMaxPayloadTransferSize. This is the graceful
- * fallback target whenever an override is refused or wedges stream start
+typedef enum {
+    PROBE_POLICY_SINGLE,
+    PROBE_POLICY_DOUBLE,
+    PROBE_POLICY_RETRY,
+} GstLibuvcProbePolicy;
+
+static int gst_libuvc_h264_src_probe_stream_ctrl(GstLibuvcH264Src *self,
+        uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format,
+        gint width, gint height, gint framerate, GstLibuvcProbePolicy policy) {
+    int res;
+
+    /* libuvc ignores a failed GET_MAX and then sends what it finds here, which
+     * after a refused hint would be that hint again. From a blank block, a camera
+     * without GET_MAX answers with more payload than it was asked for. libuvc
+     * calls that INVALID_MODE, and the retry starts from the camera's answer. */
+    *ctrl = (uvc_stream_ctrl_t) {0};
+
+    if (policy == PROBE_POLICY_DOUBLE) {
+        uvc_get_stream_ctrl_format_size(self->uvc_devh, ctrl, format,
+                                        width, height, framerate);
+    }
+
+    res = uvc_get_stream_ctrl_format_size(self->uvc_devh, ctrl, format,
+                                          width, height, framerate);
+    if (policy == PROBE_POLICY_RETRY && res == UVC_ERROR_INVALID_MODE) {
+        GST_INFO_OBJECT(self,
+            "Retrying stream-control probe after %s (%d) for %dx%d@%d",
+            uvc_strerror(res), res, width, height, framerate);
+        res = uvc_get_stream_ctrl_format_size(self->uvc_devh, ctrl, format,
+                                              width, height, framerate);
+    }
+
+    return res;
+}
+
+/* Negotiate the same mode CLEAN (NO payload override), so ctrl holds the
+ * device-negotiated dwMaxPayloadTransferSize. This is the graceful fallback
+ * target whenever an override is refused or wedges stream start
  * (bmaxpayload-analysis.md §5.4): the stream comes up on the device value rather
- * than failing. Records the device value as the effective committed payload for
- * property read-back. Returns FALSE only if the clean re-negotiation itself
- * fails (a genuine device error, not a payload mismatch). */
+ * than failing. Returns FALSE only if the clean re-negotiation itself fails (a
+ * genuine device error, not a payload mismatch); ctrl is then not a mode the
+ * device agreed to, and the caller must not start on it. */
 static gboolean gst_libuvc_h264_src_negotiate_clean_payload(GstLibuvcH264Src *self,
-                                            gint width, gint height, gint fps) {
-  int res = uvc_get_stream_ctrl_format_size(self->uvc_devh, &self->uvc_ctrl,
-                                            self->frame_format, width, height, fps);
+        uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format,
+        gint width, gint height, gint fps) {
+  int res = gst_libuvc_h264_src_probe_stream_ctrl(self, ctrl, format, width, height,
+                                                  fps, PROBE_POLICY_RETRY);
   if (res < 0) {
     GST_WARNING_OBJECT(self, "max-payload fallback: clean re-negotiation failed: %s",
                        uvc_strerror(res));
     return FALSE;
   }
-  GST_OBJECT_LOCK(self);
-  self->max_payload_effective = self->uvc_ctrl.dwMaxPayloadTransferSize;
-  GST_OBJECT_UNLOCK(self);
   return TRUE;
 }
 
@@ -515,24 +544,23 @@ static gboolean gst_libuvc_h264_src_negotiate_clean_payload(GstLibuvcH264Src *se
  * (bmaxpayload-analysis.md §5). Called right after uvc_get_stream_ctrl_format_size
  * in both negotiate() and the reconnect re-arm. Unset (0) is the sentinel: it
  * leaves the device-negotiated value byte-for-byte unchanged (ZERO extra device
- * writes), only recording it for read-back. A nonzero request is clamped to the
- * conservative band, written into the control block, and RE-PROBED so the device
- * write-back (GET_CUR) is observed - never trusting the read-back-free SET_CUR
- * inside uvc_stream_start (the silent-divergence trap). On any re-probe failure
- * or read-back mismatch it reverts to the device-negotiated value (graceful
- * fallback); the stream never fails because of the hint. */
-static void gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
-                                            gint width, gint height, gint fps) {
+ * writes). A nonzero request is clamped to the conservative band, written into
+ * the control block, and RE-PROBED so the device write-back (GET_CUR) is observed
+ * - never trusting the read-back-free SET_CUR inside uvc_stream_start (the
+ * silent-divergence trap). On any re-probe failure or read-back mismatch it
+ * reverts to the device-negotiated value (graceful fallback); a refused hint alone
+ * never fails the stream. Returns FALSE when that fallback fails as well. hinted
+ * tells whether ctrl carries an accepted override. */
+static gboolean gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
+        uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format,
+        gint width, gint height, gint fps, gboolean *hinted) {
   GST_OBJECT_LOCK(self);
   guint requested = self->max_payload;
   GST_OBJECT_UNLOCK(self);
 
-  if (requested == 0) {
-    GST_OBJECT_LOCK(self);
-    self->max_payload_effective = self->uvc_ctrl.dwMaxPayloadTransferSize;
-    GST_OBJECT_UNLOCK(self);
-    return;
-  }
+  *hinted = FALSE;
+  if (requested == 0)
+    return TRUE;
 
   guint clamped = requested;
   if (clamped < MAX_PAYLOAD_MIN_LEGAL)
@@ -543,11 +571,11 @@ static void gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
     GST_WARNING_OBJECT(self, "max-payload %u out of range [%u, %u]; clamped to %u",
                        requested, MAX_PAYLOAD_MIN_LEGAL, MAX_PAYLOAD_MAX, clamped);
 
-  guint32 device_default = self->uvc_ctrl.dwMaxPayloadTransferSize;
+  guint32 device_default = ctrl->dwMaxPayloadTransferSize;
 
-  self->uvc_ctrl.dwMaxPayloadTransferSize = clamped;
-  uvc_error_t res = uvc_probe_stream_ctrl(self->uvc_devh, &self->uvc_ctrl);
-  guint32 committed = self->uvc_ctrl.dwMaxPayloadTransferSize;
+  ctrl->dwMaxPayloadTransferSize = clamped;
+  uvc_error_t res = uvc_probe_stream_ctrl(self->uvc_devh, ctrl);
+  guint32 committed = ctrl->dwMaxPayloadTransferSize;
 
   if (res < 0 || committed != clamped) {
     GST_WARNING_OBJECT(self,
@@ -555,15 +583,43 @@ static void gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
         "falling back to device-negotiated payload %u",
         clamped, res < 0 ? uvc_strerror(res) : "read-back mismatch",
         committed, device_default);
-    gst_libuvc_h264_src_negotiate_clean_payload(self, width, height, fps);
-    return;
+    return gst_libuvc_h264_src_negotiate_clean_payload(self, ctrl, format,
+                                                       width, height, fps);
   }
 
   GST_INFO_OBJECT(self,
       "max-payload applied: requested %u, device committed %u (was %u)",
       clamped, committed, device_default);
+  *hinted = TRUE;
+  return TRUE;
+}
+
+/* Make ctrl what the next start uses. */
+static void gst_libuvc_h264_src_commit_ctrl(GstLibuvcH264Src *self,
+                                            const uvc_stream_ctrl_t *ctrl,
+                                            gboolean hinted) {
+  self->uvc_ctrl = *ctrl;
+  self->max_payload_hinted = hinted;
+  self->ctrl_accepted = TRUE;
+}
+
+/* Only a started stream puts a payload into effect, so only here is it recorded
+ * for read-back. */
+static void gst_libuvc_h264_src_record_payload(GstLibuvcH264Src *self) {
   GST_OBJECT_LOCK(self);
-  self->max_payload_effective = committed;
+  self->max_payload_effective = self->uvc_ctrl.dwMaxPayloadTransferSize;
+  GST_OBJECT_UNLOCK(self);
+}
+
+/* Close the open handle. What was applied to it goes with it, so both hints read
+ * back as requested until something is applied to the next one. */
+static void gst_libuvc_h264_src_close_handle(GstLibuvcH264Src *self) {
+  uvc_close(self->uvc_devh);
+  self->uvc_devh = NULL;
+  self->ctrl_accepted = FALSE;
+  GST_OBJECT_LOCK(self);
+  self->max_payload_effective = 0;
+  self->transfer_buffers_effective = 0;
   GST_OBJECT_UNLOCK(self);
 }
 
@@ -676,37 +732,36 @@ static void gst_libuvc_h264_src_publish_ladder(GstLibuvcH264Src *self,
     gst_caps_unref(ladder);
 }
 
-typedef enum {
-    PROBE_POLICY_SINGLE,
-    PROBE_POLICY_DOUBLE,
-    PROBE_POLICY_RETRY,
-} GstLibuvcProbePolicy;
+/* Downstream asked again while the camera runs. Its mode, payload and buffer
+ * count only change when it is started, so it is not asked anything here and
+ * edited requests wait for that start. All that matters is whether downstream
+ * still takes what the camera delivers. */
+static gboolean gst_libuvc_h264_src_renegotiate_running(GstLibuvcH264Src *self) {
+    GstPad *pad = GST_BASE_SRC_PAD(self);
+    GstCaps *active = gst_pad_get_current_caps(pad);
+    GstCaps *peer = gst_pad_peer_query_caps(pad, NULL);
+    gboolean accepted = gst_caps_can_intersect(active, peer);
 
-static int gst_libuvc_h264_src_probe_stream_ctrl(GstLibuvcH264Src *self,
-        gint width, gint height, gint framerate, GstLibuvcProbePolicy policy) {
-    int res;
-
-    if (policy == PROBE_POLICY_DOUBLE) {
-        uvc_get_stream_ctrl_format_size(self->uvc_devh, &self->uvc_ctrl,
-                                        self->frame_format, width, height, framerate);
-    }
-
-    res = uvc_get_stream_ctrl_format_size(self->uvc_devh, &self->uvc_ctrl,
-                                          self->frame_format, width, height, framerate);
-    if (policy == PROBE_POLICY_RETRY && res == UVC_ERROR_INVALID_MODE) {
-        GST_INFO_OBJECT(self,
-            "Retrying stream-control probe after %s (%d) for %dx%d@%d",
-            uvc_strerror(res), res, width, height, framerate);
-        res = uvc_get_stream_ctrl_format_size(self->uvc_devh, &self->uvc_ctrl,
-                                              self->frame_format, width, height,
-                                              framerate);
-    }
-
-    return res;
+    if (!accepted)
+        GST_WARNING_OBJECT(self, "Downstream no longer takes %" GST_PTR_FORMAT
+            ", and a running camera cannot change mode", active);
+    gst_caps_unref(active);
+    gst_caps_unref(peer);
+    return accepted;
 }
 
 static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     GstLibuvcH264Src *self = GST_LIBUVC_H264_SRC(basesrc);
+
+    if (self->streaming)
+        return gst_libuvc_h264_src_renegotiate_running(self);
+
+    // Recovery gave up and closed the camera. Only a new start opens it again.
+    if (self->uvc_devh == NULL) {
+        gst_libuvc_h264_src_post_error(GST_ELEMENT(self), UVC_ERROR_NO_DEVICE,
+            "negotiating caps");
+        return FALSE;
+    }
 
     GstCaps *thiscaps = gst_pad_query_caps(GST_BASE_SRC_PAD(basesrc), NULL);
     GST_INFO_OBJECT(basesrc, "caps of src: %" GST_PTR_FORMAT, thiscaps);
@@ -726,6 +781,7 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     GST_INFO_OBJECT(basesrc, "caps intersection: %" GST_PTR_FORMAT, caps);
 
     gint width = -1, height = -1, framerate = -1;
+    enum uvc_frame_format frame_format = UVC_FRAME_FORMAT_UNKNOWN;
     GstCaps *best_caps = NULL;
     gboolean result = FALSE;
     gboolean found_codec_format = FALSE;
@@ -829,7 +885,7 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
                     || (resolution == (width * height) && fps > framerate)) {
                     width = frame_desc->wWidth;
                     height = frame_desc->wHeight;
-                    self->frame_format = is_h264 ? UVC_FRAME_FORMAT_H264 : UVC_FRAME_FORMAT_H265;
+                    frame_format = is_h264 ? UVC_FRAME_FORMAT_H264 : UVC_FRAME_FORMAT_H265;
 
                     if (best_caps) {
                         gst_caps_unref(best_caps);
@@ -892,8 +948,12 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     }
 #endif
 
-    int res = gst_libuvc_h264_src_probe_stream_ctrl(self, width, height,
-                                                    framerate, probe_policy);
+    /* The session keeps its own settings until every step below has worked. */
+    uvc_stream_ctrl_t ctrl;
+    gboolean hinted;
+    int res = gst_libuvc_h264_src_probe_stream_ctrl(self, &ctrl, frame_format,
+                                                    width, height, framerate,
+                                                    probe_policy);
     if (res < 0) {
         GST_ERROR_OBJECT(self, "Unable to get stream control: %s", uvc_strerror(res));
         goto out;
@@ -901,12 +961,28 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
 
     // Opt-in max-payload override (Task 12). Unset leaves negotiation unchanged;
     // a set value is probe/committed with read-back and falls back gracefully.
-    gst_libuvc_h264_src_apply_max_payload(self, width, height, framerate);
+    if (!gst_libuvc_h264_src_apply_max_payload(self, &ctrl, frame_format, width,
+                                               height, framerate, &hinted)) {
+        goto out;
+    }
 
+    /* Set ahead of the caps: downstream may ask for the latency while it handles
+     * them. */
     GST_OBJECT_LOCK(self);
+    gint64 previous_interval = self->frame_interval;
     self->frame_interval = (1000L * 1000L * 1000L) / framerate;
     GST_OBJECT_UNLOCK(self);
 
+    if (!gst_base_src_set_caps(basesrc, best_caps)) {
+        GST_WARNING_OBJECT(self, "Caps refused: %" GST_PTR_FORMAT, best_caps);
+        GST_OBJECT_LOCK(self);
+        self->frame_interval = previous_interval;
+        GST_OBJECT_UNLOCK(self);
+        goto out;
+    }
+
+    gst_libuvc_h264_src_commit_ctrl(self, &ctrl, hinted);
+    self->frame_format = frame_format;
     /* Persist the negotiated resolution so the SPS/PPS cache key (L5) reflects
      * the active format; load_spspps/store_spspps read these. The framerate is
      * also kept so the opt-in reconnect path can re-run
@@ -914,8 +990,6 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     self->negotiated_width = width;
     self->negotiated_height = height;
     self->negotiated_framerate = framerate;
-
-    gst_base_src_set_caps(basesrc, best_caps);
 
     GST_INFO_OBJECT(basesrc, "Negotiated caps: %" GST_PTR_FORMAT, best_caps);
 
@@ -1601,8 +1675,7 @@ static gboolean gst_libuvc_h264_src_stop(GstBaseSrc *src) {
   if (self->uvc_devh) {
     GST_DEBUG_OBJECT(self, "Closing UVC device handle");
     gst_libuvc_h264_src_ptz_set_handle(self, NULL);
-    uvc_close(self->uvc_devh);
-    self->uvc_devh = NULL;
+    gst_libuvc_h264_src_close_handle(self);
   }
 
   // Unreference UVC device
@@ -1782,23 +1855,25 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   }
   self->uvc_dev = selected;
 
+  // Re-apply the opt-in max-payload override idempotently (Task 12). A post-replug
+  // link that came back as USB2 or a device that now refuses the value falls back
+  // to the device-negotiated payload here. Only when the device will not negotiate
+  // the mode without the hint either does the reopen fail, before any start.
+  uvc_stream_ctrl_t ctrl;
+  gboolean hinted;
   if ((deadline != 0 && g_get_monotonic_time() >= deadline)
-      || uvc_get_stream_ctrl_format_size(self->uvc_devh, &self->uvc_ctrl,
-          self->frame_format, self->negotiated_width, self->negotiated_height,
-          self->negotiated_framerate) < 0) {
-    uvc_close(self->uvc_devh);
-    self->uvc_devh = NULL;
+      || gst_libuvc_h264_src_probe_stream_ctrl(self, &ctrl, self->frame_format,
+          self->negotiated_width, self->negotiated_height,
+          self->negotiated_framerate, PROBE_POLICY_RETRY) < 0
+      || !gst_libuvc_h264_src_apply_max_payload(self, &ctrl, self->frame_format,
+          self->negotiated_width, self->negotiated_height,
+          self->negotiated_framerate, &hinted)) {
+    gst_libuvc_h264_src_close_handle(self);
     uvc_unref_device(self->uvc_dev);
     self->uvc_dev = NULL;
     return FALSE;
   }
-
-  // Re-apply the opt-in max-payload override idempotently (Task 12). A post-replug
-  // link that came back as USB2 or a device that now refuses the value falls back
-  // to the device-negotiated payload here rather than failing the reopen.
-  gst_libuvc_h264_src_apply_max_payload(self, self->negotiated_width,
-                                        self->negotiated_height,
-                                        self->negotiated_framerate);
+  gst_libuvc_h264_src_commit_ctrl(self, &ctrl, hinted);
 
   // Re-arm the stream state BEFORE the feeder spawns so frame_callback sees the
   // reset (pthread_create in uvc_start_streaming is the happens-before edge):
@@ -1818,14 +1893,14 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   if ((deadline != 0 && g_get_monotonic_time() >= deadline)
       || uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl, frame_callback,
                              self, 0) < 0) {
-    uvc_close(self->uvc_devh);
-    self->uvc_devh = NULL;
+    gst_libuvc_h264_src_close_handle(self);
     uvc_unref_device(self->uvc_dev);
     self->uvc_dev = NULL;
     return FALSE;
   }
 
   self->streaming = TRUE;
+  gst_libuvc_h264_src_record_payload(self);
   // Last, so no failure above has to take it back, and without asking the camera
   // anything: pictures must not wait for its optional controls.
   gst_libuvc_h264_src_ptz_set_handle(self, self->uvc_devh);
@@ -1841,8 +1916,7 @@ static void gst_libuvc_h264_src_teardown_handle(GstLibuvcH264Src *self) {
     uvc_stop_streaming(self->uvc_devh);
     self->streaming = FALSE;
     gst_libuvc_h264_src_ptz_set_handle(self, NULL);
-    uvc_close(self->uvc_devh);
-    self->uvc_devh = NULL;
+    gst_libuvc_h264_src_close_handle(self);
   }
   if (self->uvc_dev) {
     uvc_unref_device(self->uvc_dev);
@@ -2178,6 +2252,13 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
   uvc_error_t res;
 
   if (!self->streaming) {
+    // Playing again after recovery gave up gets here without a camera.
+    if (!self->ctrl_accepted) {
+      gst_libuvc_h264_src_post_error(GST_ELEMENT(self), UVC_ERROR_NO_DEVICE,
+          "starting UVC stream");
+      return GST_FLOW_ERROR;
+    }
+
     GST_OBJECT_LOCK(self);
     reset_clock_locked(self);
     GST_OBJECT_UNLOCK(self);
@@ -2196,18 +2277,17 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
       // override (e.g. LIBUSB_ERROR_NO_MEM exhausting a constrained DMA pool, or
       // UVC_ERROR_INVALID_MODE on a slower link) must not fail the media path.
       // Revert to the device-negotiated payload via a clean re-negotiation and
-      // retry the start once before surfacing an error.
-      guint requested;
-      GST_OBJECT_LOCK(self);
-      requested = self->max_payload;
-      GST_OBJECT_UNLOCK(self);
-      if (requested > 0 &&
-          gst_libuvc_h264_src_negotiate_clean_payload(self,
-              self->negotiated_width, self->negotiated_height,
-              self->negotiated_framerate)) {
+      // retry the start once before surfacing an error. Without an accepted
+      // override in uvc_ctrl the failure has another cause: nothing to revert.
+      uvc_stream_ctrl_t ctrl;
+      if (self->max_payload_hinted &&
+          gst_libuvc_h264_src_negotiate_clean_payload(self, &ctrl,
+              self->frame_format, self->negotiated_width,
+              self->negotiated_height, self->negotiated_framerate)) {
         GST_WARNING_OBJECT(self,
             "stream start failed with max-payload override (%s); retrying with "
             "device-negotiated payload", uvc_strerror(res));
+        gst_libuvc_h264_src_commit_ctrl(self, &ctrl, FALSE);
         res = uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl,
                                   frame_callback, self, 0);
       }
@@ -2218,6 +2298,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
         return GST_FLOW_ERROR;
       }
     }
+    gst_libuvc_h264_src_record_payload(self);
   }
 
   // Bounded wait so unlock() can interrupt a stalled capture: the timeout is a

@@ -87,17 +87,25 @@ struct _GstLibuvcH264Src {
    * unchanged. max_payload_effective is the value actually committed to the
    * device after negotiation - the device-negotiated value on a graceful
    * fallback - and is what a property read-back reports (mirrors how
-   * control-socket-path is read back after PAUSED). Both are guarded by
-   * GST_OBJECT_LOCK so the set/get-property app thread and the negotiate/
-   * reconnect streaming thread form a proper happens-before. */
+   * control-socket-path is read back after PAUSED). It belongs to the open
+   * handle: 0 (report the request) until a stream starts on it, and again once
+   * it closes. Both are guarded by GST_OBJECT_LOCK so the
+   * set/get-property app thread and the negotiate/reconnect streaming thread
+   * form a proper happens-before. */
   guint max_payload;
   guint max_payload_effective;
+  /* uvc_ctrl carries an override the device accepted. Set together with uvc_ctrl
+   * on the streaming thread; a failed start asks it whether a clean retry helps. */
+  gboolean max_payload_hinted;
+  /* The handle that is open now accepted uvc_ctrl. Nothing starts without this. */
+  gboolean ctrl_accepted;
   /* Opt-in USB transfer-buffer count override (Task 11, fork A2
    * uvc_set_transfer_buffers). transfer_buffers is the REQUESTED value
    * (PROP_TRANSFER_BUFFERS); 0 is the sentinel "leave libuvc's default count
    * unchanged" that never touches the fork API. transfer_buffers_effective is the
    * clamped value actually applied to the device handle and is what a read-back
-   * reports. Both are guarded by GST_OBJECT_LOCK, mirroring max_payload. */
+   * reports until that handle closes; 0 when nothing was applied to it. Both are
+   * guarded by GST_OBJECT_LOCK, mirroring max_payload. */
   guint transfer_buffers;
   guint transfer_buffers_effective;
   /* Bounds of the readiness-based wedged-device recovery (Task 14).
