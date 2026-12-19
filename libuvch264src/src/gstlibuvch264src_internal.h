@@ -144,6 +144,7 @@ struct _GstLibuvcH264Src {
   gint zoom_min, zoom_max, zoom_cur;
   gboolean pan_supported, tilt_supported, zoom_supported;
   gboolean ptz_supported;
+  guint cache_warnings; /* Atomic, one bit per reason for this instance. */
 };
 
 /* Test seam for the reconnect backoff (Task 7). A hook is invoked at the start

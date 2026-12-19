@@ -3,13 +3,30 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <unistd.h>
 #include "gstlibuvch264src_internal.h"
 #include "frame_pipeline.h"
 #include "spspps_cache.h"
 #include "spspps_path.h"
 
 #define DIRBUFLEN 4096
-static __thread char dir_buf[DIRBUFLEN];
+
+enum cache_issue {
+    NO_HOME, BAD_KEY, BAD_PATH, DIRECTORY, TEMP_FILE, TEMP_STREAM, OPEN_READ,
+    READ_FAILED, CLOSE_READ, WRITE_FAILED, CLOSE_WRITE, PUBLISH, CLEANUP,
+    BAD_VPS, BAD_SPS, BAD_PPS
+};
+
+static void warn_once(GstLibuvcH264Src *self, enum cache_issue issue,
+                      const char *reason, int error) {
+    guint bit = 1u << issue;
+    guint previous = g_atomic_int_or(&self->cache_warnings, bit);
+    if (!(previous & bit))
+        GST_WARNING_OBJECT(self, "SPS/PPS cache: %s%s%s", reason,
+                           error ? ": " : "", error ? g_strerror(error) : "");
+}
 
 /* Copy the cache-key fields out of the instance under GST_OBJECT_LOCK. This is
  * the writer-vs-reader handshake for self->index: set_property(PROP_INDEX) takes
@@ -18,84 +35,54 @@ static __thread char dir_buf[DIRBUFLEN];
  * before any file I/O - it must NEVER be held across fopen/fread/fwrite. */
 void spspps_key_snapshot(GstLibuvcH264Src *self, spspps_key_t *key) {
     GST_OBJECT_LOCK(self);
-    if (self->index) {
-        g_strlcpy(key->index, self->index, sizeof(key->index));
-        key->have_index = TRUE;
-    } else {
+    key->have_index = self->index &&
+        g_strlcpy(key->index, self->index, sizeof(key->index)) < sizeof(key->index);
+    if (!key->have_index)
         key->index[0] = '\0';
-        key->have_index = FALSE;
-    }
     key->is_h265 = (self->frame_format == UVC_FRAME_FORMAT_H265);
     key->width = self->negotiated_width;
     key->height = self->negotiated_height;
     GST_OBJECT_UNLOCK(self);
 }
 
-static const char *spspps_home_dir(GstLibuvcH264Src *self) {
-    const char *home_dir = getenv("HOME");
-    if (home_dir == NULL) {
-        GST_WARNING_OBJECT(self, "HOME environment variable not set.");
-        home_dir = "";
+static gboolean cache_path(GstLibuvcH264Src *self, const spspps_key_t *key,
+                           char path[DIRBUFLEN]) {
+    const char *home = getenv("HOME");
+    if (!home || home[0] != '/') {
+        warn_once(self, NO_HOME, "HOME must be an absolute path", 0);
+        return FALSE;
     }
-    return home_dir;
-}
-
-/* Build the cache FILE path from the immutable snapshot (no self->index read). */
-static char *get_spspps_path(GstLibuvcH264Src *self, const spspps_key_t *key) {
-    const char *index = key->have_index ? key->index : NULL;
-    int ret = spspps_build_path(dir_buf, DIRBUFLEN, spspps_home_dir(self), index,
-                                key->is_h265, key->width, key->height);
-    if (ret < 0) {
-        GST_ERROR_OBJECT(self, "Error building SPS/PPS path");
-        return NULL;
+    if (!key->have_index) {
+        warn_once(self, BAD_KEY, "missing or truncated selector", 0);
+        return FALSE;
     }
-
-    return dir_buf;
-}
-
-static void create_hidden_directory(GstLibuvcH264Src *self) {
-    int ret = spspps_build_path(dir_buf, DIRBUFLEN, spspps_home_dir(self), NULL,
-                                0, 0, 0);
-    if (ret < 0) {
-        GST_WARNING_OBJECT(self, "SPS/PPS cache directory path unavailable; skipping creation.");
-        return;
+    if (spspps_build_path(path, DIRBUFLEN, home, key->index, key->is_h265,
+                          key->width, key->height) < 0 ||
+        strlen(strrchr(path, '/') + 1) > NAME_MAX) {
+        warn_once(self, BAD_PATH, "path or escaped filename too long", 0);
+        return FALSE;
     }
-    char *hidden_dir = dir_buf;
-
-    struct stat st;
-    if (stat(hidden_dir, &st) == -1) {
-        if (mkdir(hidden_dir, 0700) != 0)
-            GST_ERROR_OBJECT(self, "Failed to create SPS/PPS cache directory %s: %s",
-                             hidden_dir, g_strerror(errno));
-        else
-            GST_WARNING_OBJECT(self, "Directory %s created successfully.\n", hidden_dir);
-    } else if (!S_ISDIR(st.st_mode))
-        GST_WARNING_OBJECT(self, "Warning: %s exists but is not a directory.\n", hidden_dir);
-}
-
-static FILE *open_spspps_file(GstLibuvcH264Src *self, const spspps_key_t *key, char mode) {
-    if (mode == 'w' || mode == 'a') {
-        create_hidden_directory(self);
-    }
-
-    char m[3];
-    snprintf(m, sizeof(m), "%cb", mode);
-    char *file_name = get_spspps_path(self, key);
-    if (file_name == NULL) {
-        GST_WARNING_OBJECT(self, "SPS/PPS cache path unavailable; skipping cache I/O.");
-        return NULL;
-    }
-    FILE *fp = fopen(file_name, m);
-    return fp;
+    return TRUE;
 }
 
 // Must only be called after the caps have been negotiated and the format is known
 void load_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) {
-    FILE* fp = open_spspps_file(self, key, 'r');
-    if (fp) {
+    char path[DIRBUFLEN];
+    if (!cache_path(self, key, path)) return;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        if (errno != ENOENT)
+            warn_once(self, OPEN_READ, "cannot open for reading", errno);
+    } else {
         unsigned char buf[SPSPPSBUFSZ*3];
         gsize read_bytes = fread(buf, 1, sizeof(buf), fp);
-        fclose(fp);
+        int error = ferror(fp) ? (errno ? errno : EIO) : 0;
+        int closed = fclose(fp);
+        if (closed != 0)
+            warn_once(self, CLOSE_READ, "read close failed", errno);
+        if (error)
+            warn_once(self, READ_FAILED, "read failed", error);
+        if (error || closed != 0) return;
 
         #define MAX_UNITS_LOAD 3
         nal_unit_t units[MAX_UNITS_LOAD];
@@ -105,9 +92,7 @@ void load_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) {
             switch (units[i].type) {
                 case UNIT_VPS:
                     if (units[i].len == 0 || units[i].len > SPSPPSBUFSZ) {
-                        GST_WARNING_OBJECT(self, "Dropping oversized/invalid cached VPS NAL "
-                            "(%" G_GSIZE_FORMAT " bytes; max %d) to prevent heap overflow",
-                            units[i].len, SPSPPSBUFSZ);
+                        warn_once(self, BAD_VPS, "invalid cached VPS length", 0);
                         break;
                     }
                     memcpy(self->vps, units[i].ptr, units[i].len);
@@ -115,9 +100,7 @@ void load_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) {
                     break;
                 case UNIT_SPS:
                     if (units[i].len == 0 || units[i].len > SPSPPSBUFSZ) {
-                        GST_WARNING_OBJECT(self, "Dropping oversized/invalid cached SPS NAL "
-                            "(%" G_GSIZE_FORMAT " bytes; max %d) to prevent heap overflow",
-                            units[i].len, SPSPPSBUFSZ);
+                        warn_once(self, BAD_SPS, "invalid cached SPS length", 0);
                         break;
                     }
                     memcpy(self->sps, units[i].ptr, units[i].len);
@@ -125,9 +108,7 @@ void load_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) {
                     break;
                 case UNIT_PPS:
                     if (units[i].len == 0 || units[i].len > SPSPPSBUFSZ) {
-                        GST_WARNING_OBJECT(self, "Dropping oversized/invalid cached PPS NAL "
-                            "(%" G_GSIZE_FORMAT " bytes; max %d) to prevent heap overflow",
-                            units[i].len, SPSPPSBUFSZ);
+                        warn_once(self, BAD_PPS, "invalid cached PPS length", 0);
                         break;
                     }
                     memcpy(self->pps, units[i].ptr, units[i].len);
@@ -141,14 +122,57 @@ void load_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) {
     }
 }
 
+static gboolean write_set(FILE *fp, const unsigned char *data, gint length) {
+    gsize size = spspps_clamp_len(length);
+    if (!size || size != (gsize)length) {
+        errno = EINVAL;
+        return FALSE;
+    }
+    return fwrite(data, 1, size, fp) == size && !ferror(fp);
+}
+
 void store_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) {
-    FILE* fp = open_spspps_file(self, key, 'w');
-	if (fp) {
-		if (key->is_h265) {
-			fwrite(self->vps, 1, spspps_clamp_len(self->vps_length), fp);
-		}
-		fwrite(self->sps, 1, spspps_clamp_len(self->sps_length), fp);
-		fwrite(self->pps, 1, spspps_clamp_len(self->pps_length), fp);
-		fclose(fp);
-	}
+    char path[DIRBUFLEN], temp[DIRBUFLEN];
+    if (!cache_path(self, key, path)) return;
+
+    /* Replace the leaf, never append to a possibly NAME_MAX-sized filename. */
+    size_t dir_len = strrchr(path, '/') - path;
+    const char suffix[] = "/.tmp-XXXXXX";
+    if (dir_len + sizeof(suffix) > sizeof(temp)) {
+        warn_once(self, BAD_PATH, "temporary path too long", 0);
+        return;
+    }
+    memcpy(temp, path, dir_len);
+    temp[dir_len] = '\0';
+    if (mkdir(temp, 0700) && errno != EEXIST) {
+        warn_once(self, DIRECTORY, "cannot create directory", errno);
+        return;
+    }
+    memcpy(temp + dir_len, suffix, sizeof(suffix));
+    int fd = g_mkstemp_full(temp, O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        warn_once(self, TEMP_FILE, "cannot create temporary file", errno);
+        return;
+    }
+    FILE *fp = fdopen(fd, "wb");
+    if (!fp) {
+        warn_once(self, TEMP_STREAM, "cannot open temporary stream", errno);
+        if (close(fd))
+            warn_once(self, CLOSE_WRITE, "temporary close failed", errno);
+    } else {
+        errno = 0;
+        gboolean ok = (!key->is_h265 || write_set(fp, self->vps, self->vps_length)) &&
+                      write_set(fp, self->sps, self->sps_length) &&
+                      write_set(fp, self->pps, self->pps_length);
+        if (!ok)
+            warn_once(self, WRITE_FAILED, "write failed", errno ? errno : EIO);
+        if (fclose(fp) != 0)
+            warn_once(self, CLOSE_WRITE, "write close failed", errno);
+        else if (ok) {
+            if (rename(temp, path) == 0) return;
+            warn_once(self, PUBLISH, "rename failed", errno);
+        }
+    }
+    if (unlink(temp))
+        warn_once(self, CLEANUP, "temporary cleanup failed", errno);
 }

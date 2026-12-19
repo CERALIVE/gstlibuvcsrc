@@ -6,10 +6,7 @@
 
 G_BEGIN_DECLS
 
-/* Upper bound on the device selector copied into a snapshot. A "serial:<sn>"
- * selector carries a USB serial string (<=126 UTF-16 code units in the USB
- * descriptor), so 256 bytes is generous; an over-long selector is truncated by
- * g_strlcpy(), which only ever yields a safe, deterministic key. */
+/* A missing or truncated selector clears have_index: never use a prefix as a key. */
 #define SPSPPS_INDEX_MAX 256
 
 /* Immutable snapshot of the cache-key fields, taken once under GST_OBJECT_LOCK

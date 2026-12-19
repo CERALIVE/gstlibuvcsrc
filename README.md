@@ -357,6 +357,20 @@ concludes **VERDICT: NOT-VIABLE**: no generic V4L2 replacement or fallback.
 
 ---
 
+### Codec header cache
+
+The source saves changed H.264 SPS/PPS or H.265 VPS/SPS/PPS under
+`$HOME/.spspps/`, keyed by the escaped camera selector, codec and resolution.
+Readers see the previous file until the replacement has been written and
+closed successfully. A failed save leaves the previous file in place and
+capture continues. An unchanged set does not trigger another write.
+
+A missing file is normal. Unset, empty or relative `HOME`, a truncated selector or
+an overlong filename disables disk access for that key. Check the
+`libuvch264src` GStreamer warning log for cache failures. Each source logs
+each reason once. Atomic replacement does not guarantee recovery after
+power loss or validate that the headers will decode.
+
 ### Buffer alignment
 
 The element's caps advertise `alignment=au`, and it delivers on that: every buffer it

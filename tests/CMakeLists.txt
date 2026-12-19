@@ -1076,6 +1076,18 @@ set(_live_source_cases
 add_gstcheck_multicase_test(test_live_source "live-source"
   "${STATIC_SUITE_SANITIZER}" "${_live_source_cases}")
 
+add_static_gstcheck_exe(test_cache_publish)
+foreach(call fopen mkdir stat g_mkstemp_full fwrite fclose rename)
+  target_link_options(test_cache_publish PRIVATE "LINKER:--wrap=${call}")
+endforeach()
+set(_publish_cases "")
+foreach(scenario atomic short close rename denied selector component empty unset relative)
+  list(APPEND _publish_cases
+    "cache_publish_${scenario}:test_cache_publish:CACHE_CASE=${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_cache_publish "cache-publish"
+  "${STATIC_SUITE_SANITIZER}" "${_publish_cases}")
+
 # -----------------------------------------------------------------------------
 # Access-unit alignment tests (Task 15).
 #

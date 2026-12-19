@@ -10,6 +10,17 @@ bash tests/qa/uvc-quality.sh selftest
 bash tests/board/negotiation-matrix-selftest.sh
 ```
 
+## Cache publication
+
+Run `ctest --test-dir build/qa -R '^cache_publish_' --output-on-failure --no-tests=error`.
+`atomic` pauses after the first header, reads the previous file, lets a second
+writer finish, then checks both complete replacements at a 255-byte filename.
+`short`, `close`, `rename` and `denied` inject I/O failures. `selector` and
+`component` distinguish snapshot truncation from escape expansion. `empty` and
+`unset` cover missing home directories. `relative` checks both `.` and `rel/dir`
+without changing the working directory. These mock tests check advancing frame
+offsets, warning counts and cleanup without a camera or elevated privileges.
+
 ## Generate independent inputs
 
 The optional generator needs FFmpeg with libx264 and libx265 and ffprobe.

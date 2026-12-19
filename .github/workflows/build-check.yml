@@ -192,6 +192,12 @@ jobs:
           ctest --test-dir build --show-only=json-v1 | python3 -c '
           import json, sys
           inventory = json.load(sys.stdin)["tests"]
+          for case in "atomic short close rename denied selector component empty unset relative".split():
+              name = "cache_publish_" + case
+              tests = [t for t in inventory if t["name"] == name]
+              if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
+                  "CACHE_CASE=" + case in p["value"] for p in tests[0]["properties"]):
+                  sys.exit("Missing cache publication case: " + name)
           labels = {"picture-ledger", "physical-witnesses", "corpus-integrity", "feeder", "custody"}
           labels.update({"shared-window", "device-identity", "matched-pairs", "schema-sweep"})
           labels.update({"protocol-boundaries", "fractional-clock", "index-symmetry"})
