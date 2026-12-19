@@ -41,6 +41,7 @@ gstlibuvcsrc/
 │   ├── test_sps_bounds.c    # SPS/PPS/VPS NAL copy bounds (heap overflow guard)
 │   ├── test_nal_parse.c     # NAL parser: multi-slice, 3+4-byte start codes, size_t bounds
 │   ├── test_au_alignment.c  # alignment=au contract: one buffer per access unit (AUD + AUD-less)
+│   ├── test_hevc_picture.c  # HEVC picture boundaries, IDR gate and timestamps
 │   ├── test_cache.c         # SPS/PPS cache path safety + resolution key
 │   ├── test_error_map.c     # uvc_error_t → GST_ELEMENT_ERROR mapping
 │   ├── test_v4l2_probe.c    # V4L2 VIDIOC_TRY_FMT probe (non-fatal)

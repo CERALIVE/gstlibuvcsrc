@@ -396,6 +396,9 @@ in the pipelines above see whole frames, not fragments.
 A picture's slices are grouped by its Access Unit Delimiter when the camera emits one,
 and by first-slice-of-picture detection when it does not. Nothing to configure.
 
+For HEVC, each picture gets its own timestamp even when several arrive together.
+Capture still waits for an IDR picture before forwarding video.
+
 ---
 
 ### A/V-sync note

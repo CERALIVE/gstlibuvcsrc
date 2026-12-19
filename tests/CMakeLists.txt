@@ -1168,6 +1168,24 @@ set(_au_alignment_cases
 add_gstcheck_multicase_test(test_au_alignment "au-alignment"
   "${STATIC_SUITE_SANITIZER}" "${_au_alignment_cases}" NO_RESOURCE_LOCK)
 
+add_static_gstcheck_exe(test_hevc_picture)
+set(_hevc_picture_cases
+  "au_hevc_trail:test_au_hevc_trail"
+  "au_hevc_aud:test_au_hevc_aud"
+  "au_hevc_gate:test_au_hevc_gate"
+  "au_hevc_types:test_au_hevc_types"
+  "au_hevc_short_idr:test_au_hevc_short_idr"
+  "au_hevc_tails:test_au_hevc_tails"
+  "au_hevc_gate3:test_au_hevc_gate3"
+  "au_hevc_gate4:test_au_hevc_gate4"
+  "au_hevc_time3:test_au_hevc_time3"
+  "au_hevc_time4:test_au_hevc_time4"
+  "au_hevc_gate0:test_au_hevc_gate0"
+  "au_hevc_time0:test_au_hevc_time0"
+)
+add_gstcheck_multicase_test(test_hevc_picture "hevc-picture"
+  "${STATIC_SUITE_SANITIZER}" "${_hevc_picture_cases}" NO_RESOURCE_LOCK)
+
 # -----------------------------------------------------------------------------
 # NAL parser unit tests (Task 15). Pure C against the real parser in
 # frame_pipeline.c: no UVC device, no GStreamer runtime, no mock feeder. The TU

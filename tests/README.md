@@ -10,6 +10,17 @@ bash tests/qa/uvc-quality.sh selftest
 bash tests/board/negotiation-matrix-selftest.sh
 ```
 
+## HEVC pictures
+
+Run `ctest --test-dir build/qa -R '^au_hevc_' --output-on-failure --no-tests=error`.
+Twelve cases use crafted NAL units and a test clock. `trail` checks three pictures
+in one delivery and `aud` checks delimiter priority and cached header order.
+`gate` checks leading TRAIL_N and CRA pictures. `types` checks the other slice
+families before and after IDR. `short_idr` checks incomplete IDR input and
+`tails` checks that reserved units and short slices do not consume timestamps.
+`gate3`, `gate4`, `time3` and `time4` cover terminal start codes before and
+after startup. `gate0` and `time0` do the same for trailing zero bytes.
+
 ## Cache sessions
 
 Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.

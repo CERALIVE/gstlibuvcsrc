@@ -11,6 +11,13 @@ Both pad templates advertise `alignment=(string)au`, so **every `GstBuffer` the 
 - Any non-VCL run (SEI, parameter sets) immediately preceding a new picture's first slice belongs to the **following** access unit, so the cut is placed at the head of that run.
 - A device that emits neither an AUD nor a decodable first-slice bit never splits: the whole delivery becomes one access unit. That is the same grouping a single-picture delivery gets, and it is never a mid-picture cut.
 
+For HEVC, types 0 through 9 and 16 through 21 count as slices for both
+grouping and timing. Only 19 and 20 are IDR. A slice needs both header
+bytes and at least one payload byte, excluding trailing zeros and a terminal
+start code with no following header. Shorter units retain their original
+byte spans but neither open the gate nor earn a picture timestamp.
+`tests/test_hevc_picture.c` checks these rules with a fixed arrival clock.
+
 **Behaviour that did NOT change:**
 
 - Single-slice 1080p — the overwhelmingly common case — is byte-identical to the old per-NAL path: its access unit is one slice, so the one emitted buffer holds exactly the delivered bytes. Pinned by the `au_single_slice_characterization` ctest case, which was written and proven green BEFORE the aggregation landed.

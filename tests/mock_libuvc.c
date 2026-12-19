@@ -524,6 +524,7 @@ static size_t append_nal_h265(uint8_t *p, uint8_t nal_type, size_t payload_len) 
   p[n++] = 0x01;                              /* layer_id=0, tid=1   */
   memset(p + n, 0x00, payload_len);
   n += payload_len;
+  p[n - 1] = 0x80; /* stop bit: zeros alone would be padding, not payload */
   return n;
 }
 

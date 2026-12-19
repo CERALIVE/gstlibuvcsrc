@@ -34,6 +34,8 @@ the element linked to `mock_libuvc.c` via `GST_PLUGIN_PATH`.
 
 **Static registration:** suites such as `test_au_alignment` link the element
 and mock into one executable with in-process counters and configuration.
+Keep the twelve `au_hevc_` cases and their `GST_CHECKS` filters aligned with CI.
+See [HEVC pictures](../../tests/README.md#hevc-pictures).
 `test_cache_publish` alone wraps filesystem calls. Keep its ten `cache_publish_`
 registrations and `CACHE_CASE` values aligned with the CI inventory check.
 See [cache publication](../../tests/README.md#cache-publication).

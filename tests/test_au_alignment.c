@@ -223,6 +223,12 @@ GST_START_TEST (test_au_single_slice_characterization)
   fail_unless (GST_BUFFER_PTS (got.buf[0]) > first_pts,
       "the second access unit did not advance the PTS");
 
+  const uint8_t short_avc[] = { 0, 0, 1, 0x61 };
+  feed (self, short_avc, sizeof short_avc, &got);
+  fail_unless_equals_int (got.n, 1);
+  assert_bytes (&got, 0, short_avc, sizeof short_avc, "short AVC slice");
+  assert_timed (&got, 0, "short AVC slice");
+
   captured_clear (&got);
   free_src (self);
 }

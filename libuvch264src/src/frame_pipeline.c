@@ -19,9 +19,11 @@ nal_unit_type_t convert_unit_type(enum uvc_frame_format format, int type) {
       }
 
     } else if (format == UVC_FRAME_FORMAT_H265) {
+        /* TRAIL through RASL, BLA and CRA carry pictures but do not open
+           the IDR gate. Leave reserved VCL types unclassified. */
+        if ((type >= 0 && type <= 9) || (type >= 16 && type <= 18) || type == 21)
+            return UNIT_FRAME_NON_IDR;
         switch (type) {
-            case 1:
-                return UNIT_FRAME_NON_IDR;
             /* Both IDR NAL types are keyframes (ITU-T H.265 Table 7-1).
                IDR_W_RADL (19) is the type x265 and most hardware encoders emit;
                mapping only IDR_N_LP (20) left those keyframes as UNIT_INVALID, so
@@ -106,6 +108,24 @@ gsize count_nal_units(enum uvc_frame_format format,
     return count;
 }
 
+static gboolean nal_is_slice(nal_unit_type_t type) {
+    return type == UNIT_FRAME_IDR || type == UNIT_FRAME_NON_IDR;
+}
+
+static gboolean hevc_has_slice_payload(const nal_unit_t *unit, gsize prefix) {
+    gsize end = unit->len;
+    const gsize payload = prefix + 2;
+
+    /* The scanner leaves a final start code with no following header in
+       the wire span. Ignore its 00 00 01 suffix and any preceding zeros
+       (including the fourth start-code byte) only for picture eligibility. */
+    if (end >= prefix + 3 && memcmp(unit->ptr + end - 3, "\0\0\1", 3) == 0)
+        end -= 3;
+    while (end > payload && unit->ptr[end - 1] == 0)
+        end--;
+    return end > payload;
+}
+
 gsize parse_nal_units(enum uvc_frame_format format,
                       nal_unit_t *units, gsize max, unsigned char *buf, gsize buflen) {
     gsize i = 0;
@@ -118,6 +138,7 @@ gsize parse_nal_units(enum uvc_frame_format format,
     while (next_type >= 0 && i < max) {
         int type = next_type;
         gsize start = nal_offset;
+        gsize prefix = sc_len;
 
         /* Advance past THIS start code only, so a 3-byte code sitting right
            after a 4-byte one is not skipped. */
@@ -128,6 +149,12 @@ gsize parse_nal_units(enum uvc_frame_format format,
         units[i].type = type;
         units[i].len = end - start;
         units[i].ptr = &buf[start];
+
+        /* The scanner knows the type from one byte. Only the bounded span
+           tells us whether both HEVC header bytes and a slice bit exist. */
+        if (format == UVC_FRAME_FORMAT_H265 && nal_is_slice(units[i].type) &&
+            !hevc_has_slice_payload(&units[i], prefix))
+            units[i].type = UNIT_INVALID;
 
         i++;
     }
@@ -146,10 +173,6 @@ gsize parse_nal_units(enum uvc_frame_format format,
 
 static gboolean nal_is_parameter_set(nal_unit_type_t type) {
     return type == UNIT_VPS || type == UNIT_SPS || type == UNIT_PPS;
-}
-
-static gboolean nal_is_slice(nal_unit_type_t type) {
-    return type == UNIT_FRAME_IDR || type == UNIT_FRAME_NON_IDR;
 }
 
 /* Offset of the NAL header byte inside a parsed unit. parse_nal_units() always
@@ -460,10 +483,9 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
                delivery that carried more than one access unit, whose AUs share a
                single arrival ts. Slices of ONE picture no longer reach here
                separately - they are aggregated into the single buffer above. */
-            if (self->prev_pts != G_MAXUINT64 && timestamp <= self->prev_pts) {
+            gboolean clamped = self->prev_pts != G_MAXUINT64 && timestamp <= self->prev_pts;
+            if (clamped) {
                 timestamp = self->prev_pts + 1;
-                GST_WARNING_OBJECT(self, "non-monotonic running-time "
-                    "(clock swap/relatch/reconnect?); clamped PTS to prev_pts + 1");
             }
             self->prev_pts = timestamp;
 
@@ -474,6 +496,10 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
                        ? (GstClockTime) self->frame_interval : GST_CLOCK_TIME_NONE;
 
             GST_OBJECT_UNLOCK(self);
+
+            if (clamped)
+                GST_WARNING_OBJECT(self, "non-monotonic running-time "
+                    "(clock swap/relatch/reconnect?); clamped PTS to prev_pts + 1");
 
             /* DTS == PTS: DJI/UVC H.264/H.265 has no B-frames */
             GST_BUFFER_PTS(buffer) = timestamp;
