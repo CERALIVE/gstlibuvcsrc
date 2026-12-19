@@ -43,6 +43,10 @@ for first-picture and cache destination checks across mock opens.
 `test_socket` (plain, ASan and TSan builds) wraps five calls to hold or fail the
 control socket. Keep its fifteen ownership registrations, `GST_CHECKS` filters and
 `SOCKET_CASE` values aligned with CI. See [control socket](../../tests/README.md#control-socket).
+`test_ptz` (the static suite build plus a TSan one) wraps the camera control calls to
+fail, hold and count them. Keep its ten handle and write registrations, `GST_CHECKS`
+filters and `PTZ_CASE` values aligned with CI. See
+[camera controls](../../tests/README.md#camera-controls).
 
 ```bash
 # Run the full suite (with sanitizers)

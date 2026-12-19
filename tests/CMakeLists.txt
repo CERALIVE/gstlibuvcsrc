@@ -154,9 +154,21 @@ endfunction()
 #
 #   EXTRA_SRCS  additional sources to compile into the binary beyond the
 #               <name>.c + element TUs + mock_libuvc.c default set.
+#   SOURCE      the test file when it is not <name>.c (a second build of it).
+#   SANITIZER   replaces STATIC_SUITE_SANITIZER.
+#   WRAP        functions the test intercepts at link time (--wrap).
 function(add_static_gstcheck_exe name)
-  cmake_parse_arguments(_se "" "" "EXTRA_SRCS" ${ARGN})
-  add_executable(${name} ${name}.c ${_element_srcs} mock_libuvc.c ${_se_EXTRA_SRCS})
+  cmake_parse_arguments(_se "" "SOURCE;SANITIZER" "EXTRA_SRCS;WRAP" ${ARGN})
+  if(NOT _se_SOURCE)
+    set(_se_SOURCE ${name}.c)
+  endif()
+  if(NOT _se_SANITIZER)
+    set(_se_SANITIZER "${STATIC_SUITE_SANITIZER}")
+  endif()
+  add_executable(${name} ${_se_SOURCE} ${_element_srcs} mock_libuvc.c ${_se_EXTRA_SRCS})
+  foreach(_call ${_se_WRAP})
+    target_link_options(${name} PRIVATE "LINKER:--wrap=${_call}")
+  endforeach()
   target_include_directories(${name} PRIVATE
     ${CMAKE_SOURCE_DIR}/libuvch264src/src
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -170,7 +182,7 @@ function(add_static_gstcheck_exe name)
     PkgConfig::LIBUSB
     Threads::Threads
   )
-  apply_sanitizer_flags(${name} "${STATIC_SUITE_SANITIZER}")
+  apply_sanitizer_flags(${name} "${_se_SANITIZER}")
 endfunction()
 
 # -----------------------------------------------------------------------------
@@ -300,7 +312,7 @@ if(ENABLE_SANITIZERS)
 endif()
 
 # The element sources, compiled verbatim into the mock-backed module.
-# gstlibuvch264src_error.c is included because ptz_control.c posts bus errors via
+# gstlibuvch264src_error.c is included because the capture posts its bus errors via
 # gst_libuvc_h264_src_post_error(); every mock-linked executable needs the symbol.
 #
 # Single source of truth: read the .c list from libuvch264src/src/sources.txt,
@@ -446,18 +458,35 @@ add_gstcheck_multicase_test(test_device_select "device-select"
 # Same single-executable, statically-registered shape as test_device_select so
 # the mock's last-written PTZ values are observable in-process
 # (mock_uvc_get_last_pantilt/zoom). Each gst-check test is its own ctest entry
-# selected via GST_CHECKS.
+# selected via GST_CHECKS. The wraps fail, hold and count camera control
+# transfers; the two GLib ones also let the TSan build see the element's locks.
 # -----------------------------------------------------------------------------
-add_static_gstcheck_exe(test_ptz)
+function(add_ptz_variant suffix sanitizer)
+  add_static_gstcheck_exe(test_ptz${suffix} SOURCE test_ptz.c SANITIZER "${sanitizer}"
+    WRAP uvc_open uvc_close uvc_get_pantilt_abs uvc_set_pantilt_abs uvc_get_zoom_abs
+      uvc_set_zoom_abs g_mutex_lock g_mutex_unlock)
 
-set(_ptz_cases
-  "ptz_properties:test_ptz_properties"
-  "ptz_capability_gate:test_ptz_capability_gate"
-)
-# start() binds the fixed /tmp/libuvc_control socket via the control thread, so
-# the PTZ cases must not run concurrently (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_ptz "ptz"
-  "${STATIC_SUITE_SANITIZER}" "${_ptz_cases}")
+  set(_ptz_cases "")
+  foreach(scenario properties capability_gate rejoin reset unknown_position
+      empty_position capture_failure)
+    list(APPEND _ptz_cases
+      "ptz_${scenario}${suffix}:test_ptz_${scenario}")
+  endforeach()
+  foreach(scenario stop rejoin)
+    list(APPEND _ptz_cases
+      "ptz_race_${scenario}${suffix}:test_ptz_race:PTZ_CASE=${scenario}")
+  endforeach()
+  foreach(scenario native action socket)
+    list(APPEND _ptz_cases
+      "ptz_write_${scenario}${suffix}:test_ptz_write:PTZ_CASE=${scenario}")
+  endforeach()
+  add_gstcheck_multicase_test(test_ptz${suffix} "ptz" "${sanitizer}" "${_ptz_cases}")
+endfunction()
+
+add_ptz_variant("" "${STATIC_SUITE_SANITIZER}")
+if(ENABLE_SANITIZERS)
+  add_ptz_variant("_tsan" "thread")
+endif()
 
 # -----------------------------------------------------------------------------
 # Opt-in hardened control-socket tests (Task 16 + Task 4 harden-v3).
@@ -699,7 +728,7 @@ endif()
 # executable (like test_device_select) so the racing set_clock() vmethod and the
 # mock feeder's frame_callback() run in the SAME instrumented binary - what TSan
 # needs to observe both sides of the clock/PTS race. The error helper TU is
-# included because ptz_control.c references it. The -fsanitize=thread variant is
+# included because the capture code references it. The -fsanitize=thread variant is
 # the gate; it uses a dedicated suppressions file that does NOT mask
 # frame_callback()/set_clock(), so a lock regression reappears as a reported
 # race instead of being silently baselined.

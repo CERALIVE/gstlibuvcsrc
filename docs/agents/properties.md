@@ -24,7 +24,7 @@ address. A reused address does not prove physical identity.
 
 ### `pan` / `tilt` (int, range ±648000, default 0)
 
-Absolute pan/tilt position in UVC arcseconds. Capability-gated: a set on an axis the device does not report is silently ignored. Pan and tilt share one UVC control, so setting one axis re-sends the other from its cached value. Readable at any time; returns the last successfully applied value.
+Absolute pan/tilt position in UVC arcseconds. Capability-gated: a set on an axis the device does not report is silently ignored. Pan and tilt share one UVC control, so setting one axis re-sends the other where the camera has it, and moves nothing while that position is unknown. Readable at any time without talking to the camera; returns the last position it reported or accepted. A set with no camera open does nothing and says nothing. A set that fails on an open camera logs a warning and leaves the value alone. Neither posts a bus error. See [PTZ control surface](ptz-control-surface.md).
 
 ### `zoom` (int, range 0..65535, default 0)
 
@@ -114,7 +114,7 @@ Both surfaces and `negotiate()` route through the single `uvc_quirks_filter_caps
 
 ### Action signal: `set-ptz(pan, tilt, zoom)` → boolean
 
-Drives all three PTZ axes in one emission. Each axis is applied only when the device reports it. Returns `TRUE` if at least one supported axis was driven and every attempted set succeeded.
+Drives all three PTZ axes in one emission. Each axis is applied only when the device reports it. Returns `TRUE` if at least one supported axis was driven and every attempted set succeeded. A failed set returns `FALSE` and does not interrupt the stream.
 
 ---
 

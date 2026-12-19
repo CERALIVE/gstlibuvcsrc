@@ -17,6 +17,21 @@ G_BEGIN_DECLS
 GST_DEBUG_CATEGORY_EXTERN(gst_libuvc_h264_src_debug);
 #define GST_CAT_DEFAULT gst_libuvc_h264_src_debug
 
+typedef enum {
+  GST_LIBUVC_PTZ_PAN,
+  GST_LIBUVC_PTZ_TILT,
+  GST_LIBUVC_PTZ_ZOOM,
+  GST_LIBUVC_PTZ_AXES
+} GstLibuvcPtzAxis;
+
+/* One axis. cur is the last position the camera reported or accepted, and stays
+ * readable when its handle is gone. ranged and known say whether the CURRENT
+ * handle has answered for the rest and for cur. */
+typedef struct {
+  gint min, max, cur;
+  gboolean supported, ranged, known;
+} GstLibuvcPtzState;
+
 struct _GstLibuvcH264Src {
   GstPushSrc parent_instance;
   gchar* index;
@@ -143,14 +158,12 @@ struct _GstLibuvcH264Src {
   gboolean control_running;
   GMutex control_mutex;
 
-  // PTZ state, filled by ptz_probe_capabilities() at open and guarded by
-  // control_mutex. pan and tilt share one UVC control, so a single-axis set must
-  // re-send the other axis from *_cur (the last value written).
-  gint pan_min, pan_max, pan_cur;
-  gint tilt_min, tilt_max, tilt_cur;
-  gint zoom_min, zoom_max, zoom_cur;
-  gboolean pan_supported, tilt_supported, zoom_supported;
-  gboolean ptz_supported;
+  // PTZ state, guarded by GST_OBJECT_LOCK, which is never held across a transfer.
+  // control_mutex is held while one axis is moved, including its transfers, and is
+  // always taken first. ptz_devh is the handle commands may use, NULL while there
+  // is none: taking it away and then control_mutex leaves the handle unused.
+  uvc_device_handle_t *ptz_devh;
+  GstLibuvcPtzState ptz[GST_LIBUVC_PTZ_AXES];
   guint cache_warnings; /* Atomic, one bit per reason for this instance. */
   /* Held sets survive stop, independently of the next open and caps probe. */
   gchar *header_index;

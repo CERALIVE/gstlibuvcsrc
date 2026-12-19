@@ -1031,13 +1031,13 @@ static void gst_libuvc_h264_src_get_property(GObject *object, guint prop_id,
       GST_OBJECT_UNLOCK(self);
       break;
     case PROP_PAN:
-      g_value_set_int(value, self->pan_cur);
+      g_value_set_int(value, gst_libuvc_h264_src_ptz_position(self, GST_LIBUVC_PTZ_PAN));
       break;
     case PROP_TILT:
-      g_value_set_int(value, self->tilt_cur);
+      g_value_set_int(value, gst_libuvc_h264_src_ptz_position(self, GST_LIBUVC_PTZ_TILT));
       break;
     case PROP_ZOOM:
-      g_value_set_int(value, self->zoom_cur);
+      g_value_set_int(value, gst_libuvc_h264_src_ptz_position(self, GST_LIBUVC_PTZ_ZOOM));
       break;
     case PROP_CONTROL_SOCKET:
       GST_OBJECT_LOCK(self);
@@ -1125,23 +1125,10 @@ static GstCaps *gst_libuvc_h264_src_filter_deliverable_caps(GstLibuvcH264Src *se
  * supported axis was driven and every attempted set succeeded. */
 static gboolean gst_libuvc_h264_src_set_ptz(GstLibuvcH264Src *self,
                                             gint pan, gint tilt, gint zoom) {
-  gboolean any = FALSE;
-  gboolean ok = TRUE;
+  const gint values[] = { pan, tilt, zoom };
 
-  if (self->pan_supported) {
-    any = TRUE;
-    ok = gst_libuvc_h264_src_ptz_set_pan(self, pan) && ok;
-  }
-  if (self->tilt_supported) {
-    any = TRUE;
-    ok = gst_libuvc_h264_src_ptz_set_tilt(self, tilt) && ok;
-  }
-  if (self->zoom_supported) {
-    any = TRUE;
-    ok = gst_libuvc_h264_src_ptz_set_zoom(self, zoom) && ok;
-  }
-
-  return any && ok;
+  return gst_libuvc_h264_src_ptz_move(self, GST_LIBUVC_PTZ_PAN, GST_LIBUVC_PTZ_ZOOM,
+                                      values) == GST_LIBUVC_PTZ_DONE;
 }
 
 static gboolean gst_libuvc_h264_set_clock(GstElement *element, GstClock *clock) {
@@ -1599,6 +1586,7 @@ static gboolean gst_libuvc_h264_src_stop(GstBaseSrc *src) {
   // corruption). This mirrors the reconnect path's native teardown.
   if (self->uvc_devh) {
     GST_DEBUG_OBJECT(self, "Closing UVC device handle");
+    gst_libuvc_h264_src_ptz_set_handle(self, NULL);
     uvc_close(self->uvc_devh);
     self->uvc_devh = NULL;
   }
@@ -1820,6 +1808,9 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   }
 
   self->streaming = TRUE;
+  // Last, so no failure above has to take it back, and without asking the camera
+  // anything: pictures must not wait for its optional controls.
+  gst_libuvc_h264_src_ptz_set_handle(self, self->uvc_devh);
   return TRUE;
 }
 
@@ -1831,6 +1822,7 @@ static void gst_libuvc_h264_src_teardown_handle(GstLibuvcH264Src *self) {
   if (self->uvc_devh) {
     uvc_stop_streaming(self->uvc_devh);
     self->streaming = FALSE;
+    gst_libuvc_h264_src_ptz_set_handle(self, NULL);
     uvc_close(self->uvc_devh);
     self->uvc_devh = NULL;
   }
@@ -2041,6 +2033,8 @@ static gboolean gst_libuvc_h264_src_recover_wedged_device(
   if (selector.type != UVC_SEL_BUS_ADDR)
     gst_libuvc_h264_src_capture_recovery_target(self);
 
+  // The reset may move the camera, so no command may go out on what is known now.
+  gst_libuvc_h264_src_ptz_withdraw(self);
   if (!gst_libuvc_h264_src_reset_silent_device(self)) {
     return FALSE;
   }

@@ -423,7 +423,9 @@ This element stamps PTS as pipeline running-time. Residual A/V drift with a Blue
 | `deep-port-recovery` | bool | `false` | Escalate once more when the port reset AND its reopens have both failed: a device-level `authorized` re-probe, or a port-level `disable` cycle if the device no longer enumerates. Needs root; never runs on a hub carrying another device. Off by default — proven to fire on hardware, not proven to recover |
 | `deliverable-caps` | GstCaps, read-only | `NULL` | Post-quirk mode ladder; NULL means unknown, not empty |
 
-Action signal: `set-ptz(pan, tilt, zoom)` — drives all three axes in one call; returns `TRUE` if at least one supported axis succeeded.
+Action signal: `set-ptz(pan, tilt, zoom)` — drives all three axes in one call; returns `TRUE` if the camera
+supports at least one axis and every supported one accepted the move. A failed move never
+stops the stream.
 
 Action signal: `filter-deliverable-caps(advertised, vendor-id, product-id)` — pure
 post-quirk caps filtering without opening hardware, shared with negotiation.

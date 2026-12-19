@@ -12,9 +12,10 @@
 #include <errno.h>
 #include "gstlibuvch264src_internal.h"
 #include "ptz_control.h"
-#include "gstlibuvch264src_error.h"
 
 static char* gst_libuvc_h264_src_process_control_command(GstLibuvcH264Src *self, const char *command);
+static void ptz_snapshot(GstLibuvcH264Src *self, GstLibuvcPtzState *ptz);
+static gboolean ptz_query(GstLibuvcH264Src *self, GstLibuvcPtzState *ptz);
 
 /* Per-process counter so two elements in one process derive distinct default
  * socket paths - the pid is shared, only this disambiguates them (M9). */
@@ -255,188 +256,279 @@ gpointer gst_libuvc_h264_src_control_thread(gpointer data) {
     return NULL;
 }
 
-/* Routes through the shared Task-12 PTZ helpers (one clamp/gate/lock path for
- * both properties and socket). The setters lock control_mutex internally, so
- * they MUST be called without it held; GET_* snapshots cached state separately. */
+/* Every request goes through the same helpers as the properties and set-ptz. They
+ * take control_mutex themselves, so it must not be held here. */
 static char* gst_libuvc_h264_src_process_control_command(GstLibuvcH264Src *self, const char *command) {
-    int pan, tilt, zoom;
+    GstLibuvcPtzState ptz[GST_LIBUVC_PTZ_AXES];
+    const GstLibuvcPtzState *pan = &ptz[GST_LIBUVC_PTZ_PAN];
+    const GstLibuvcPtzState *tilt = &ptz[GST_LIBUVC_PTZ_TILT];
+    const GstLibuvcPtzState *zoom = &ptz[GST_LIBUVC_PTZ_ZOOM];
+    gint values[2];
 
-    if (sscanf(command, "PAN_TILT %d %d", &pan, &tilt) == 2) {
-        gboolean any = FALSE, ok = TRUE;
-        if (self->pan_supported) {
-            any = TRUE;
-            ok = gst_libuvc_h264_src_ptz_set_pan(self, pan) && ok;
+    if (sscanf(command, "PAN_TILT %d %d", &values[0], &values[1]) == 2) {
+        switch (gst_libuvc_h264_src_ptz_move(self, GST_LIBUVC_PTZ_PAN,
+                                             GST_LIBUVC_PTZ_TILT, values)) {
+        case GST_LIBUVC_PTZ_UNSUPPORTED:
+            return g_strdup("ERROR: pan/tilt not supported");
+        case GST_LIBUVC_PTZ_FAILED:
+            return g_strdup("ERROR: pan/tilt transfer failed");
+        default:
+            ptz_snapshot(self, ptz);
+            return g_strdup_printf("OK pan=%d tilt=%d", pan->cur, tilt->cur);
         }
-        if (self->tilt_supported) {
-            any = TRUE;
-            ok = gst_libuvc_h264_src_ptz_set_tilt(self, tilt) && ok;
-        }
-        if (!any) return g_strdup("ERROR: pan/tilt not supported");
-        if (!ok) return g_strdup("ERROR: pan/tilt transfer failed");
-
-        g_mutex_lock(&self->control_mutex);
-        gint p = self->pan_cur, t = self->tilt_cur;
-        g_mutex_unlock(&self->control_mutex);
-        return g_strdup_printf("OK pan=%d tilt=%d", p, t);
     }
-    else if (sscanf(command, "ZOOM %d", &zoom) == 1) {
-        if (!self->zoom_supported) return g_strdup("ERROR: zoom not supported");
-        if (!gst_libuvc_h264_src_ptz_set_zoom(self, zoom))
+    else if (sscanf(command, "ZOOM %d", &values[0]) == 1) {
+        switch (gst_libuvc_h264_src_ptz_move(self, GST_LIBUVC_PTZ_ZOOM,
+                                             GST_LIBUVC_PTZ_ZOOM, values)) {
+        case GST_LIBUVC_PTZ_UNSUPPORTED:
+            return g_strdup("ERROR: zoom not supported");
+        case GST_LIBUVC_PTZ_FAILED:
             return g_strdup("ERROR: zoom transfer failed");
-
-        g_mutex_lock(&self->control_mutex);
-        gint z = self->zoom_cur;
-        g_mutex_unlock(&self->control_mutex);
-        return g_strdup_printf("OK zoom=%d", z);
+        default:
+            ptz_snapshot(self, ptz);
+            return g_strdup_printf("OK zoom=%d", zoom->cur);
+        }
     }
     else if (strcmp(command, "GET_POSITION") == 0) {
-        g_mutex_lock(&self->control_mutex);
-        gint p = self->pan_cur, t = self->tilt_cur, z = self->zoom_cur;
-        g_mutex_unlock(&self->control_mutex);
-        return g_strdup_printf("OK pan=%d tilt=%d zoom=%d", p, t, z);
+        if (!ptz_query(self, ptz) || !pan->known || !zoom->known)
+            return g_strdup("ERROR: camera did not report its position");
+        return g_strdup_printf("OK pan=%d tilt=%d zoom=%d", pan->cur, tilt->cur, zoom->cur);
     }
     else if (strcmp(command, "GET_CAPABILITIES") == 0) {
-        g_mutex_lock(&self->control_mutex);
-        gboolean ps = self->pan_supported, ts = self->tilt_supported, zs = self->zoom_supported;
-        gint pmin = self->pan_min, pmax = self->pan_max;
-        gint tmin = self->tilt_min, tmax = self->tilt_max;
-        gint zmin = self->zoom_min, zmax = self->zoom_max;
-        g_mutex_unlock(&self->control_mutex);
+        if (!ptz_query(self, ptz))
+            return g_strdup("ERROR: camera did not report its capabilities");
 
         GString *caps = g_string_new("CAPABILITIES:");
-        if (ps) g_string_append_printf(caps, " pan=[%d,%d]", pmin, pmax);
-        if (ts) g_string_append_printf(caps, " tilt=[%d,%d]", tmin, tmax);
-        if (zs) g_string_append_printf(caps, " zoom=[%d,%d]", zmin, zmax);
+        if (pan->supported) g_string_append_printf(caps, " pan=[%d,%d]", pan->min, pan->max);
+        if (tilt->supported) g_string_append_printf(caps, " tilt=[%d,%d]", tilt->min, tilt->max);
+        if (zoom->supported) g_string_append_printf(caps, " zoom=[%d,%d]", zoom->min, zoom->max);
         return g_string_free(caps, FALSE);
     }
 
     return g_strdup("ERROR: Unknown command");
 }
 
-static gint ptz_clamp(gint value, gint lo, gint hi) {
-    if (value < lo) return lo;
-    if (value > hi) return hi;
-    return value;
+static void ptz_snapshot(GstLibuvcH264Src *self, GstLibuvcPtzState *ptz) {
+    GST_OBJECT_LOCK(self);
+    for (gint a = 0; a < GST_LIBUVC_PTZ_AXES; a++)
+        ptz[a] = self->ptz[a];
+    GST_OBJECT_UNLOCK(self);
+}
+
+static void ptz_assign(GstLibuvcH264Src *self, uvc_device_handle_t *devh) {
+    GST_OBJECT_LOCK(self);
+    self->ptz_devh = devh;
+    for (gint a = 0; a < GST_LIBUVC_PTZ_AXES; a++)
+        self->ptz[a].ranged = self->ptz[a].known = FALSE;
+    GST_OBJECT_UNLOCK(self);
+}
+
+void gst_libuvc_h264_src_ptz_withdraw(GstLibuvcH264Src *self) {
+    ptz_assign(self, NULL);
+}
+
+void gst_libuvc_h264_src_ptz_set_handle(GstLibuvcH264Src *self,
+                                        uvc_device_handle_t *devh) {
+    /* A command looks the handle up for every transfer, so with the old one gone
+     * control_mutex is free after at most the one that is running. */
+    ptz_assign(self, NULL);
+    g_mutex_lock(&self->control_mutex);
+    ptz_assign(self, devh);
+    g_mutex_unlock(&self->control_mutex);
+}
+
+static uvc_device_handle_t *ptz_handle(GstLibuvcH264Src *self) {
+    GST_OBJECT_LOCK(self);
+    uvc_device_handle_t *devh = self->ptz_devh;
+    GST_OBJECT_UNLOCK(self);
+    return devh;
+}
+
+/* One transfer for the control axis belongs to: pan and tilt are a single one. v
+ * has a slot for every axis. Call with control_mutex held. */
+static uvc_error_t ptz_transfer(GstLibuvcH264Src *self, gint axis,
+                                enum uvc_req_code req, int32_t *v) {
+    uvc_device_handle_t *devh = ptz_handle(self);
+
+    if (devh == NULL)
+        return UVC_ERROR_NO_DEVICE;
+    if (axis != GST_LIBUVC_PTZ_ZOOM) {
+        if (req == UVC_SET_CUR)
+            return uvc_set_pantilt_abs(devh, v[GST_LIBUVC_PTZ_PAN],
+                                       v[GST_LIBUVC_PTZ_TILT]);
+        /* libuvc returns the byte count of a short answer, so an empty one looks
+         * like success with neither value written. No camera stands at G_MININT32. */
+        int32_t pan = G_MININT32, tilt = G_MININT32;
+        uvc_error_t got = uvc_get_pantilt_abs(devh, &pan, &tilt, req);
+        if (got == UVC_SUCCESS && (pan == G_MININT32 || tilt == G_MININT32))
+            got = UVC_ERROR_IO;
+        if (got == UVC_SUCCESS) {
+            v[GST_LIBUVC_PTZ_PAN] = pan;
+            v[GST_LIBUVC_PTZ_TILT] = tilt;
+        }
+        return got;
+    }
+
+    uint16_t zoom = (uint16_t) v[GST_LIBUVC_PTZ_ZOOM];
+    uvc_error_t res = req == UVC_SET_CUR ? uvc_set_zoom_abs(devh, zoom)
+                                         : uvc_get_zoom_abs(devh, &zoom, req);
+    v[GST_LIBUVC_PTZ_ZOOM] = zoom;
+    return res;
+}
+
+/* Ask the camera for whatever this handle has not answered yet about the control
+ * axis belongs to. Call with control_mutex held. */
+static uvc_error_t ptz_refresh(GstLibuvcH264Src *self, gint axis) {
+    const gint first = axis == GST_LIBUVC_PTZ_ZOOM ? axis : GST_LIBUVC_PTZ_PAN;
+    const gint last = axis == GST_LIBUVC_PTZ_ZOOM ? axis : GST_LIBUVC_PTZ_TILT;
+    GstLibuvcPtzState ptz[GST_LIBUVC_PTZ_AXES];
+    int32_t min[GST_LIBUVC_PTZ_AXES] = {0}, max[GST_LIBUVC_PTZ_AXES] = {0};
+    int32_t v[GST_LIBUVC_PTZ_AXES] = {0};
+    uvc_error_t res = UVC_SUCCESS;
+
+    ptz_snapshot(self, ptz);
+    if (!ptz[axis].ranged) {
+        res = ptz_transfer(self, axis, UVC_GET_MIN, min);
+        if (res == UVC_SUCCESS) res = ptz_transfer(self, axis, UVC_GET_MAX, max);
+        if (res == UVC_SUCCESS) res = ptz_transfer(self, axis, UVC_GET_RES, v);
+        /* A refusal or a malformed answer (libuvc passes the short count on) means
+         * the camera has no such control. Anything else is no answer: ask again
+         * with the next command instead of giving the control up. */
+        if (res < 0 && res != UVC_ERROR_PIPE && res != UVC_ERROR_NOT_SUPPORTED &&
+            res != UVC_ERROR_OVERFLOW)
+            return res;
+
+        gboolean moves = res == UVC_SUCCESS &&
+                         (min[first] < max[first] || min[last] < max[last]);
+        GST_OBJECT_LOCK(self);
+        for (gint a = first; a <= last; a++) {
+            GstLibuvcPtzState *state = &self->ptz[a];
+            /* An axis with an empty range is fixed: never driven, only sent back. */
+            state->supported = moves && min[a] < max[a];
+            state->min = min[a];
+            state->max = max[a];
+            state->ranged = TRUE;
+            state->known = !moves; /* then there is no position to ask for */
+            if (!moves) state->cur = 0;
+        }
+        GST_OBJECT_UNLOCK(self);
+        ptz_snapshot(self, ptz);
+    }
+    if (ptz[axis].known)
+        return UVC_SUCCESS;
+
+    res = ptz_transfer(self, axis, UVC_GET_CUR, v);
+    if (res != UVC_SUCCESS)
+        return res;
+    GST_OBJECT_LOCK(self);
+    for (gint a = first; a <= last; a++) {
+        self->ptz[a].cur = v[a];
+        self->ptz[a].known = TRUE;
+    }
+    GST_OBJECT_UNLOCK(self);
+    return UVC_SUCCESS;
+}
+
+/* Refresh everything and copy it. FALSE while a control has not answered, or when
+ * the camera went away meanwhile. */
+static gboolean ptz_query(GstLibuvcH264Src *self, GstLibuvcPtzState *ptz) {
+    g_mutex_lock(&self->control_mutex);
+    ptz_refresh(self, GST_LIBUVC_PTZ_PAN);
+    ptz_refresh(self, GST_LIBUVC_PTZ_ZOOM);
+    ptz_snapshot(self, ptz);
+    gboolean here = ptz_handle(self) != NULL;
+    g_mutex_unlock(&self->control_mutex);
+    return here && ptz[GST_LIBUVC_PTZ_PAN].ranged && ptz[GST_LIBUVC_PTZ_ZOOM].ranged;
+}
+
+gint gst_libuvc_h264_src_ptz_position(GstLibuvcH264Src *self, GstLibuvcPtzAxis axis) {
+    GstLibuvcPtzState ptz[GST_LIBUVC_PTZ_AXES];
+    ptz_snapshot(self, ptz);
+    return ptz[axis].cur;
 }
 
 void gst_libuvc_h264_src_ptz_probe_capabilities(GstLibuvcH264Src *self) {
-    /* M6: start every axis gated off with zeroed ranges; only a fully-checked
-     * probe re-enables one, so an unchecked GET_* value is never stored. */
-    self->pan_supported = FALSE;
-    self->tilt_supported = FALSE;
-    self->zoom_supported = FALSE;
-    self->ptz_supported = FALSE;
-    self->pan_min = self->pan_max = self->pan_cur = 0;
-    self->tilt_min = self->tilt_max = self->tilt_cur = 0;
-    self->zoom_min = self->zoom_max = self->zoom_cur = 0;
+    GstLibuvcPtzState ptz[GST_LIBUVC_PTZ_AXES];
 
-    if (!self->uvc_devh) return;
+    gst_libuvc_h264_src_ptz_set_handle(self, self->uvc_devh);
+    ptz_query(self, ptz);
+
+    GST_INFO_OBJECT(self, "PTZ probe: pan=%s[%d,%d] tilt=%s[%d,%d] zoom=%s[%d,%d]",
+                    ptz[0].supported ? "on" : "off", ptz[0].min, ptz[0].max,
+                    ptz[1].supported ? "on" : "off", ptz[1].min, ptz[1].max,
+                    ptz[2].supported ? "on" : "off", ptz[2].min, ptz[2].max);
+}
+
+static GstLibuvcPtzResult ptz_move_axis(GstLibuvcH264Src *self, gint axis, gint value) {
+    static const gchar *const name[] = { "pan", "tilt", "zoom" };
+    GstLibuvcPtzState ptz[GST_LIBUVC_PTZ_AXES];
+    const GstLibuvcPtzState *state = &ptz[axis];
+    int32_t v[GST_LIBUVC_PTZ_AXES] = {0};
 
     g_mutex_lock(&self->control_mutex);
-
-    /* PanTilt is one UVC control carrying both axes. Trust the range only when
-     * MIN, MAX and RES all succeed; an axis counts as supported only if its own
-     * range is non-degenerate, so a device with a fixed axis stays gated off. */
-    int32_t pan_min = 0, pan_max = 0, pan_res = 0;
-    int32_t tilt_min = 0, tilt_max = 0, tilt_res = 0;
-    uvc_error_t pt_min = uvc_get_pantilt_abs(self->uvc_devh, &pan_min, &tilt_min, UVC_GET_MIN);
-    uvc_error_t pt_max = uvc_get_pantilt_abs(self->uvc_devh, &pan_max, &tilt_max, UVC_GET_MAX);
-    uvc_error_t pt_res = uvc_get_pantilt_abs(self->uvc_devh, &pan_res, &tilt_res, UVC_GET_RES);
-
-    if (pt_min == UVC_SUCCESS && pt_max == UVC_SUCCESS && pt_res == UVC_SUCCESS) {
-        if (pan_min < pan_max) {
-            self->pan_supported = TRUE;
-            self->pan_min = pan_min;
-            self->pan_max = pan_max;
-        }
-        if (tilt_min < tilt_max) {
-            self->tilt_supported = TRUE;
-            self->tilt_min = tilt_min;
-            self->tilt_max = tilt_max;
-        }
-        int32_t pan_cur = 0, tilt_cur = 0;
-        if (uvc_get_pantilt_abs(self->uvc_devh, &pan_cur, &tilt_cur, UVC_GET_CUR) == UVC_SUCCESS) {
-            self->pan_cur = pan_cur;
-            self->tilt_cur = tilt_cur;
+    if (ptz_handle(self) == NULL) {
+        g_mutex_unlock(&self->control_mutex);
+        return GST_LIBUVC_PTZ_FAILED;
+    }
+    uvc_error_t res = ptz_refresh(self, axis);
+    ptz_snapshot(self, ptz);
+    /* Pan and tilt go out together, so the one that was not asked for is sent back
+     * where the camera has it. Not knowing that, send neither. */
+    gboolean ready = state->ranged && (state->known || axis == GST_LIBUVC_PTZ_ZOOM);
+    if (ready && state->supported) {
+        for (gint a = 0; a < GST_LIBUVC_PTZ_AXES; a++)
+            v[a] = ptz[a].cur;
+        v[axis] = CLAMP(value, state->min, state->max);
+        res = ptz_transfer(self, axis, UVC_SET_CUR, v);
+        if (res == UVC_SUCCESS) {
+            GST_OBJECT_LOCK(self);
+            self->ptz[axis].cur = v[axis];
+            self->ptz[axis].known = TRUE;
+            GST_OBJECT_UNLOCK(self);
         }
     }
-
-    uint16_t zoom_min = 0, zoom_max = 0, zoom_res = 0;
-    uvc_error_t z_min = uvc_get_zoom_abs(self->uvc_devh, &zoom_min, UVC_GET_MIN);
-    uvc_error_t z_max = uvc_get_zoom_abs(self->uvc_devh, &zoom_max, UVC_GET_MAX);
-    uvc_error_t z_res = uvc_get_zoom_abs(self->uvc_devh, &zoom_res, UVC_GET_RES);
-
-    if (z_min == UVC_SUCCESS && z_max == UVC_SUCCESS && z_res == UVC_SUCCESS &&
-        zoom_min < zoom_max) {
-        self->zoom_supported = TRUE;
-        self->zoom_min = zoom_min;
-        self->zoom_max = zoom_max;
-        uint16_t zoom_cur = 0;
-        if (uvc_get_zoom_abs(self->uvc_devh, &zoom_cur, UVC_GET_CUR) == UVC_SUCCESS) {
-            self->zoom_cur = zoom_cur;
-        }
-    }
-
-    self->ptz_supported =
-        self->pan_supported || self->tilt_supported || self->zoom_supported;
-
+    /* The camera answered, but its handle was taken away meanwhile: nothing was sent,
+     * and the answer's success must not pass for the movement's. */
+    if (!ready && res == UVC_SUCCESS)
+        res = UVC_ERROR_NO_DEVICE;
     g_mutex_unlock(&self->control_mutex);
 
-    /* Only stored (checked) fields are logged; unsupported axes read back 0. */
-    GST_INFO_OBJECT(self, "PTZ probe: pan=%s[%d,%d] tilt=%s[%d,%d] zoom=%s[%d,%d]",
-                    self->pan_supported ? "on" : "off", self->pan_min, self->pan_max,
-                    self->tilt_supported ? "on" : "off", self->tilt_min, self->tilt_max,
-                    self->zoom_supported ? "on" : "off", self->zoom_min, self->zoom_max);
+    if (state->ranged && !state->supported)
+        return GST_LIBUVC_PTZ_UNSUPPORTED;
+    if (res != UVC_SUCCESS) {
+        /* Only a control failed. The capture has its own error reporting. */
+        GST_WARNING_OBJECT(self, "Could not set %s: %s (%d)%s", name[axis],
+                           uvc_strerror(res), res,
+                           ready ? "" : "; its range or position is not known");
+        return GST_LIBUVC_PTZ_FAILED;
+    }
+    GST_DEBUG_OBJECT(self, "Set %s to %d", name[axis], v[axis]);
+    return GST_LIBUVC_PTZ_DONE;
+}
+
+GstLibuvcPtzResult gst_libuvc_h264_src_ptz_move(GstLibuvcH264Src *self,
+                                                GstLibuvcPtzAxis first,
+                                                GstLibuvcPtzAxis last,
+                                                const gint *values) {
+    GstLibuvcPtzResult result = GST_LIBUVC_PTZ_UNSUPPORTED;
+    for (gint axis = first; axis <= (gint) last; axis++) {
+        GstLibuvcPtzResult moved = ptz_move_axis(self, axis, values[axis - first]);
+        result = MAX(result, moved); /* a failure outranks a success */
+    }
+    return result;
 }
 
 gboolean gst_libuvc_h264_src_ptz_set_pan(GstLibuvcH264Src *self, gint value) {
-    if (!self->uvc_devh || !self->pan_supported) return FALSE;
-
-    g_mutex_lock(&self->control_mutex);
-    gint pan = ptz_clamp(value, self->pan_min, self->pan_max);
-    /* Re-send the current tilt: pan and tilt are one control transfer. */
-    uvc_error_t res = uvc_set_pantilt_abs(self->uvc_devh, pan, self->tilt_cur);
-    if (res == UVC_SUCCESS) self->pan_cur = pan;
-    g_mutex_unlock(&self->control_mutex);
-
-    if (res != UVC_SUCCESS) {
-        gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res, "setting pan");
-        return FALSE;
-    }
-    GST_DEBUG_OBJECT(self, "Pan set to %d", pan);
-    return TRUE;
+    return gst_libuvc_h264_src_ptz_move(self, GST_LIBUVC_PTZ_PAN, GST_LIBUVC_PTZ_PAN,
+                                        &value) == GST_LIBUVC_PTZ_DONE;
 }
 
 gboolean gst_libuvc_h264_src_ptz_set_tilt(GstLibuvcH264Src *self, gint value) {
-    if (!self->uvc_devh || !self->tilt_supported) return FALSE;
-
-    g_mutex_lock(&self->control_mutex);
-    gint tilt = ptz_clamp(value, self->tilt_min, self->tilt_max);
-    uvc_error_t res = uvc_set_pantilt_abs(self->uvc_devh, self->pan_cur, tilt);
-    if (res == UVC_SUCCESS) self->tilt_cur = tilt;
-    g_mutex_unlock(&self->control_mutex);
-
-    if (res != UVC_SUCCESS) {
-        gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res, "setting tilt");
-        return FALSE;
-    }
-    GST_DEBUG_OBJECT(self, "Tilt set to %d", tilt);
-    return TRUE;
+    return gst_libuvc_h264_src_ptz_move(self, GST_LIBUVC_PTZ_TILT, GST_LIBUVC_PTZ_TILT,
+                                        &value) == GST_LIBUVC_PTZ_DONE;
 }
 
 gboolean gst_libuvc_h264_src_ptz_set_zoom(GstLibuvcH264Src *self, gint value) {
-    if (!self->uvc_devh || !self->zoom_supported) return FALSE;
-
-    g_mutex_lock(&self->control_mutex);
-    gint zoom = ptz_clamp(value, self->zoom_min, self->zoom_max);
-    uvc_error_t res = uvc_set_zoom_abs(self->uvc_devh, (uint16_t)zoom);
-    if (res == UVC_SUCCESS) self->zoom_cur = zoom;
-    g_mutex_unlock(&self->control_mutex);
-
-    if (res != UVC_SUCCESS) {
-        gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res, "setting zoom");
-        return FALSE;
-    }
-    GST_DEBUG_OBJECT(self, "Zoom set to %d", zoom);
-    return TRUE;
+    return gst_libuvc_h264_src_ptz_move(self, GST_LIBUVC_PTZ_ZOOM, GST_LIBUVC_PTZ_ZOOM,
+                                        &value) == GST_LIBUVC_PTZ_DONE;
 }

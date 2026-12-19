@@ -41,6 +41,30 @@ reaches it if it has an open socket, and expects an empty directory at the end.
 The TSan builds cover only the schedules that ran. Two threads start together in
 `auto_names`, but nothing forces their binds to overlap.
 
+## Camera controls
+
+Run `ctest --test-dir build/qa -R '^ptz_' --output-on-failure --no-tests=error`.
+`rejoin` reopens cameras with other ranges and positions, one with a fixed tilt and
+one without controls, and expects pictures before the first control request. `reset`
+lets five real seconds of silence lead to a port reset and sends a command while it
+runs. `unknown_position` fails the position request at start, then each request in
+turn after a rejoin, and expects no movement until the camera answers.
+`empty_position` only covers an empty answer to the position request after a rejoin,
+which libuvc reports as success, with the ranges not yet read and already read. Empty
+range answers have no test. `race_stop` and `race_rejoin` hold a
+command in its transfer while the camera is closed, and the close while commands
+arrive. `race_rejoin` also takes the handle away during the zoom question and expects
+the socket and `set-ptz` to report a failure. The `write_` cases fail one write per axis through the properties
+(`native`), `set-ptz` (`action`) and the `socket` while pictures flow, then repeat the
+command. `capture_failure` is the positive control: a stream that cannot start still
+posts its bus error.
+
+This executable reports the element's GLib locks to TSan, which cannot see them by
+itself, and hides its own barriers from it. `race_rejoin` in the TSan build therefore
+fails when a PTZ field is used without its lock on a path the case runs. Other
+schedules are not covered, and `tsan.suppressions` still hides anything with `start`,
+`stop` or `create` on the stack, which is why that case reopens from its own thread.
+
 ## Cache publication
 
 Run `ctest --test-dir build/qa -R '^cache_publish_' --output-on-failure --no-tests=error`.
