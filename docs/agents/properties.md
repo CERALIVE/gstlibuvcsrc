@@ -42,9 +42,11 @@ Explicit path for the control socket. When `null` (the default), the element aut
 $XDG_RUNTIME_DIR/libuvch264src-<pid>-<seq>.sock
 ```
 
-The `<seq>` counter is per-process-atomic, so two instances in the same process never collide. The socket is created with mode `0600`. If `XDG_RUNTIME_DIR` is unset and no explicit path is given, the bind fails non-fatally (a warning is logged; the media path continues).
+The `<seq>` counter is per-process-atomic, so two instances in the same process never collide. If a name is already taken, for example by a crash leftover of an earlier process with the same pid, the element moves on, up to 16 names per start. A restart tries the instance's previous name first. The socket is created with mode `0600`. If `XDG_RUNTIME_DIR` is unset or not an absolute path and no explicit path is given, the bind fails non-fatally (a warning is logged; the media path continues).
 
-Read this property back after `PAUSED` to discover the resolved path.
+An explicit path is tried once. If anything already exists there, the element logs a warning, leaves it alone and runs without the socket. It never picks another path, and it never clears a leftover at a fixed path. Whoever owns the path must remove it.
+
+Read this property back after `PAUSED` to discover the resolved path. While the socket is running the property reports the path in use, even if the property has been set again. The new value applies to the next start. When no socket is running it reports the configured value, so reading back an explicit path does not prove that the bind succeeded.
 
 ### `reconnect` (boolean, default `false`)
 

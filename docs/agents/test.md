@@ -40,6 +40,9 @@ See [cache publication](../../tests/README.md#cache-publication).
 Keep the eleven `cache_session_` registrations and `GST_CHECKS` filters
 aligned with CI. See [cache sessions](../../tests/README.md#cache-sessions)
 for first-picture and cache destination checks across mock opens.
+`test_socket` (plain, ASan and TSan builds) wraps five calls to hold or fail the
+control socket. Keep its fifteen ownership registrations, `GST_CHECKS` filters and
+`SOCKET_CASE` values aligned with CI. See [control socket](../../tests/README.md#control-socket).
 
 ```bash
 # Run the full suite (with sanitizers)

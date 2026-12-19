@@ -487,6 +487,9 @@ function(add_socket_variant variant sanitizer)
   set(testexe "test_socket${suffix}")
 
   add_executable(${testexe} test_socket.c ${_element_srcs} mock_libuvc.c)
+  foreach(call accept chmod listen lstat poll)
+    target_link_options(${testexe} PRIVATE "LINKER:--wrap=${call}")
+  endforeach()
   target_include_directories(${testexe} PRIVATE
     ${CMAKE_SOURCE_DIR}/libuvch264src/src
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -510,6 +513,19 @@ function(add_socket_variant variant sanitizer)
     "socket_command_oversized${suffix}:test_socket_command_oversized"
     "socket_close_during_select${suffix}:test_socket_close_during_select"
   )
+  foreach(scenario stop_silent_client silent_client_bound auto_names
+      auto_exhausted configuration runtime_dir)
+    list(APPEND _socket_cases
+      "socket_${scenario}${suffix}:test_socket_${scenario}")
+  endforeach()
+  foreach(scenario live prelisten stale file symlink)
+    list(APPEND _socket_cases
+      "socket_occupied_${scenario}${suffix}:test_socket_occupied:SOCKET_CASE=${scenario}")
+  endforeach()
+  foreach(scenario chmod listen lstat replaced)
+    list(APPEND _socket_cases
+      "socket_release_${scenario}${suffix}:test_socket_release:SOCKET_CASE=${scenario}")
+  endforeach()
   # No RESOURCE_LOCK: each case binds a per-instance path under its own private
   # $XDG_RUNTIME_DIR, so nothing collides and they can run concurrently.
   add_gstcheck_multicase_test(${testexe} "socket${suffix}" "${sanitizer}"

@@ -34,6 +34,7 @@ For the picture ledger keep the CMake build and private libuvc prefix inside the
 Run all four `uvc_quality_` registrations, including asymmetric camera checks.
 Keep all ten `cache_publish_` cases in CTest and the CI inventory guard.
 Keep all eleven `cache_session_` cases in both inventories.
+Keep the fifteen control socket ownership cases, each with its ASan and TSan twin, in both.
 
 ```bash
 bash scripts/check-source-list.sh

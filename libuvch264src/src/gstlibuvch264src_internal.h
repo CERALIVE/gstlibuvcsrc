@@ -1,6 +1,7 @@
 #ifndef GST_LIBUVC_H264_SRC_INTERNAL_H
 #define GST_LIBUVC_H264_SRC_INTERNAL_H
 
+#include <sys/types.h>
 #include <glib.h>
 #include <gst/gst.h>
 #include <gst/base/gstpushsrc.h>
@@ -126,12 +127,18 @@ struct _GstLibuvcH264Src {
   unsigned char sps[SPSPPSBUFSZ];
   unsigned char pps[SPSPPSBUFSZ];
   
-  // Control socket additions. Opt-in (M9): enabled gates it on; path is the bound
-  // path (explicit property or per-instance $XDG_RUNTIME_DIR default), heap-owned
-  // here and freed in finalize().
+  // Control socket additions. Opt-in (M9): enabled and path are the properties'
+  // request for the NEXT start (NULL path: automatic). control_bound_path is where
+  // the running socket is, from a successful bind until stop, whatever happens to
+  // the request meanwhile. All three are guarded by GST_OBJECT_LOCK.
   gboolean control_socket_enabled;
   gchar* control_socket_path;
+  gchar* control_bound_path;
+  dev_t control_bound_dev; // the node bind() created; stop() removes nothing else
+  ino_t control_bound_ino;
+  gint control_auto_id; // number in the automatic name, -1 before the first
   gint control_socket;
+  gint control_wake; // eventfd: stop() signals it to end every control wait
   gpointer control_thread;
   gboolean control_running;
   GMutex control_mutex;

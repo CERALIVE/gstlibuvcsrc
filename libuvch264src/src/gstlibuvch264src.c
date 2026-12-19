@@ -1,6 +1,4 @@
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <fcntl.h>
+#include <sys/eventfd.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
@@ -448,7 +446,10 @@ static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   // Control socket initialization
   self->control_socket_enabled = FALSE;
   self->control_socket_path = NULL;
+  self->control_bound_path = NULL;
+  self->control_auto_id = -1;
   self->control_socket = -1;
+  self->control_wake = -1;
   self->control_thread = NULL;
   self->control_running = FALSE;
   g_mutex_init(&self->control_mutex);
@@ -957,12 +958,17 @@ static void gst_libuvc_h264_src_set_property(GObject *object, guint prop_id,
       gst_libuvc_h264_src_ptz_set_zoom(self, g_value_get_int(value));
       break;
     case PROP_CONTROL_SOCKET:
+      /* Both socket properties are requests for the next start. */
+      GST_OBJECT_LOCK(self);
       self->control_socket_enabled = g_value_get_boolean(value);
+      GST_OBJECT_UNLOCK(self);
       break;
     case PROP_CONTROL_SOCKET_PATH: {
       const gchar *path = g_value_get_string(value);
+      GST_OBJECT_LOCK(self);
       g_free(self->control_socket_path);
       self->control_socket_path = (path && *path) ? g_strdup(path) : NULL;
+      GST_OBJECT_UNLOCK(self);
       break;
     }
     case PROP_RECONNECT:
@@ -1034,10 +1040,17 @@ static void gst_libuvc_h264_src_get_property(GObject *object, guint prop_id,
       g_value_set_int(value, self->zoom_cur);
       break;
     case PROP_CONTROL_SOCKET:
+      GST_OBJECT_LOCK(self);
       g_value_set_boolean(value, self->control_socket_enabled);
+      GST_OBJECT_UNLOCK(self);
       break;
     case PROP_CONTROL_SOCKET_PATH:
-      g_value_set_string(value, self->control_socket_path);
+      /* Where the running socket is, else what the next start will ask for. */
+      GST_OBJECT_LOCK(self);
+      g_value_set_string(value, self->control_bound_path
+                                ? self->control_bound_path
+                                : self->control_socket_path);
+      GST_OBJECT_UNLOCK(self);
       break;
     case PROP_RECONNECT:
       g_value_set_boolean(value, self->reconnect_enabled);
@@ -1510,8 +1523,12 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
 
   // Opt-in control socket (M9): bind here BEFORE the thread so the listening fd
   // exists before any accept(); a bind failure is non-fatal to the media path.
-  if (self->control_socket_enabled) {
-    if (gst_libuvc_h264_src_control_socket_bind(self)) {
+  GST_OBJECT_LOCK(self);
+  gboolean control_enabled = self->control_socket_enabled;
+  g_autofree gchar *control_path = g_strdup(self->control_socket_path);
+  GST_OBJECT_UNLOCK(self);
+  if (control_enabled) {
+    if (gst_libuvc_h264_src_control_socket_bind(self, control_path)) {
       /* Atomic so the control thread sees TRUE before it ever runs (g_thread_new
        * is the publish edge) and observes the stop() FALSE without a data race. */
       g_atomic_int_set(&self->control_running, TRUE);
@@ -1541,20 +1558,9 @@ static gboolean gst_libuvc_h264_src_stop(GstBaseSrc *src) {
     GST_DEBUG_OBJECT(self, "Stopping control thread");
     g_atomic_int_set(&self->control_running, FALSE);
 
-    // Nudge the thread out of its select() at once by self-connecting to the
-    // bound path; the 1s select timeout is the fallback if this misses.
-    if (self->control_socket_path != NULL) {
-      int wakeup_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-      if (wakeup_fd >= 0) {
-        struct sockaddr_un addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sun_family = AF_UNIX;
-        g_strlcpy(addr.sun_path, self->control_socket_path, sizeof(addr.sun_path));
-        fcntl(wakeup_fd, F_SETFL, O_NONBLOCK);
-        connect(wakeup_fd, (struct sockaddr*)&addr, sizeof(addr));
-        close(wakeup_fd);
-      }
-    }
+    // Ends whichever wait the thread is in, for a connection or for an accepted
+    // client's command, without touching the socket's path.
+    eventfd_write(self->control_wake, 1);
 
     if (self->control_thread) {
       g_thread_join(self->control_thread);
@@ -1562,7 +1568,7 @@ static gboolean gst_libuvc_h264_src_stop(GstBaseSrc *src) {
     }
   }
 
-  // Close the listening fd and unlink the per-instance socket path.
+  // Remove the path this session bound, if any, and close the socket.
   gst_libuvc_h264_src_control_socket_unbind(self);
 
   usb_recovery_target_clear(&self->recovery_target);
@@ -2325,11 +2331,8 @@ static void gst_libuvc_h264_src_finalize(GObject *object) {
 
     gst_caps_replace(&self->deliverable_caps, NULL);
 
-    // stop() above already unlinked the socket; free the owned path string.
-    if (self->control_socket_path) {
-        g_free(self->control_socket_path);
-        self->control_socket_path = NULL;
-    }
+    // stop() above already released the bound path; free the configured one.
+    g_free(self->control_socket_path);
 
     if (self->frame_queue) {
         GstBuffer *buffer;

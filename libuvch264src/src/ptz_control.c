@@ -1,8 +1,9 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
+#include <sys/eventfd.h>
 #include <fcntl.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,39 +20,49 @@ static char* gst_libuvc_h264_src_process_control_command(GstLibuvcH264Src *self,
  * socket paths - the pid is shared, only this disambiguates them (M9). */
 static gint control_socket_seq = 0;
 
-gboolean gst_libuvc_h264_src_control_socket_bind(GstLibuvcH264Src *self) {
+/* Names one start may try. Crash leftovers are never removed here, so a pid that
+ * came round again can meet a run of them; give up rather than walk it all. */
+#define CONTROL_AUTO_CANDIDATES 16
+
+/* Remove path only while it is still the node this element bound. Call it BEFORE
+ * closing the listening fd: the open socket holds that inode, so nobody else's
+ * file can carry its number yet. The directory is trusted - lstat() and unlink()
+ * are two steps, which a hostile writer in it could get between. */
+static void control_socket_remove(GstLibuvcH264Src *self, const gchar *path,
+                                  dev_t dev, ino_t ino) {
+    struct stat st;
+
+    if (lstat(path, &st) < 0 || !S_ISSOCK(st.st_mode) ||
+        st.st_dev != dev || st.st_ino != ino) {
+        GST_WARNING_OBJECT(self, "%s is no longer this element's control socket; "
+                           "leaving it alone", path);
+        return;
+    }
+    if (unlink(path) < 0)
+        GST_WARNING_OBJECT(self, "Failed to remove control socket %s: %s", path,
+                           g_strerror(errno));
+}
+
+gboolean gst_libuvc_h264_src_control_socket_bind(GstLibuvcH264Src *self,
+                                                 const gchar *configured) {
     struct sockaddr_un addr;
+    struct stat st;
+    g_autofree gchar *path = g_strdup(configured);
+    const gchar *runtime = g_getenv("XDG_RUNTIME_DIR");
 
-    if (self->control_socket_path == NULL) {
-        const gchar *runtime = g_getenv("XDG_RUNTIME_DIR");
-        if (runtime == NULL || *runtime == '\0') {
-            GST_ERROR_OBJECT(self, "XDG_RUNTIME_DIR is unset; refusing to bind the "
-                             "control socket in a world-accessible location");
-            return FALSE;
-        }
-        guint id = (guint) g_atomic_int_add(&control_socket_seq, 1);
-        self->control_socket_path = g_strdup_printf("%s/libuvch264src-%d-%u.sock",
-                                                    runtime, (int) getpid(), id);
-    }
-
-    if (strlen(self->control_socket_path) >= sizeof(addr.sun_path)) {
-        GST_ERROR_OBJECT(self, "Control socket path too long (%zu bytes; the "
-                         "AF_UNIX sun_path limit is %zu): %s: %s",
-                         strlen(self->control_socket_path),
-                         sizeof(addr.sun_path) - 1, self->control_socket_path,
-                         g_strerror(ENAMETOOLONG));
+    if (configured == NULL && (runtime == NULL || !g_path_is_absolute(runtime))) {
+        GST_ERROR_OBJECT(self, "XDG_RUNTIME_DIR is unset or not absolute; refusing "
+                         "to bind the control socket in an unknown location");
         return FALSE;
     }
 
-    /* Build the listening fd on a LOCAL until it is fully ready, then publish it
-     * to self->control_socket under control_mutex (the same lock the control
-     * thread snapshots it through and unbind() closes it under). A half-built fd
-     * is never visible to the thread, and the fd's whole lifecycle is serialised
-     * on one lock so the thread can never select()/accept() a torn-down fd. */
+    /* Build both fds on LOCALS until they are fully ready, then publish them under
+     * control_mutex, so a half-built socket is never visible. */
+    int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) {
+    if (wake < 0 || fd < 0) {
         GST_ERROR_OBJECT(self, "Failed to create control socket");
-        return FALSE;
+        goto fail;
     }
 
     int flags = fcntl(fd, F_GETFL, 0);
@@ -59,58 +70,111 @@ gboolean gst_libuvc_h264_src_control_socket_bind(GstLibuvcH264Src *self) {
 
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    g_strlcpy(addr.sun_path, self->control_socket_path, sizeof(addr.sun_path));
 
-    /* Drop a socket left by an unclean prior exit; bind to a live path fails. */
-    unlink(self->control_socket_path);
+    /* bind() itself decides whether a name is free. Never unlink first and never
+     * probe by connecting: an owner between its bind() and listen() refuses
+     * connections exactly as a crash leftover does. Only an automatic name may
+     * move on to the next one; an explicit path gets a single attempt. */
+    int err = EADDRINUSE;
+    for (int i = 0; err == EADDRINUSE &&
+                    i < (configured ? 1 : CONTROL_AUTO_CANDIDATES); i++) {
+        if (configured == NULL) {
+            /* A restart tries this instance's previous name first. */
+            if (i > 0 || self->control_auto_id < 0)
+                self->control_auto_id = g_atomic_int_add(&control_socket_seq, 1);
+            g_free(path);
+            path = g_strdup_printf("%s/libuvch264src-%d-%u.sock", runtime,
+                                   (int) getpid(), (guint) self->control_auto_id);
+        }
+        if (g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path)) >=
+            sizeof(addr.sun_path))
+            err = ENAMETOOLONG;
+        else
+            err = bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 ? errno : 0;
+    }
+    if (err != 0) {
+        GST_WARNING_OBJECT(self, "Failed to bind control socket at %s: %s", path,
+                           g_strerror(err));
+        goto fail;
+    }
 
-    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        GST_ERROR_OBJECT(self, "Failed to bind control socket at %s",
-                         self->control_socket_path);
-        close(fd);
-        return FALSE;
+    if (lstat(path, &st) < 0 || !S_ISSOCK(st.st_mode)) {
+        GST_WARNING_OBJECT(self, "Cannot identify the control socket just bound at "
+                           "%s; leaving it alone", path);
+        goto fail;
     }
 
     /* Owner-only: the socket carries unauthenticated PTZ control, so restrict it
      * to this user on top of the already-0700 $XDG_RUNTIME_DIR (M9). */
-    if (chmod(self->control_socket_path, S_IRUSR | S_IWUSR) < 0) {
-        GST_ERROR_OBJECT(self, "Failed to chmod control socket %s to 0600",
-                         self->control_socket_path);
-        close(fd);
-        unlink(self->control_socket_path);
-        return FALSE;
-    }
-
-    if (listen(fd, 5) < 0) {
-        GST_ERROR_OBJECT(self, "Failed to listen on control socket");
-        close(fd);
-        unlink(self->control_socket_path);
-        return FALSE;
+    if (chmod(path, S_IRUSR | S_IWUSR) < 0 || listen(fd, 5) < 0) {
+        GST_ERROR_OBJECT(self, "Failed to make control socket %s private and "
+                         "listen on it: %s", path, g_strerror(errno));
+        control_socket_remove(self, path, st.st_dev, st.st_ino);
+        goto fail;
     }
 
     g_mutex_lock(&self->control_mutex);
     self->control_socket = fd;
+    self->control_wake = wake;
     g_mutex_unlock(&self->control_mutex);
 
-    GST_INFO_OBJECT(self, "Control socket listening on %s", self->control_socket_path);
+    GST_INFO_OBJECT(self, "Control socket listening on %s", path);
+    self->control_bound_dev = st.st_dev;
+    self->control_bound_ino = st.st_ino;
+    GST_OBJECT_LOCK(self);
+    self->control_bound_path = g_steal_pointer(&path);
+    GST_OBJECT_UNLOCK(self);
     return TRUE;
+
+fail:
+    if (fd >= 0)
+        close(fd);
+    if (wake >= 0)
+        close(wake);
+    return FALSE;
 }
 
 void gst_libuvc_h264_src_control_socket_unbind(GstLibuvcH264Src *self) {
-    /* Close and invalidate the listening fd under control_mutex so a concurrent
-     * control-thread snapshot sees either a live fd or -1, never a reused one.
-     * stop() has already joined the thread before calling this, so in the normal
-     * path there is no contention; the lock makes the invariant hold regardless. */
+    GST_OBJECT_LOCK(self);
+    g_autofree gchar *path = g_steal_pointer(&self->control_bound_path);
+    GST_OBJECT_UNLOCK(self);
+
+    if (path != NULL)
+        control_socket_remove(self, path, self->control_bound_dev,
+                              self->control_bound_ino);
+
+    /* stop() has already joined the control thread, so nothing is waiting on
+     * either fd; the lock pairs with the snapshot the thread took. */
     g_mutex_lock(&self->control_mutex);
     if (self->control_socket >= 0) {
         close(self->control_socket);
+        close(self->control_wake);
         self->control_socket = -1;
+        self->control_wake = -1;
     }
     g_mutex_unlock(&self->control_mutex);
+}
 
-    if (self->control_socket_path != NULL) {
-        unlink(self->control_socket_path);
-    }
+/* Wait up to one second for fd to become readable: 1 when it is, 0 when the second
+ * is over, -1 when stop() asked for the thread or the wait failed. stop() writes
+ * to wake_fd once and nobody drains it, so every later wait also returns at once. */
+static int control_wait(GstLibuvcH264Src *self, int wake_fd, int fd) {
+    struct pollfd fds[] = {
+        { .fd = wake_fd, .events = POLLIN },
+        { .fd = fd, .events = POLLIN },
+    };
+    gint64 deadline = g_get_monotonic_time() + G_TIME_SPAN_SECOND;
+    int ready;
+
+    do {
+        gint64 left = MAX(deadline - g_get_monotonic_time(), 0);
+        ready = poll(fds, G_N_ELEMENTS(fds), (int) ((left + 999) / 1000));
+    } while (ready < 0 && errno == EINTR);
+
+    if (ready < 0)
+        GST_WARNING_OBJECT(self, "Poll error in control thread: %s",
+                           g_strerror(errno));
+    return ready > 0 && fds[0].revents != 0 ? -1 : ready;
 }
 
 // Control socket accept loop. The socket is already created, bound and listening
@@ -120,40 +184,30 @@ gpointer gst_libuvc_h264_src_control_thread(gpointer data) {
     GstLibuvcH264Src *self = (GstLibuvcH264Src *)data;
     char buffer[256];
 
-    /* control_running is read atomically: stop() flips it (atomically) and
-     * self-connects to break the select(), so the thread observes the shutdown
-     * on its very next loop turn without relying on the wakeup landing first. */
+    /* Both fds outlive this thread: stop() joins it before unbind() closes them. */
+    g_mutex_lock(&self->control_mutex);
+    int listen_fd = self->control_socket;
+    int wake_fd = self->control_wake;
+    g_mutex_unlock(&self->control_mutex);
+
+    /* stop() clears control_running (atomically) and then signals wake_fd; the one
+     * second bound re-reads the flag should that signal ever be missed. */
     while (g_atomic_int_get(&self->control_running)) {
-        /* Snapshot the listening fd under control_mutex. bind() publishes it and
-         * unbind() closes+invalidates it under the same lock, so the snapshot is
-         * either a live listening fd or -1 - never a closed-then-reused one. */
-        g_mutex_lock(&self->control_mutex);
-        int listen_fd = self->control_socket;
-        g_mutex_unlock(&self->control_mutex);
-
-        if (listen_fd < 0)
+        int ready = control_wait(self, wake_fd, listen_fd);
+        if (ready < 0)
             break;
-
-        fd_set read_fds;
-        FD_ZERO(&read_fds);
-        FD_SET(listen_fd, &read_fds);
-
-        struct timeval timeout = { .tv_sec = 1, .tv_usec = 0 };
-        int result = select(listen_fd + 1, &read_fds, NULL, NULL, &timeout);
-
-        if (result < 0) {
-            if (g_atomic_int_get(&self->control_running))
-                GST_WARNING_OBJECT(self, "Select error in control thread");
-            break;
-        }
-        if (result == 0 || !FD_ISSET(listen_fd, &read_fds))
+        if (ready == 0)
             continue;
 
         int client_fd = accept(listen_fd, NULL, NULL);
         if (client_fd < 0)
             continue;
 
-        ssize_t len = read(client_fd, buffer, sizeof(buffer) - 1);
+        /* Clients are served one at a time, so one that connects and sends
+         * nothing is dropped after the bound instead of holding up the rest. */
+        ssize_t len = 0;
+        if (control_wait(self, wake_fd, client_fd) > 0)
+            len = recv(client_fd, buffer, sizeof(buffer) - 1, MSG_DONTWAIT);
         if (len > 0) {
             /* Explicit framing: the command runs from buffer[0] up to the first
              * line terminator (LF/CR) or embedded NUL, whichever comes first.
@@ -186,9 +240,11 @@ gpointer gst_libuvc_h264_src_control_thread(gpointer data) {
                     response = g_strdup("OK");
             }
 
-            /* MSG_NOSIGNAL: a client that disconnected before reading must not
-             * raise SIGPIPE and tear the whole element down. */
-            if (send(client_fd, response, strlen(response), MSG_NOSIGNAL) < 0)
+            /* The one short reply always fits a new connection's buffer, so never
+             * wait for a client that is slow to read. MSG_NOSIGNAL: one that has
+             * already disconnected must not raise SIGPIPE. */
+            if (send(client_fd, response, strlen(response),
+                     MSG_NOSIGNAL | MSG_DONTWAIT) < 0)
                 GST_WARNING_OBJECT(self, "Failed to write response to control socket");
             g_free(response);
         }

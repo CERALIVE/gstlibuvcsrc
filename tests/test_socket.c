@@ -15,6 +15,8 @@
  *   test_socket_hardened     two enabled instances: each binds a per-instance
  *                            path under $XDG_RUNTIME_DIR, mode 0600, the two
  *                            paths differ, and both are unlinked on stop().
+ *   the "ownership" cases    a silent client delays neither stop() nor the next
+ *                            client; nobody else's pathname is ever removed.
  *
  * Results are captured while the pipeline is live and only asserted after
  * teardown: with CK_FORK=no a failing fail_unless longjmps out and would
@@ -26,9 +28,13 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <errno.h>
+#include <poll.h>
+#include <semaphore.h>
 #include <string.h>
 #include <signal.h>
 #include <stdint.h>
+#include <time.h>
 #include <glib/gstdio.h>
 #include <gst/check/gstcheck.h>
 
@@ -114,18 +120,17 @@ build_pipeline (const gchar * name, GstElement ** src_out)
   return pipeline;
 }
 
-/* Connect to the element's bound control socket, write cmd_len raw bytes of cmd
- * (so a test can send oversized/unterminated payloads verbatim), then drain the
- * reply to EOF and hand it back NUL-terminated. Returns NULL only if the connect
- * itself fails. The control thread's accepted client socket is blocking, so a
- * single read on its side returns whatever we wrote here; we read the reply with
- * MSG-safe writes so a torn-down server never SIGPIPEs us. */
-static gchar *
-socket_send_command (const gchar * path, const char *cmd, size_t cmd_len)
+/* Reads are bounded so a server that never answers cannot hang the run. Returns
+ * -1 when nobody is listening on path. */
+static int
+connect_to (const gchar * path)
 {
   int fd = socket (AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0)
-    return NULL;
+    return -1;
+
+  struct timeval bound = {.tv_sec = 10 };
+  setsockopt (fd, SOL_SOCKET, SO_RCVTIMEO, &bound, sizeof (bound));
 
   struct sockaddr_un addr;
   memset (&addr, 0, sizeof (addr));
@@ -134,8 +139,23 @@ socket_send_command (const gchar * path, const char *cmd, size_t cmd_len)
 
   if (connect (fd, (struct sockaddr *) &addr, sizeof (addr)) < 0) {
     close (fd);
-    return NULL;
+    return -1;
   }
+  return fd;
+}
+
+/* Connect to the element's bound control socket, write cmd_len raw bytes of cmd
+ * (so a test can send oversized/unterminated payloads verbatim), then drain the
+ * reply to EOF and hand it back NUL-terminated. Returns NULL only if the connect
+ * itself fails. The control thread waits for input and then reads once, so a
+ * single read on its side returns whatever we wrote here; we read the reply with
+ * MSG-safe writes so a torn-down server never SIGPIPEs us. */
+static gchar *
+socket_send_command (const gchar * path, const char *cmd, size_t cmd_len)
+{
+  int fd = connect_to (path);
+  if (fd < 0)
+    return NULL;
 
   size_t off = 0;
   while (off < cmd_len) {
@@ -451,6 +471,423 @@ GST_START_TEST (test_socket_close_during_select)
 
 GST_END_TEST;
 
+/* --- Ownership cases ------------------------------------------------------ *
+ * The wraps (see add_socket_variant) exist in this executable only. Semaphores,
+ * not GLib locks, so the TSan variant sees the ordering. */
+static sem_t accepted, frames, finished;
+static gboolean no_timeouts;    /* only the stop channel may end a wait */
+static const char *fault;       /* the next such call fails, once */
+static gint path_warnings;
+static gchar *runtime_dir;
+static GstElement *bin, *camera;        /* socket on, stopped by teardown */
+#define IN_RUNTIME_DIR(name) g_build_filename (runtime_dir, name, NULL)
+
+/* Somebody else's pathname, as it looked when they took it. */
+typedef struct
+{
+  const char *kind;
+  gchar *path;
+  int fd;
+  struct stat st;
+} Owner;
+
+int __real_accept (int, struct sockaddr *, socklen_t *);
+int
+__wrap_accept (int fd, struct sockaddr *addr, socklen_t * len)
+{
+  int client = __real_accept (fd, addr, len);
+  if (client >= 0)
+    sem_post (&accepted);
+  return client;
+}
+
+int __real_poll (struct pollfd *, nfds_t, int);
+int
+__wrap_poll (struct pollfd *fds, nfds_t n, int timeout)
+{
+  return __real_poll (fds, n, no_timeouts ? -1 : timeout);
+}
+
+#define FAILS_ONCE(call, params, args) \
+  int __real_##call params; \
+  int __wrap_##call params { \
+    if (g_strcmp0 (fault, #call) != 0) \
+      return __real_##call args; \
+    fault = NULL; \
+    errno = EIO; \
+    return -1; \
+  }
+FAILS_ONCE (chmod, (const char *path, mode_t mode), (path, mode))
+FAILS_ONCE (lstat, (const char *path, struct stat *st), (path, st))
+FAILS_ONCE (listen, (int fd, int backlog), (fd, backlog))
+
+/* "live" and "prelisten" hold a socket open; "stale" is a crash leftover. */
+static Owner
+take_path (const char *kind, gchar * path)
+{
+  Owner o = {.kind = kind,.path = path,.fd = -1 };
+  if (g_str_equal (kind, "file")) {
+    fail_unless (g_file_set_contents (path, "keep", 4, NULL));
+  } else if (g_str_equal (kind, "symlink")) {
+    fail_unless (symlink ("missing", path) == 0);
+  } else {
+    struct sockaddr_un addr = {.sun_family = AF_UNIX };
+    g_strlcpy (addr.sun_path, path, sizeof (addr.sun_path));
+    o.fd = socket (AF_UNIX, SOCK_STREAM, 0);
+    fail_unless (bind (o.fd, (struct sockaddr *) &addr, sizeof (addr)) == 0);
+    if (g_str_equal (kind, "live"))
+      listen (o.fd, 4);
+    if (g_str_equal (kind, "stale")) {
+      close (o.fd);
+      o.fd = -1;
+    }
+  }
+  fail_unless (lstat (path, &o.st) == 0);
+  return o;
+}
+
+/* Same node, untouched, and an open owner can still be reached on it. */
+static gboolean
+still_owned (Owner * o)
+{
+  struct stat now;
+  if (lstat (o->path, &now) != 0 || now.st_ino != o->st.st_ino
+      || now.st_dev != o->st.st_dev || now.st_mode != o->st.st_mode
+      || now.st_size != o->st.st_size
+      || now.st_mtim.tv_sec != o->st.st_mtim.tv_sec
+      || now.st_mtim.tv_nsec != o->st.st_mtim.tv_nsec)
+    return FALSE;
+  if (o->fd < 0)
+    return TRUE;
+  listen (o->fd, 4);            /* a "prelisten" owner finishes its setup */
+  int client = connect_to (o->path);
+  int server = client >= 0 ? accept (o->fd, NULL, NULL) : -1;
+  close (client);
+  close (server);
+  return server >= 0;
+}
+
+static gboolean
+release_path (Owner * o)
+{
+  gboolean kept = still_owned (o);
+  if (o->fd >= 0)
+    close (o->fd);
+  g_unlink (o->path);
+  g_free (o->path);
+  return kept;
+}
+
+static gboolean
+wait_for (sem_t * sem)
+{
+  struct timespec until;
+  clock_gettime (CLOCK_REALTIME, &until);
+  until.tv_sec += 10;
+  while (sem_timedwait (sem, &until) != 0)
+    if (errno != EINTR)
+      return FALSE;
+  return TRUE;
+}
+
+static GstPadProbeReturn
+count_frame (GstPad * pad, GstPadProbeInfo * info, gpointer data)
+{
+  sem_post (&frames);
+  return GST_PAD_PROBE_OK;
+}
+
+/* Three more pictures leave the element. */
+static gboolean
+plays (void)
+{
+  sem_init (&frames, 0, 0);
+  return gst_element_set_state (bin, GST_STATE_PLAYING)
+      != GST_STATE_CHANGE_FAILURE
+      && wait_for (&frames) && wait_for (&frames) && wait_for (&frames);
+}
+
+static gboolean
+answers (const gchar * path)
+{
+  g_autofree gchar *reply =
+      path ? socket_send_command (path, "GET_POSITION", 12) : NULL;
+  return reply != NULL && g_str_has_prefix (reply, "OK pan=");
+}
+
+static gchar *
+socket_path (GstElement * src)
+{
+  gchar *path = NULL;
+  g_object_get (src, "control-socket-path", &path, NULL);
+  return path;
+}
+
+static gpointer
+pause_element (gpointer pipeline)
+{
+  return GINT_TO_POINTER (gst_element_set_state (pipeline, GST_STATE_PAUSED)
+      != GST_STATE_CHANGE_FAILURE);
+}
+
+static gpointer
+stop_element (gpointer pipeline)
+{
+  gst_element_set_state (pipeline, GST_STATE_NULL);
+  sem_post (&finished);
+  return NULL;
+}
+
+static void
+setup_ownership (void)
+{
+  setup ();
+  runtime_dir = make_runtime_dir ();
+  sem_init (&accepted, 0, 0);
+  sem_init (&finished, 0, 0);
+  bin = build_pipeline ("ownership", &camera);
+  g_object_set (camera, "control-socket", TRUE, NULL);
+  GstPad *pad = gst_element_get_static_pad (camera, "src");
+  gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, count_frame, NULL, NULL);
+  gst_object_unref (pad);
+}
+
+/* Every case must leave the directory empty: nothing of ours stays behind. */
+static void
+teardown_ownership (void)
+{
+  no_timeouts = FALSE;
+  gst_element_set_state (bin, GST_STATE_NULL);
+  gst_object_unref (bin);
+  fail_unless (g_rmdir (runtime_dir) == 0, "a control socket was left behind");
+  g_free (runtime_dir);
+}
+
+/* stop() must end both waits itself: idle in the listener (even rounds), or held
+ * by an accepted client that sends nothing (odd). No wait can time out here. */
+GST_START_TEST (test_socket_stop_silent_client)
+{
+  gboolean reached = TRUE, joined = TRUE, hung_up = TRUE;
+  no_timeouts = TRUE;
+  for (int round = 0; round < 4; round++) {
+    pause_element (bin);
+    g_autofree gchar *path = socket_path (camera);
+    int client = round % 2 ? connect_to (path) : -1;
+    reached = reached && (client < 0 || wait_for (&accepted));
+    GThread *stop = g_thread_new ("stop", stop_element, bin);
+    joined = wait_for (&finished) && joined;
+    char byte;
+    hung_up = hung_up
+        && (client < 0 || recv (client, &byte, 1, MSG_DONTWAIT) == 0);
+    close (client);
+    g_thread_join (stop);
+  }
+  g_print ("stop: reached=%d joined=%d hung_up=%d\n", reached, joined, hung_up);
+  fail_unless (reached && joined && hung_up, "a silent client delayed stop()");
+}
+
+GST_END_TEST;
+
+GST_START_TEST (test_socket_silent_client_bound)
+{
+  pause_element (bin);
+  g_autofree gchar *path = socket_path (camera);
+  int silent = connect_to (path);
+  gboolean reached = wait_for (&accepted);
+  gboolean served = answers (path);
+  close (silent);
+  gst_element_set_state (bin, GST_STATE_NULL);
+  g_print ("bound: reached=%d served=%d\n", reached, served);
+  fail_unless (reached && served, "the next client was not served");
+}
+
+GST_END_TEST;
+
+/* The number in this instance's automatic name. */
+static guint
+automatic_number (void)
+{
+  pause_element (bin);
+  g_autofree gchar *path = socket_path (camera);
+  gst_element_set_state (bin, GST_STATE_NULL);
+  return (guint) g_ascii_strtoull (strrchr (path, '-') + 1, NULL, 10);
+}
+
+static gchar *
+automatic_path (guint number)
+{
+  return g_strdup_printf ("%s/libuvch264src-%d-%u.sock", runtime_dir,
+      (int) getpid (), number);
+}
+
+/* Two starts on two threads with a crash leftover and a live owner in the way.
+ * The first instance keeps its name across a restart while the name is free. */
+GST_START_TEST (test_socket_auto_names)
+{
+  guint number = automatic_number ();
+  gboolean reused = automatic_number () == number;
+  Owner stale = take_path ("stale", automatic_path (number));
+  Owner live = take_path ("live", automatic_path (number + 1));
+  GstElement *src = NULL;
+  GstElement *other = build_pipeline ("other", &src);
+  g_object_set (src, "control-socket", TRUE, NULL);
+  GThread *second = g_thread_new ("second", pause_element, other);
+  gboolean started = GPOINTER_TO_INT (pause_element (bin));
+  started = GPOINTER_TO_INT (g_thread_join (second)) && started;
+
+  g_autofree gchar *a = socket_path (camera), *b = socket_path (src);
+  gboolean served = g_strcmp0 (a, b) != 0 && answers (a) && answers (b);
+  stop_element (other);
+  gst_object_unref (other);
+  served = served && answers (a);
+  gst_element_set_state (bin, GST_STATE_NULL);
+  gboolean kept_stale = release_path (&stale), kept_live = release_path (&live);
+  g_print ("auto: started=%d served=%d stale=%d live=%d reused=%d\n", started,
+      served, kept_stale, kept_live, reused);
+  fail_unless (started && served && reused, "both starts must be served");
+  fail_unless (kept_stale && kept_live, "an automatic name was taken over");
+}
+
+GST_END_TEST;
+
+/* Fifteen occupied names leave the sixteenth candidate; sixteen leave none. */
+GST_START_TEST (test_socket_auto_exhausted)
+{
+  for (guint blocked = 15; blocked <= 16; blocked++) {
+    guint number = automatic_number ();
+    Owner owner[16];
+    for (guint i = 0; i < blocked; i++)
+      owner[i] = take_path ("file", automatic_path (number + i));
+    gboolean video = plays (), kept = TRUE;
+    g_autofree gchar *path = socket_path (camera);
+    g_autofree gchar *last = automatic_path (number + 15);
+    gst_element_set_state (bin, GST_STATE_NULL);
+    for (guint i = 0; i < blocked; i++)
+      kept = release_path (&owner[i]) && kept;
+    g_print ("exhausted: blocked=%u path=%s video=%d kept=%d\n", blocked,
+        path ? path : "(null)", video, kept);
+    fail_unless (video && kept, "an occupied name was taken over");
+    fail_unless (g_strcmp0 (path, blocked == 15 ? last : NULL) == 0);
+  }
+}
+
+GST_END_TEST;
+
+static void
+count_warning (GstDebugCategory * cat, GstDebugLevel level, const gchar * file,
+    const gchar * function, gint line, GObject * object,
+    GstDebugMessage * message, gpointer path)
+{
+  if (level == GST_LEVEL_WARNING
+      && strstr (gst_debug_message_get (message), path) != NULL)
+    g_atomic_int_inc (&path_warnings);
+}
+
+GST_START_TEST (test_socket_occupied)
+{
+  Owner owner = take_path (g_getenv ("SOCKET_CASE"), IN_RUNTIME_DIR ("ptz"));
+  int sockets = count_sockets_in_dir (runtime_dir);
+  gst_debug_set_active (TRUE);
+  gst_debug_set_threshold_for_name ("libuvch264src", GST_LEVEL_WARNING);
+  gst_debug_add_log_function (count_warning, owner.path, NULL);
+  g_object_set (camera, "control-socket-path", owner.path, NULL);
+
+  gboolean video = plays (), kept = still_owned (&owner);
+  gboolean redirected = count_sockets_in_dir (runtime_dir) != sockets;
+  gint pan = 0;
+  g_object_set (camera, "pan", 3600, NULL);
+  g_object_get (camera, "pan", &pan, NULL);
+  gst_element_set_state (bin, GST_STATE_NULL);
+  gst_debug_remove_log_function (count_warning);
+  kept = release_path (&owner) && kept;
+  g_print ("occupied %s: video=%d pan=%d kept=%d redirected=%d warnings=%d\n",
+      owner.kind, video, pan, kept, redirected, path_warnings);
+  fail_unless (kept && !redirected, "an explicit path was taken over or moved");
+  fail_unless (path_warnings == 1, "one warning must name the path");
+  fail_unless (video && pan == 3600, "video and native controls must run on");
+}
+
+GST_END_TEST;
+
+/* Somebody else holds the name when stop() runs: "replaced" while serving, or
+ * after the named call failed behind bind(). That failure removes the node at
+ * once, except after lstat, when nothing proves whose it is. */
+GST_START_TEST (test_socket_release)
+{
+  const char *scenario = g_getenv ("SOCKET_CASE");
+  gboolean replaced = g_str_equal (scenario, "replaced");
+  gboolean unknown = g_str_equal (scenario, "lstat");
+  gchar *path = IN_RUNTIME_DIR ("ptz");
+  g_object_set (camera, "control-socket-path", path, NULL);
+  fault = replaced ? NULL : scenario;
+  gboolean video = plays (), served = answers (path), reached = fault == NULL;
+  fault = NULL;
+  gboolean left = count_sockets_in_dir (runtime_dir) == 1;
+  Owner next = {.kind = "stale",.path = path,.fd = -1 };
+  if (unknown) {
+    fail_unless (lstat (path, &next.st) == 0);
+  } else {
+    g_unlink (path);
+    next = take_path (replaced ? "live" : "file", path);
+  }
+  gst_element_set_state (bin, GST_STATE_NULL);
+  gboolean kept = release_path (&next);
+  g_print ("release %s: reached=%d video=%d served=%d left=%d kept=%d\n",
+      scenario, reached, video, served, left, kept);
+  fail_unless (reached && video && served == replaced, "only PTZ may stay off");
+  fail_unless (left == (replaced || unknown), "wrong node left behind");
+  fail_unless (kept, "stop() removed a path this element no longer held");
+}
+
+GST_END_TEST;
+
+/* The properties describe the next start. Neither a disabled socket nor an edit
+ * while running gives this element a claim on the configured path. */
+GST_START_TEST (test_socket_configuration)
+{
+  g_autofree gchar *bound = IN_RUNTIME_DIR ("bound");
+  Owner off = take_path ("file", IN_RUNTIME_DIR ("off"));
+  Owner edit = take_path ("file", IN_RUNTIME_DIR ("edit"));
+  const char *name = "control-socket-path";
+  g_object_set (camera, "control-socket", FALSE, name, off.path, NULL);
+  pause_element (bin);
+  gst_element_set_state (bin, GST_STATE_NULL);
+  g_object_set (camera, "control-socket", TRUE, name, bound, NULL);
+  pause_element (bin);
+  g_object_set (camera, "control-socket", FALSE, name, edit.path, NULL);
+  g_autofree gchar *running = socket_path (camera);
+  gboolean served = answers (bound);
+  gst_element_set_state (bin, GST_STATE_NULL);
+  g_autofree gchar *stopped = socket_path (camera);
+  gboolean reads = g_strcmp0 (running, bound) == 0
+      && g_strcmp0 (stopped, edit.path) == 0;
+  gboolean removed = g_unlink (bound) != 0;
+  gboolean kept_off = release_path (&off), kept_edit = release_path (&edit);
+  g_print ("configuration: off=%d edit=%d removed=%d served=%d reads=%d\n",
+      kept_off, kept_edit, removed, served, reads);
+  fail_unless (kept_off, "a disabled socket removed the configured path");
+  fail_unless (kept_edit && removed, "stop() must remove the path it bound");
+  fail_unless (served && reads, "the bound path must outlive an edit");
+}
+
+GST_END_TEST;
+
+/* Unset, empty, relative: there is no safe automatic location. */
+GST_START_TEST (test_socket_runtime_dir)
+{
+  g_unsetenv ("XDG_RUNTIME_DIR");
+  for (int i = 0; i < 3; i++) {
+    gboolean video = plays ();
+    g_autofree gchar *path = socket_path (camera);
+    gst_element_set_state (bin, GST_STATE_NULL);
+    g_print ("runtime %d: path=%s video=%d\n", i, path ? path : "-", video);
+    fail_unless (path == NULL && video, "bound outside a runtime directory");
+    g_setenv ("XDG_RUNTIME_DIR", i ? "." : "", TRUE);
+  }
+}
+
+GST_END_TEST;
+
 static Suite *
 socket_suite (void)
 {
@@ -466,6 +903,19 @@ socket_suite (void)
   tcase_add_test (tc, test_socket_command_framing);
   tcase_add_test (tc, test_socket_command_oversized);
   tcase_add_test (tc, test_socket_close_during_select);
+
+  tc = tcase_create ("ownership");
+  tcase_set_timeout (tc, 60);
+  tcase_add_checked_fixture (tc, setup_ownership, teardown_ownership);
+  suite_add_tcase (s, tc);
+  tcase_add_test (tc, test_socket_stop_silent_client);
+  tcase_add_test (tc, test_socket_silent_client_bound);
+  tcase_add_test (tc, test_socket_auto_names);
+  tcase_add_test (tc, test_socket_auto_exhausted);
+  tcase_add_test (tc, test_socket_occupied);
+  tcase_add_test (tc, test_socket_release);
+  tcase_add_test (tc, test_socket_configuration);
+  tcase_add_test (tc, test_socket_runtime_dir);
 
   return s;
 }

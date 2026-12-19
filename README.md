@@ -304,7 +304,8 @@ $XDG_RUNTIME_DIR/libuvch264src-<pid>-<seq>.sock
 ```
 
 Read the resolved path back after the element reaches PAUSED. Two instances in the same
-process get distinct paths automatically.
+process get distinct paths automatically. If a name is already taken the element tries the
+next one, up to 16 per start.
 
 **Enable the opt-in PTZ control socket:**
 ```
@@ -321,8 +322,13 @@ gst-launch-1.0 libuvch264src index=0 \
   ! video/x-h264 ! fakesink
 ```
 
-The socket accepts JSON commands for `PAN_TILT`, `ZOOM`, `GET_POSITION`, and
-`GET_CAPABILITIES`. It routes through the same helpers as the native `pan`/`tilt`/`zoom`
+The element never replaces something that already exists at an explicit path, including a
+socket left over from a crash. It logs a warning and keeps streaming without the socket, so
+remove the leftover yourself before starting again.
+
+The socket accepts plain text commands: `PAN_TILT <pan> <tilt>`, `ZOOM <value>`,
+`GET_POSITION`, and `GET_CAPABILITIES`. Send one command per connection, within one second
+of connecting. It routes through the same helpers as the native `pan`/`tilt`/`zoom`
 properties — same clamping, same capability gate, same locking.
 
 In C, read the resolved path after PAUSED:

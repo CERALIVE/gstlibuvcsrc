@@ -204,6 +204,17 @@ jobs:
               if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
                   "GST_CHECKS=test_session_" + case in p["value"] for p in tests[0]["properties"]):
                   sys.exit("Missing cache session case: " + name)
+          socket = [("socket_" + case, "GST_CHECKS=test_socket_" + case) for case in
+                    "stop_silent_client silent_client_bound auto_names auto_exhausted configuration runtime_dir".split()]
+          for group, cases in (("occupied", "live prelisten stale file symlink"),
+                               ("release", "chmod listen lstat replaced")):
+              socket += [("socket_" + group + "_" + case, "SOCKET_CASE=" + case) for case in cases.split()]
+          for case, setting in socket:
+              for name in (case, case + "_asan", case + "_tsan"):
+                  tests = [t for t in inventory if t["name"] == name]
+                  if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
+                      setting in p["value"] for p in tests[0]["properties"]):
+                      sys.exit("Missing control socket case: " + name)
           labels = {"picture-ledger", "physical-witnesses", "corpus-integrity", "feeder", "custody"}
           labels.update({"shared-window", "device-identity", "matched-pairs", "schema-sweep"})
           labels.update({"protocol-boundaries", "fractional-clock", "index-symmetry"})

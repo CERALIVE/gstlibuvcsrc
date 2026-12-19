@@ -32,7 +32,7 @@ gstlibuvcsrc/
 │   ├── test_mock_smoke.c    # gst-check: 10-buffer pipeline via mock
 │   ├── test_device_select.c # Device selection: ordinal/vid:pid/serial/bus + index validation
 │   ├── test_ptz.c           # PTZ properties + capability gate
-│   ├── test_socket.c        # Control socket: default-off, per-instance path, mode 0600
+│   ├── test_socket.c        # Control socket: default-off, mode 0600, framing, interruptible stop, path ownership
 │   ├── test_negotiate.c     # Caps negotiation: leak (LSAN), zero-format, framerate edge cases, inventory log
 │   ├── test_usb_teardown.c  # USB teardown: single libusb_close, real interface count
 │   ├── test_pts_thread_safety.c # PTS/clock race + frame throughput

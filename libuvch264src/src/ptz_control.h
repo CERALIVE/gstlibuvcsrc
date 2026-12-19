@@ -6,14 +6,17 @@
 
 G_BEGIN_DECLS
 
-/* Create, bind (per-instance path under $XDG_RUNTIME_DIR, mode 0600) and listen
- * on the opt-in control socket. Run in start() before the control thread spawns,
- * so the listening fd exists before any accept(). Returns FALSE (and binds
- * nothing) on failure; the media path runs on regardless. */
-gboolean gst_libuvc_h264_src_control_socket_bind(GstLibuvcH264Src *self);
+/* Create, bind (mode 0600) and listen on the opt-in control socket. configured is
+ * the caller's snapshot of the requested path: tried once and never redirected.
+ * NULL picks a free per-instance name under $XDG_RUNTIME_DIR. An occupied path is
+ * never removed. Run in start() before the control thread spawns, so the
+ * listening fd exists before any accept(). Returns FALSE, with no socket open, on
+ * failure; the media path runs on regardless. */
+gboolean gst_libuvc_h264_src_control_socket_bind(GstLibuvcH264Src *self,
+                                                 const gchar *configured);
 
-/* Close the listening fd and unlink the bound path. Safe to call when the socket
- * was never bound. The path string itself is freed in finalize(). */
+/* Remove the bound path if it is still this element's socket, then close the fds.
+ * Call after joining the control thread. Safe when the socket was never bound. */
 void gst_libuvc_h264_src_control_socket_unbind(GstLibuvcH264Src *self);
 
 gpointer gst_libuvc_h264_src_control_thread(gpointer data);

@@ -21,6 +21,26 @@ and `geometry` change keys with a missing file or just a VPS. `reopen` and
 `pending` edit the selector before negotiation, before exact-bus recovery
 and during legacy reconnect backoff. They check which file gets written.
 
+## Control socket
+
+Run `ctest --test-dir build/qa -R '^socket_' --output-on-failure --no-tests=error`.
+`stop_silent_client` stops the element while idle and while an accepted client
+stays open without sending anything, with every wait timeout removed so only the
+stop signal can end a wait. `silent_client_bound` checks that the next client is
+served. `auto_names` starts two elements on two threads past a crash leftover
+and a live owner. `auto_exhausted` checks the sixteenth name and the give-up
+after it. The `occupied_` cases give an explicit path that already belongs to a
+`live` or not yet listening (`prelisten`) socket, a `stale` socket, a `file` or
+a `symlink`. The `release_` cases run stop after somebody else took the name,
+either while serving (`replaced`) or after `chmod`, `listen` or `lstat` failed
+behind bind. `configuration` disables the socket and edits its path while it
+runs. `runtime_dir` covers an unset, empty and relative runtime directory.
+Each case compares the other owner's inode, mode, size and modification time,
+reaches it if it has an open socket, and expects an empty directory at the end.
+
+The TSan builds cover only the schedules that ran. Two threads start together in
+`auto_names`, but nothing forces their binds to overlap.
+
 ## Cache publication
 
 Run `ctest --test-dir build/qa -R '^cache_publish_' --output-on-failure --no-tests=error`.
