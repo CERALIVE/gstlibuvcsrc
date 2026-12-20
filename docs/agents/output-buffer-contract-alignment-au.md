@@ -35,6 +35,12 @@ decoder can use it. The function takes one unit from `parse_nal_units()`, which 
 the start code and read the type. It checks neither, so any other caller has to check for
 itself that the unit is the VPS, SPS or PPS it wants.
 
+Zeros behind a live set are padding, because a NAL unit never ends in a zero byte. They do not
+count toward the 1024 bytes, however many there are, but go out as the camera sent them, also
+if the set came in an earlier delivery. A zero right before a three-byte start code makes that
+one a four-byte start code. It belongs to the next set and counts there. A set refused for any
+reason is logged as oversized if it came with more than 1024 bytes, padding included.
+
 Two sets are equal if their NAL units are. A start code of three instead of four bytes, or
 zeros padding the unit, do not make a set new. An update in which nothing else differs
 changes neither the saved sets nor the file, though it goes out with the bytes the camera
@@ -66,9 +72,10 @@ Before the feeder starts, `load_spspps()` takes over a saved header file whole o
 at all. The file must start with a start code and hold exactly SPS, PPS for H.264 or
 VPS, SPS, PPS for H.265, in that order, in at most 2048 or 3072 bytes. Each set must pass
 the same `parameter_set_is_complete()` check as a live one. Zero bytes after a set are
-legal padding and are kept. Only older releases saved them: one in front of a three-byte
-start code is read as part of it, so in such a file a set of exactly 1024 bytes behind a
-padded one counts as 1025 and is too long. Any other file, or a read or close error,
+legal padding and are kept, and here they count toward the 1024 bytes. Only older releases
+saved them: one in front of a three-byte start code is read as part of it, so in such a file
+a set of exactly 1024 bytes behind a padded one counts as 1025 and is too long. Any other
+file, or a read or close error,
 changes neither the headers in memory nor the file, and is logged once. Only a later write
 replaces it: a whole update has to differ from the sets in memory, and the write has to
 succeed. H.264 starts with the built-in sets, so a camera that sends exactly those leaves

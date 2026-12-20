@@ -29,6 +29,7 @@
 #define Q7 "\0\0\0\1\x68\xb2"
 #define Q73 "\0\0\1\x68\xb2"
 #define I7 "\0\0\1\x65\x81"
+#define D7 "\0\0\1\x41\x82"
 #define F64 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 #define F256 F64 F64 F64 F64
 #define F1017 F256 F256 F256 F64 F64 F64 "0123456789abcdef0123456789abcdef0123456789abcdef" "012345678"
@@ -36,6 +37,10 @@
 /* PPS of 1024 bytes, start code of three. After a padded SPS the file would read as 1025. */
 #define LONG "\0\0\1\x44\1\xb4" F1017 "9"
 #define LONG7 "\0\0\1\x68\xb4" F1017 "90"
+#define FULL7 T7 F1017 "9"
+#define Z16 "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+#define Z256 Z16 Z16 Z16 Z16 Z16 Z16 Z16 Z16 Z16 Z16 Z16 Z16 Z16 Z16 Z16 Z16
+#define Z1024 Z256 Z256 Z256 Z256
 
 typedef struct
 {
@@ -99,6 +104,23 @@ static const Row rows[] = {
   {"tail", {{.in = X (W T "\0\0\0\1")}, {.in = X (Q I), .out = {X (W Q I)}}}},
   {"limit", {{.in = X (W FULL "x" Q I), .out = {X (W Q I)}}, {.in = X (W FULL)},
           {.in = X (Q I), .out = {X (W FULL Q I)}, .saved = X (W FULL Q)}}},
+  /* Padding does not count toward the limit, here with sets of exactly 1024 bytes without it. */
+  {"padded", {{.in = X (W "\0\0" FULL "\0" Q "\0\0\0" I), .out = {X (W "\0\0" FULL "\0" Q "\0\0\0" I)},
+              .saved = X (W FULL Q)},
+          {"restart", X (I), {X (W FULL Q I)}}, {"cold", X (I), {X (W FULL Q I)}}}},
+  {"padded_split", {{.in = X (W T)}, {.in = X (LONG Z1024)},
+          {.in = X (AUD SEI I), .out = {X (AUD SEI W T LONG Z1024 I)}, .saved = X (W T LONG)},
+          {.in = X (Q3 Z1024)}, {.in = X (D), .out = {X (Q3 Z1024 D)}}, {"cold", X (I), {X (W T LONG I)}}}},
+  {"padded_twice", {{.in = X (W T T "\0" Q3 Z1024 I), .out = {X (W T Q Z1024 I)}, .saved = X (W T Q)},
+          {"cold", X (I), {X (W T Q I)}}}},
+  {"padded_first", {{.in = X (LONG "\0\0" W T "\0\0" I), .out = {X (W T "\0" LONG "\0\0" "\0" I)},
+              .saved = X (W T LONG)}, {"cold", X (I), {X (W T LONG I)}}}},
+  /* One byte too many that is no padding, then nothing but padding. The last is no set at all. */
+  {"over", {{.in = X (W "\0\0" FULL "x\0" Q I), .out = {X (W "\0\0" Q I)}},
+          {"oversized", X (W T LONG "9" Z1024 I), {X (W T "\0" I)}},
+          {.in = X (W "\0\0\1\x42\1" Z1024 Q I), .out = {X (W Q I)}},
+          {.in = X (W "\0\0\1\x42" Z1024 Q I), .out = {X (W Q I)}}, {.in = X (Z1024)},
+          {"oversized", X (W "\0\0\1" Z1024 T Q I), {X ("\0\0\1" Z1024 B I)}, X (B)}}},
   {"avc", {{.in = X (Q7 I7), .out = {X (Q7 I7)}},
           {.in = X ("\0\0\1\xe7\xb1" Q7 I7), .out = {X (Q7 I7)}},
           {.in = X ("\0\0\1\x67" Q7 I7), .out = {X (Q7 I7)}}}},
@@ -113,6 +135,19 @@ static const Row rows[] = {
           {"restart", X (I7), {X (T7 LONG7 I7)}}, {"cold", X (I7), {X (T7 LONG7 I7)}}}},
   {"avc_long_first", {{.in = X (LONG7 T7 "\0\0" I7), .out = {X (T7 "\0" LONG7 "\0" I7)}, .saved = X (T7 LONG7)},
           {"restart", X (I7), {X (T7 LONG7 I7)}}, {"cold", X (I7), {X (T7 LONG7 I7)}}}},
+  {"avc_padded", {{.in = X (FULL7 "\0" Q7 "\0\0\0" I7), .out = {X (FULL7 "\0" Q7 "\0\0\0" I7)}, .saved = X (FULL7 Q7)},
+          {"restart", X (I7), {X (FULL7 Q7 I7)}}, {"cold", X (I7), {X (FULL7 Q7 I7)}}}},
+  {"avc_padded_split", {{.in = X (T7)}, {.in = X (LONG7 Z1024)},
+          {.in = X (I7), .out = {X (T7 LONG7 Z1024 I7)}, .saved = X (T7 LONG7)},
+          {.in = X (Q73 Z1024)}, {.in = X (D7), .out = {X (Q73 Z1024 D7)}}, {"cold", X (I7), {X (T7 LONG7 I7)}}}},
+  {"avc_padded_twice", {{.in = X (T7 T7 "\0" Q73 Z1024 I7), .out = {X (T7 Q7 Z1024 I7)}, .saved = X (T7 Q7)},
+          {"cold", X (I7), {X (T7 Q7 I7)}}}},
+  {"avc_padded_first", {{.in = X (LONG7 "\0\0" T7 "\0\0" I7), .out = {X (T7 "\0" LONG7 "\0\0" "\0" I7)},
+              .saved = X (T7 LONG7)}, {"cold", X (I7), {X (T7 LONG7 I7)}}}},
+  {"avc_over", {{.in = X (FULL7 "x\0" Q7 I7), .out = {X (Q7 I7)}},
+          {"oversized", X (T7 "\0\0" LONG7 "9" Z1024 I7), {X (T7 "\0" "\0" I7)}},
+          {.in = X ("\0\0\1\x67" Z1024 Q7 I7), .out = {X (Q7 I7)}}, {.in = X (Z1024)},
+          {"oversized", X (T7 "\0\0\1" Z1024 Q7 I7), {X ("\0\0\1" Z1024 T7 Q7 I7)}, X (T7 Q7)}}},
   {"flush", {{.in = X (W T)}, {"flush", X (Q I), {X (Q I)}}}},
   {"gap", {{.in = X (W T)}, {"gap", X (Q I), {X (Q I)}}}},
   {"restart", {{.in = X (Q I), .out = {X (Q I)}}, {.in = X (W T)}, {"restart", X (I), {X (A I)}}}},
@@ -207,6 +242,8 @@ prepare (const char *event)
     offset = 0;
   } else if (IS (event, "reopen")) {
     fail_unless (gst_libuvc_h264_src_reconnect (self));
+  } else if (IS (event, "oversized")) {
+    fail_unless_equals_int (self->header_warnings, 1);  /* SET_OVERSIZED and nothing else */
   } else if (event) {
     fault = event;
     fills_to_fault = IS (event, "sibling") || IS (event, "overtaken") ? 2 : 1;

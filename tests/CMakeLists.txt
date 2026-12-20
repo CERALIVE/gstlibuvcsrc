@@ -1153,7 +1153,9 @@ add_static_gstcheck_exe(test_live_headers WRAP rename gst_buffer_new_allocate gs
 set(_header_cases "")
 foreach(scenario late split partial delta conflict carry repeat gate start4 start3 cold
     twice long_first forbidden temporal short empty zero tail limit
+    padded padded_split padded_twice padded_first over
     avc avc_start4 avc_start3 avc_cold avc_twice avc_long_first
+    avc_padded avc_padded_split avc_padded_twice avc_padded_first avc_over
     flush gap restart reopen alloc map fill cancel sibling overtaken)
   list(APPEND _header_cases "live_headers_${scenario}:test_live_headers:HEADER_CASE=${scenario}")
 endforeach()

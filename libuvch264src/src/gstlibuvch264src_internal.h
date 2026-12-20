@@ -34,7 +34,8 @@ typedef struct {
 
 typedef struct {
   gint type; /* nal_unit_type_t */
-  gsize len;
+  gsize len;     /* without the zeros that came behind it */
+  gsize padding; /* how many of those go out with it */
   guint8 bytes[SPSPPSBUFSZ];
 } GstLibuvcHeader;
 

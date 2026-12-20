@@ -340,11 +340,26 @@ static GstLibuvcHeader *find_set(GstLibuvcHeaderUpdate *update, gint type) {
     return NULL;
 }
 
+/* A pending set as it came, with its padding. */
+static void append_set(GByteArray *out, const GstLibuvcHeader *set) {
+    g_byte_array_append(out, set->bytes, (guint)set->len);
+    g_byte_array_set_size(out, out->len + (guint)set->padding);
+    memset(out->data + out->len - set->padding, 0, set->padding);
+}
+
 static void stage_set(GstLibuvcH264Src *self, HeaderStage *stage, const nal_unit_t *unit) {
     GstLibuvcHeaderUpdate *update = &stage->update;
 
-    if (!parameter_set_is_complete(self->frame_format, unit)) {
+    /* A NAL unit never ends in a zero byte, so zeros behind it are padding and do not count
+     * toward the limit. The type byte of a set is not zero: this stops there at the latest. */
+    nal_unit_t bare = *unit;
+    while (!bare.ptr[bare.len - 1]) bare.len--;
+
+    /* Padding has no limit of its own, so keep all of wire below what a delivery can have. */
+    gboolean fits = unit->len <= (gsize)G_MAXINT - stage->wire->len;
+    if (!fits || !parameter_set_is_complete(self->frame_format, &bare)) {
         update->refused = TRUE;
+        /* The reason goes by what came: zeros alone can be too many as well. */
         if (unit->len > SPSPPSBUFSZ)
             warn_headers(self, SET_OVERSIZED, "dropped an oversized parameter set");
         else
@@ -354,7 +369,7 @@ static void stage_set(GstLibuvcH264Src *self, HeaderStage *stage, const nal_unit
 
     GstLibuvcHeader *set = find_set(update, unit->type);
     if (set) {
-        if (same_set(set->bytes, set->len, unit->ptr, unit->len)) return;
+        if (same_set(set->bytes, set->len, bare.ptr, bare.len)) return;
         warn_headers(self, SETS_DIFFER, "several different sets of one type, not saved");
         update->mixed = TRUE;
         GstLibuvcHeader *last = &update->set[--update->count];
@@ -362,8 +377,9 @@ static void stage_set(GstLibuvcH264Src *self, HeaderStage *stage, const nal_unit
     }
     set = &update->set[update->count++];
     set->type = unit->type;
-    set->len = unit->len;
-    memcpy(set->bytes, unit->ptr, unit->len);
+    set->len = bare.len;
+    set->padding = unit->len - bare.len;
+    memcpy(set->bytes, bare.ptr, bare.len);
     g_byte_array_append(stage->wire, unit->ptr, (guint)unit->len);
 }
 
@@ -397,7 +413,7 @@ typedef struct {
     SetsAction action;
     const guint8 *bytes;
     gsize len;
-    guint8 sets[3 * SPSPPSBUFSZ];
+    GByteArray *sets; /* the saved or new ones, in the order that a decoder needs */
 } HeaderPrefix;
 
 /* Choose what goes in front of a picture, from the sets that came before its first slice.
@@ -423,30 +439,25 @@ static void choose_prefix(GstLibuvcH264Src *self, HeaderStage *stage, gboolean h
     else
         prefix->action = update->count ? SETS_REPEATED : SETS_NONE;
 
-    prefix->bytes = prefix->sets;
-    prefix->len = 0;
-    if (prefix->action == SETS_SAVED || prefix->action == SETS_REPLACE) {
-        for (gint type = first; type <= UNIT_PPS; type++) {
+    g_byte_array_set_size(prefix->sets, 0);
+    for (gint type = first; type <= UNIT_PPS; type++) {
+        if (prefix->action == SETS_SAVED) {
             gint *length;
             const guint8 *bytes = saved_set(self, type, &length);
-            gsize len = (gsize)*length;
-            if (prefix->action == SETS_REPLACE) {
-                bytes = find_set(update, type)->bytes;
-                len = find_set(update, type)->len;
-            }
-            memcpy(prefix->sets + prefix->len, bytes, len);
-            prefix->len += len;
+            g_byte_array_append(prefix->sets, bytes, (guint)*length);
+        } else if (prefix->action == SETS_REPLACE) {
+            append_set(prefix->sets, find_set(update, type));
         }
-    } else if (prefix->action == SETS_WIRE) {
-        prefix->bytes = stage->wire->data;
-        prefix->len = stage->wire->len;
     }
+    const GByteArray *out = prefix->action == SETS_WIRE ? stage->wire : prefix->sets;
+    prefix->bytes = out->data;
+    prefix->len = out->len;
 }
 
 /* The picture counts as published. TRUE if that changed the saved sets: they repeat before
  * every IDR, and writing the file each time would only wear out the flash (L10). They are
- * replaced all together, and without the zeros that pad them: a NAL unit never ends in a
- * zero byte, and in the file these would become part of the next set's start code. */
+ * replaced all together, and without the zeros that pad them: in the file these would
+ * become part of the next set's start code. */
 static gboolean take_sets(GstLibuvcH264Src *self, const HeaderStage *stage, SetsAction action) {
     if (action == SETS_REPEATED) self->send_sps_pps = TRUE;
     if (action == SETS_WIRE) self->saved_outdated = TRUE;
@@ -457,11 +468,9 @@ static gboolean take_sets(GstLibuvcH264Src *self, const HeaderStage *stage, Sets
     if (update_is_saved(self, &stage->update)) return FALSE;
     for (guint i = 0; i < stage->update.count; i++) {
         const GstLibuvcHeader *set = &stage->update.set[i];
-        gsize len = set->len;
-        while (!set->bytes[len - 1]) len--; /* ends in the payload that every usable set has */
         gint *length;
-        memcpy(saved_set(self, set->type, &length), set->bytes, len);
-        *length = (gint)len;
+        memcpy(saved_set(self, set->type, &length), set->bytes, set->len);
+        *length = (gint)set->len;
     }
     return TRUE;
 }
@@ -478,7 +487,7 @@ static gboolean append(GstBuffer *buffer, gsize *at, const guint8 *bytes, gsize 
  * first NAL. Returns NULL if any of it could not be copied. */
 static GstBuffer *copy_access_unit(const nal_unit_t *units, gsize first, gsize slice, gsize end,
                                    gsize payload_len, const HeaderPrefix *prefix) {
-    /* Cannot overflow: one delivery is at most G_MAXINT bytes, kept sets at most 3 KiB. */
+    /* Cannot overflow: one delivery and the sets in front are each at most G_MAXINT bytes. */
     GstBuffer *buffer = gst_buffer_new_allocate(NULL, prefix->len + payload_len, NULL);
     gboolean copied = buffer != NULL;
     gsize at = 0;
@@ -697,7 +706,7 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
 
     /* A missing delivery may have held sets too, so what came before it is incomplete. */
     HeaderStage stage = { .wire = g_byte_array_new() };
-    HeaderPrefix prefix;
+    HeaderPrefix prefix = { .sets = g_byte_array_new() };
     GST_OBJECT_LOCK(self);
     if (frame->sequence - self->last_sequence > 1)
         clear_header_update(&self->pending);
@@ -705,7 +714,7 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
     GST_OBJECT_UNLOCK(self);
     self->last_sequence = frame->sequence;
     for (guint i = 0; i < stage.update.count; i++)
-        g_byte_array_append(stage.wire, stage.update.set[i].bytes, (guint)stage.update.set[i].len);
+        append_set(stage.wire, &stage.update.set[i]);
 
     /* Size the array to the actual NAL count so a multi-slice frame (4K can
        carry well over a dozen slices) delivers every slice instead of dropping
@@ -795,6 +804,7 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
     GST_OBJECT_UNLOCK(self);
 
     g_byte_array_unref(stage.wire);
+    g_byte_array_unref(prefix.sets);
     g_async_queue_unref(time.queue);
     g_free(au_starts);
     g_free(units);

@@ -64,7 +64,7 @@ picture must carry one whole set. The test executable wraps `fopen`, `ferror`, `
 ## Live headers
 
 Run `ctest --test-dir build/qa -R '^live_headers_' --output-on-failure --no-tests=error`.
-Each of the 36 cases plays one row of the table in `test_live_headers.c` through the
+Each of the 46 cases plays one row of the table in `test_live_headers.c` through the
 real callback: deliveries, the exact pictures that must come out and what the saved file
 must hold after each one. A whole set A is saved before the row, and a whole set B must
 still replace it afterwards, with one write.
@@ -81,6 +81,12 @@ the PPS behind an SPS with another start code, and all of that update must be sa
 `forbidden`, `temporal`, `short`, `empty` and `zero` have a broken set in place of a good
 one and then next to it, and `tail` cuts off a start code after one.
 `limit` has sets of 1024 and 1025 bytes. `avc` covers the one-byte H.264 header.
+The next five also run as `avc_`. `padded` has zeros behind every set, one of them exactly 1024
+bytes without its zeros. `padded_split` puts a set and 1024 zeros in a delivery of their own, also
+before a picture that is not an IDR. `padded_twice` repeats the SPS before a padded PPS, and
+`padded_first` starts with it. The zeros must go out but not be saved, and all start from the
+file alone afterwards. `over` has one byte too many that is no padding, sets and a delivery of
+nothing but zeros, and a unit of zeros that is no set.
 `flush`, `gap` (a missing delivery), `restart` and `reopen` interrupt a split update.
 `alloc`, `map`, `fill`, `cancel` (a flush), `sibling` and `overtaken` (a flush during the
 second picture) lose a picture while it is being copied. The test executable wraps buffer allocation, buffer fills and `rename`. The map

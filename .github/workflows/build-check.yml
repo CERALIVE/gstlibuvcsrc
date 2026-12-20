@@ -225,7 +225,9 @@ jobs:
                   sys.exit("Missing saved header file case: " + name)
           for case in ("late split partial delta conflict carry repeat gate start4 start3 cold "
                        "twice long_first forbidden temporal short empty zero tail limit "
+                       "padded padded_split padded_twice padded_first over "
                        "avc avc_start4 avc_start3 avc_cold avc_twice avc_long_first "
+                       "avc_padded avc_padded_split avc_padded_twice avc_padded_first avc_over "
                        "flush gap restart reopen alloc map fill cancel sibling overtaken").split():
               name = "live_headers_" + case
               tests = [t for t in inventory if t["name"] == name]

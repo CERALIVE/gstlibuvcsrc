@@ -46,7 +46,7 @@ aligned with CI. See [cache sessions](../../tests/README.md#cache-sessions)
 for first-picture and cache destination checks across mock opens.
 Keep the five `cache_load_` cases and their `LOAD_CASE` values aligned with CI.
 See [saved header files](../../tests/README.md#saved-header-files).
-Keep the thirty-six `live_headers_` cases and their `HEADER_CASE` values aligned with CI.
+Keep the forty-six `live_headers_` cases and their `HEADER_CASE` values aligned with CI.
 See [live headers](../../tests/README.md#live-headers).
 Keep the fourteen `stream_control_` cases and their `GST_CHECKS` filters aligned with CI.
 See [stream control](../../tests/README.md#stream-control).
