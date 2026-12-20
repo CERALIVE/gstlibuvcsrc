@@ -38,6 +38,8 @@ Keep the thirteen `clock_reset_` cases and their `GST_CHECKS` filters aligned wi
 See [clock resets](../../tests/README.md#clock-resets).
 Keep the twelve `au_hevc_` cases and their `GST_CHECKS` filters aligned with CI.
 See [HEVC pictures](../../tests/README.md#hevc-pictures).
+Keep the four `nal_scan_` cases and their `GST_CHECKS` filters aligned with CI.
+See [scans](../../tests/README.md#scans).
 `test_cache_publish` wraps file creation and replacement. Keep its ten `cache_publish_`
 registrations and `CACHE_CASE` values aligned with the CI inventory check.
 See [cache publication](../../tests/README.md#cache-publication).

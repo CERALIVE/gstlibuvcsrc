@@ -21,6 +21,17 @@ families before and after IDR. `short_idr` checks incomplete IDR input and
 `gate3`, `gate4`, `time3` and `time4` cover terminal start codes before and
 after startup. `gate0` and `time0` do the same for trailing zero bytes.
 
+## Scans
+
+Run `ctest --test-dir build/qa -R '^nal_scan_' --output-on-failure --no-tests=error`.
+Only this executable is built with `-finstrument-functions`, to count how often the
+callback looks for the next start code: once per unit and once more.
+`avc` and `hevc` check that and the exact pictures of deliveries with start codes of both
+lengths, several pictures, bytes ahead of the first start code, one cut off at the end and
+no unit at all. `growth` has pictures of 1 to 200 slices. `refused` fails the array of units
+when it is made and when it has to grow. Nothing of that delivery may go out, and the next
+one must be whole. The test executable wraps `g_try_realloc_n`.
+
 ## Clock resets
 
 Run `ctest --test-dir build/qa -R '^clock_reset_' --output-on-failure --no-tests=error`.

@@ -4,7 +4,7 @@
 
 Both pad templates advertise `alignment=(string)au`, so **every `GstBuffer` the element pushes is exactly one access unit** — one displayed picture, however many NAL units the device split it into. Downstream (`h264parse`, `v4l2slh264dec`/`mppvideodec`, the muxers) trusts that claim to find frame boundaries; the element must therefore honour it rather than merely assert it.
 
-`frame_callback()` parses one libuvc delivery into NAL units, partitions those units into access units (`split_access_units()`), and emits ONE buffer per access unit. Boundary detection, in priority order:
+`frame_callback()` parses one libuvc delivery into NAL units, in one scan, partitions those units into access units (`split_access_units()`), and emits ONE buffer per access unit. Boundary detection, in priority order:
 
 - **AUD present** — an Access Unit Delimiter (H.264 `nal_unit_type` 9, H.265 `AUD_NUT` 35, both mapped to `UNIT_AUD`) *is* by definition the first NAL of its access unit, so it is an exact boundary. No heuristic involved.
 - **AUD absent** — the standard fallback: a slice NAL that opens a new picture ends the access unit that already holds one. "Opens a new picture" is read from the first bit of the slice payload — H.264's `first_mb_in_slice` is `ue(v)`, whose value 0 is the single bit `1`, and H.265's `first_slice_segment_in_pic_flag` is a raw `u(1)` — so a set top bit on the first payload byte means first-slice. Emulation prevention cannot disturb that byte (a `0x03` is only inserted after two `0x00` bytes, and the preceding NAL header is non-zero for every slice).
@@ -31,7 +31,7 @@ in the same delivery, belong to the next. Until a picture goes out they stay pen
 most one copied set of each type. A set is usable if it has at most 1024 bytes with its
 start code, a legal NAL header for the codec, at least one payload byte and no start code
 cut off at its end (`parameter_set_is_complete()`). This checks the framing, not whether a
-decoder can use it. The function takes one unit from `parse_nal_units()`, which has found
+decoder can use it. The function takes one unit from the scanner, which has found
 the start code and read the type. It checks neither, so any other caller has to check for
 itself that the unit is the VPS, SPS or PPS it wants.
 
@@ -64,7 +64,8 @@ sets. Pictures held back before the first IDR do not.
 A picture counts once it has been copied whole and no flush has come first. Only then do
 the IDR gate, offset, timestamps and saved sets move, in one step under the object lock.
 If the buffer cannot be allocated, mapped or filled, that picture is dropped, nothing
-moves and its sets stay pending for the next one. Each reason is logged once per stream as
+moves and its sets stay pending for the next one. Without memory to list its NAL units
+a whole delivery is dropped. It counts as a gap in the frame numbers, so pending sets go too. Each reason is logged once per stream as
 `Stream headers: ...`. File errors are logged as `SPS/PPS cache: ...`.
 `tests/test_live_headers.c` checks these rules.
 

@@ -1207,6 +1207,15 @@ set(_hevc_picture_cases
 add_gstcheck_multicase_test(test_hevc_picture "hevc-picture"
   "${STATIC_SUITE_SANITIZER}" "${_hevc_picture_cases}" NO_RESOURCE_LOCK)
 
+add_static_gstcheck_exe(test_nal_scan WRAP g_try_realloc_n)
+target_compile_options(test_nal_scan PRIVATE -finstrument-functions)
+set(_nal_scan_cases "")
+foreach(scenario avc hevc growth refused)
+  list(APPEND _nal_scan_cases "nal_scan_${scenario}:test_nal_scan_${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_nal_scan "nal-scan"
+  "${STATIC_SUITE_SANITIZER}" "${_nal_scan_cases}" NO_RESOURCE_LOCK)
+
 # -----------------------------------------------------------------------------
 # NAL parser unit tests (Task 15). Pure C against the real parser in
 # frame_pipeline.c: no UVC device, no GStreamer runtime, no mock feeder. The TU

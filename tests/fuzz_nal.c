@@ -43,6 +43,15 @@ static void run_one_format(enum uvc_frame_format fmt, unsigned char *buf, gsize 
             (void) b;
         }
     }
+
+    nal_unit_t *list;
+    gsize listed;
+    if (!collect_nal_units(fmt, buf, len, &list, &listed) || listed != n) abort();
+    for (gsize i = 0; i < n; i++) {
+        if (list[i].type != units[i].type || list[i].ptr != units[i].ptr ||
+            list[i].len != units[i].len) abort();
+    }
+    g_free(list);
     g_free(units);
 
     gsize off = 0, sc = 0;

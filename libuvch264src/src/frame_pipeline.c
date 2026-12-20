@@ -126,6 +126,31 @@ static gboolean unit_has_payload(const nal_unit_t *unit, gsize prefix, gsize hea
     return end > payload;
 }
 
+/* Describe the unit of `type` whose start code of *sc_len bytes is at *offset, and move both
+ * on to the next unit. Returns the type of that one, negative after the last. */
+static int take_nal_unit(enum uvc_frame_format format, unsigned char *buf, gsize buflen,
+                         int type, gsize *offset, gsize *sc_len, nal_unit_t *unit) {
+    const gsize start = *offset;
+    const gsize prefix = *sc_len;
+
+    /* Advance past THIS start code only, so a 3-byte code sitting right
+       after a 4-byte one is not skipped. */
+    int next_type = find_nal_unit(format, buf, buflen, start + prefix, 1, offset, sc_len);
+    gsize end = (next_type >= 0) ? *offset : buflen;
+
+    unit->type = type;
+    unit->len = end - start;
+    unit->ptr = &buf[start];
+
+    /* The scanner knows the type from one byte. Only the bounded span
+       tells us whether both HEVC header bytes and a slice bit exist. */
+    if (format == UVC_FRAME_FORMAT_H265 && nal_is_slice(unit->type) &&
+        !unit_has_payload(unit, prefix, 2))
+        unit->type = UNIT_INVALID;
+
+    return next_type;
+}
+
 gsize parse_nal_units(enum uvc_frame_format format,
                       nal_unit_t *units, gsize max, unsigned char *buf, gsize buflen) {
     gsize i = 0;
@@ -135,29 +160,9 @@ gsize parse_nal_units(enum uvc_frame_format format,
     /* First scan searches (search=1) so an offset-shifted frame is still found
        rather than dropped when it does not start exactly at offset 0 (L3). */
     int next_type = find_nal_unit(format, buf, buflen, 0, 1, &nal_offset, &sc_len);
-    while (next_type >= 0 && i < max) {
-        int type = next_type;
-        gsize start = nal_offset;
-        gsize prefix = sc_len;
-
-        /* Advance past THIS start code only, so a 3-byte code sitting right
-           after a 4-byte one is not skipped. */
-        next_type = find_nal_unit(format, buf, buflen, nal_offset + sc_len, 1,
-                                  &nal_offset, &sc_len);
-        gsize end = (next_type >= 0) ? nal_offset : buflen;
-
-        units[i].type = type;
-        units[i].len = end - start;
-        units[i].ptr = &buf[start];
-
-        /* The scanner knows the type from one byte. Only the bounded span
-           tells us whether both HEVC header bytes and a slice bit exist. */
-        if (format == UVC_FRAME_FORMAT_H265 && nal_is_slice(units[i].type) &&
-            !unit_has_payload(&units[i], prefix, 2))
-            units[i].type = UNIT_INVALID;
-
-        i++;
-    }
+    while (next_type >= 0 && i < max)
+        next_type = take_nal_unit(format, buf, buflen, next_type, &nal_offset, &sc_len,
+                                  &units[i++]);
 
     /* next_type >= 0 here can only mean the loop stopped on i == max with a NAL
        still pending: the array was under-sized and the tail is dropped. Log it
@@ -169,6 +174,37 @@ gsize parse_nal_units(enum uvc_frame_format format,
     }
 
     return i;
+}
+
+/* Every unit of `buf` in one scan, in an array that the caller frees. Without units it is
+ * NULL. FALSE if the array could not grow: then there is no array at all, because a short
+ * one would cut a picture off. */
+gboolean collect_nal_units(enum uvc_frame_format format, unsigned char *buf, gsize buflen,
+                           nal_unit_t **units, gsize *count) {
+    gsize capacity = 0;
+    gsize nal_offset = 0;
+    gsize sc_len = 0;
+
+    *units = NULL;
+    *count = 0;
+    int next_type = find_nal_unit(format, buf, buflen, 0, 1, &nal_offset, &sc_len);
+    while (next_type >= 0) {
+        if (*count == capacity) {
+            /* Cannot overflow: GLib granted capacity * sizeof(nal_unit_t) bytes before, and
+               refuses a product that does not fit a gsize. */
+            capacity = capacity ? capacity * 2 : 16;
+            nal_unit_t *larger = g_try_realloc_n(*units, capacity, sizeof(*larger));
+            if (!larger) {
+                g_clear_pointer(units, g_free);
+                *count = 0;
+                return FALSE;
+            }
+            *units = larger;
+        }
+        next_type = take_nal_unit(format, buf, buflen, next_type, &nal_offset, &sc_len,
+                                  &(*units)[(*count)++]);
+    }
+    return TRUE;
 }
 
 /* TRUE when a buffer on its way downstream holds a slice with data in it. Headers,
@@ -202,7 +238,7 @@ static gboolean nal_is_parameter_set(nal_unit_type_t type) {
     return type == UNIT_VPS || type == UNIT_SPS || type == UNIT_PPS;
 }
 
-/* Offset of the NAL header byte inside a parsed unit. parse_nal_units() always
+/* Offset of the NAL header byte inside a parsed unit. take_nal_unit() always
  * puts unit->ptr on the first byte of the Annex-B start code, so the header sits
  * just past it: 3 bytes in for 00 00 01, 4 for 00 00 00 01. */
 static gsize nal_header_offset(const nal_unit_t *unit) {
@@ -289,7 +325,7 @@ gsize split_access_units(enum uvc_frame_format format,
 }
 
 /* Framing only: a legal header for the codec, something after it, and no start code cut
- * off at the end. Says nothing about the contents. Takes ONE unit from parse_nal_units(),
+ * off at the end. Says nothing about the contents. Takes ONE unit from the scanner,
  * which has found the start code and read the type. Neither is checked here: a caller that
  * needs a VPS, SPS or PPS has to look at unit->type itself. */
 gboolean parameter_set_is_complete(enum uvc_frame_format format, const nal_unit_t *unit) {
@@ -716,12 +752,15 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
     for (guint i = 0; i < stage.update.count; i++)
         append_set(stage.wire, &stage.update.set[i]);
 
-    /* Size the array to the actual NAL count so a multi-slice frame (4K can
-       carry well over a dozen slices) delivers every slice instead of dropping
-       units past a fixed cap (L2). */
-    gsize unit_count = count_nal_units(self->frame_format, data, data_bytes);
-    nal_unit_t *units = g_new(nal_unit_t, unit_count ? unit_count : 1);
-    gsize c = parse_nal_units(self->frame_format, units, unit_count, data, data_bytes);
+    /* The array grows with the frame, so a multi-slice one (4K can carry well over
+       a dozen slices) delivers every slice instead of dropping units past a fixed
+       cap (L2). Without memory for it, the frame counts as a missing delivery. */
+    nal_unit_t *units;
+    gsize c;
+    if (!collect_nal_units(self->frame_format, data, data_bytes, &units, &c)) {
+        GST_WARNING_OBJECT(self, "Dropping a frame, no memory to list its NAL units.");
+        clear_header_update(&stage.update);
+    }
 
     /* ONE GstBuffer per ACCESS UNIT, never per NAL. The pad template advertises
        alignment=au, and every downstream consumer that trusts it (h264parse, the

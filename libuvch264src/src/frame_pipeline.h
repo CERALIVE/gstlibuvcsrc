@@ -33,6 +33,9 @@ gsize count_nal_units(enum uvc_frame_format format,
                       unsigned char *buf, gsize buflen);
 gsize parse_nal_units(enum uvc_frame_format format,
                       nal_unit_t *units, gsize max, unsigned char *buf, gsize buflen);
+G_GNUC_INTERNAL
+gboolean collect_nal_units(enum uvc_frame_format format, unsigned char *buf, gsize buflen,
+                           nal_unit_t **units, gsize *count);
 gsize split_access_units(enum uvc_frame_format format,
                          const nal_unit_t *units, gsize count,
                          gsize *starts, gsize max_starts);

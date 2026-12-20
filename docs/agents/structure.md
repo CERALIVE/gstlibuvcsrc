@@ -44,6 +44,7 @@ gstlibuvcsrc/
 │   ├── test_nal_parse.c     # NAL parser: multi-slice, 3+4-byte start codes, size_t bounds
 │   ├── test_au_alignment.c  # alignment=au contract: one buffer per access unit (AUD + AUD-less)
 │   ├── test_hevc_picture.c  # HEVC picture boundaries, IDR gate and timestamps
+│   ├── test_nal_scan.c      # One scan per delivery, and a delivery lost for want of memory
 │   ├── test_cache.c         # SPS/PPS cache path safety + resolution key
 │   ├── test_cache_publish.c # Atomic replacement and failed writes
 │   ├── test_cache_session.c # Keys across camera, codec and resolution changes
