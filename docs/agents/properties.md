@@ -108,7 +108,21 @@ Then one further settle pass — polling, reopen, and a **delivered frame** — 
 
 The post-quirk mode ladder `negotiate()` actually selects from — what this element will **accept**, not what the device **advertises**. `NULL` until a device has been negotiated; a consumer must read `NULL` as *unknown*, never as *no modes*.
 
+Rates are named as described under [frame rates](#frame-rates-in-the-caps). `7013/234` is accepted as well but not listed.
+
 For a camera with a `QUIRK_MAX_PIXEL_RATE` row these differ: the DJI Osmo Pocket 3 advertises `3840x2160@60/50/48` and this property omits all three, because negotiation refuses them.
+
+### Frame rates in the caps
+
+A UVC camera lists frame intervals in units of 100 ns, and few rates are a whole number of them. An interval within one unit of a whole rate, or of `24000/1001`, `30000/1001`, `60000/1001` or `120000/1001`, is published as that rate. If two listed intervals are that close, only the nearer one is. Any other interval is published as its exact fraction, `10000000/<interval>`. Intervals above one second are ignored, as is the value 1 that libuvc stores for an empty one. 29.97 and 30 are different rates and never stand in for each other. A 29.97 camera used to be published as `29/1`, so caps that ask for `29/1` no longer match it.
+
+Only entries the installed library can request compete for a rate name. cerastream's 29.97 preset is `7013/234`. It is accepted for the interval of `30000/1001` and stays `7013/234` in the caps. No other spelling is translated.
+
+The largest size that downstream takes wins. Between modes of one size the highest rate wins that is left once the quirk limit and downstream's caps are applied; on a tie, the first one listed does. A camera with a range of intervals instead of a list runs at the lowest rate, unless downstream names the rates it takes. A rate that falls between two steps of the range is refused.
+
+The camera is asked with libuvc's whole-rate call where that finds the wanted interval. It takes the first stream if the camera lists a mode twice. Otherwise the fork's `uvc_get_stream_ctrl_format_size_interval()` names the interval exactly. That call refuses to choose between two different streams, and negotiation fails. Both builds test for it. Without it, a range can still supply a whole rate at the interval the whole-rate call uses (166666 for 60 fps), provided that interval is on a step. Rates that need the exact call, such as 29.97 next to 29, cannot be selected.
+
+**The camera's answer counts, not the request.** If it answers with another listed interval, that rate goes into the caps, buffer duration and latency, provided the quirk limit and downstream allow it. Neighboring entries in a list are distinct. A range camera, or a list camera answering with an unlisted interval, can round by one tick only within one tick of the whole or broadcast rate itself. For example, at 60 fps the whole call asks for 166666 and the camera can run at 166667. Other fractions must match exactly. A peer that refuses caps prevents the start, including a retry or reopen with unchanged caps. It can do so in the `ACCEPT_CAPS` query or by refusing the caps event itself. After a refused reopen, the caps before it stay in force. Only the directly linked element is asked: a refusal further downstream still shows up when the first buffer is pushed. An answer without an interval leaves the rate open, so the requested interval is put back and the requested rate is published. A `max-payload` hint that changes the interval counts as refused. How fast pictures really arrive never changes the caps.
 
 ### Action signal: `filter-deliverable-caps(advertised, vendor-id, product-id)` → GstCaps
 

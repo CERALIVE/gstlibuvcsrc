@@ -788,6 +788,35 @@ GST_START_TEST (test_ptz_race)
 
 GST_END_TEST;
 
+/* The sink shuts down, or the pad's events fall due again, while a camera reopens.
+ * Both are flags that only change under their pad's lock, so this is for TSan. */
+GST_START_TEST (test_ptz_shutdown)
+{
+  gboolean ok = plays ();
+  GstPad *pad = gst_element_get_static_pad (camera, "src");
+  GstPad *pads[] = { pad, gst_pad_get_peer (pad) };
+  const guint flags[] = { GST_PAD_FLAG_PENDING_EVENTS, GST_PAD_FLAG_FLUSHING };
+  /* Shows TSan that the first start is over. A race with that one is suppressed, and
+   * TSan then no longer watches the flags. */
+  GST_OBJECT_LOCK (camera);
+  GST_OBJECT_UNLOCK (camera);
+  for (guint i = 0; i < G_N_ELEMENTS (pads); i++) {
+    g_atomic_int_set (&hold, CLOSE);
+    GThread *reopen = g_thread_new ("reopen", rejoin, NULL);
+    ok = wait_for (&held) && ok;
+    GST_OBJECT_LOCK (pads[i]);
+    GST_OBJECT_FLAG_SET (pads[i], flags[i]);
+    GST_OBJECT_UNLOCK (pads[i]);
+    post (&release);
+    ok = g_thread_join (reopen) != NULL && ok;
+    gst_object_unref (pads[i]);
+  }
+  stop_element (NULL);
+  fail_unless (ok, "a camera must reopen while its neighbor shuts down");
+}
+
+GST_END_TEST;
+
 /* One failed write per axis while pictures flow, then the same command again. */
 GST_START_TEST (test_ptz_write)
 {
@@ -885,6 +914,7 @@ ptz_suite (void)
   tcase_add_test (faults, test_ptz_unknown_position);
   tcase_add_test (faults, test_ptz_empty_position);
   tcase_add_test (faults, test_ptz_race);
+  tcase_add_test (faults, test_ptz_shutdown);
   tcase_add_test (faults, test_ptz_write);
   tcase_add_test (faults, test_ptz_capture_failure);
 

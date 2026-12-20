@@ -48,12 +48,14 @@ Keep the fourteen `stream_control_` cases and their `GST_CHECKS` filters aligned
 See [stream control](../../tests/README.md#stream-control).
 Keep the nineteen `recovery_budget_` cases and their `GST_CHECKS` filters aligned with CI.
 See [recovery budget](../../tests/README.md#recovery-budget).
+Keep the sixty-six `frame_rate_` cases and their `RATE_CASE` values aligned with CI.
+See [frame rate](../../tests/README.md#frame-rate).
 `test_socket` (plain, ASan and TSan builds) wraps five calls to hold or fail the
 control socket. Keep its fifteen ownership registrations, `GST_CHECKS` filters and
 `SOCKET_CASE` values aligned with CI. See [control socket](../../tests/README.md#control-socket).
 `test_ptz` (the static suite build plus a TSan one) wraps the camera control calls to
-fail, hold and count them. Keep its ten handle and write registrations, `GST_CHECKS`
-filters and `PTZ_CASE` values aligned with CI. See
+fail, hold and count them. Keep its eleven handle, write and shutdown registrations,
+`GST_CHECKS` filters and `PTZ_CASE` values aligned with CI. See
 [camera controls](../../tests/README.md#camera-controls).
 
 ```bash

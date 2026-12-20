@@ -114,10 +114,16 @@ set(CMAKE_REQUIRED_LIBRARIES ${LIBUVC_LINK_TARGET})
 set(CMAKE_REQUIRED_INCLUDES ${LIBUVC_EXTRA_INCLUDES} ${LIBUVC_INCLUDE_DIRS})
 check_symbol_exists(uvc_set_transfer_buffers "libuvc/libuvc.h"
   HAVE_UVC_TRANSFER_BUFFERS)
+# The same for the fork's later exact-interval call, which an older fork lacks as well.
+check_symbol_exists(uvc_get_stream_ctrl_format_size_interval "libuvc/libuvc.h"
+  HAVE_UVC_STREAM_CTRL_INTERVAL)
 unset(CMAKE_REQUIRED_LIBRARIES)
 unset(CMAKE_REQUIRED_INCLUDES)
 if(HAVE_UVC_TRANSFER_BUFFERS)
   add_compile_definitions(HAVE_UVC_TRANSFER_BUFFERS)
+endif()
+if(HAVE_UVC_STREAM_CTRL_INTERVAL)
+  add_compile_definitions(HAVE_UVC_STREAM_CTRL_INTERVAL)
 endif()
 
 # -----------------------------------------------------------------------------

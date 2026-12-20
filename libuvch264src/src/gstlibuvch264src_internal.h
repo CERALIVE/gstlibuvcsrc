@@ -44,8 +44,10 @@ struct _GstLibuvcH264Src {
   enum uvc_frame_format frame_format;
   gint negotiated_width;
   gint negotiated_height;
-  /* The framerate negotiate() resolved, kept so the opt-in reconnect path can
-   * re-run uvc_get_stream_ctrl_format_size() with the original geometry. */
+  /* The frame interval in force, in 100 ns units, and the whole part of its rate, which
+   * is all that libuvc's whole-rate call takes. Kept so that a reopen can ask for the
+   * same mode again. Both change together when the camera answers with another rate. */
+  guint32 negotiated_interval;
   gint negotiated_framerate;
   /* The post-quirk mode ladder negotiate() last selected from, published
    * read-only as "deliverable-caps". Guarded by the GST_OBJECT lock because a
@@ -138,8 +140,8 @@ struct _GstLibuvcH264Src {
   guint64 clock_generation; /* Object lock, like clock, base_time and prev_pts. */
   GstClockTime base_time;
   GstClockTime prev_pts;
-  /* Nominal frame interval (1/fps in ns) resolved by negotiate() from the
-   * fixated caps framerate. Set once and never mutated while streaming (Option B
+  /* Nominal frame interval (1/fps in ns) of the caps framerate. Set with the caps, and
+   * again only with new caps before a reopened camera starts (Option B
    * stamps PTS = arrival running-time directly, with no interval estimator); read
    * by the LATENCY query and stamped as GST_BUFFER_DURATION (always the nominal
    * caps interval, never an inter-arrival delta). */

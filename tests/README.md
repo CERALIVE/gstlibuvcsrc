@@ -93,6 +93,45 @@ of the reset budget and expects the probe after it not to start. `success` pause
 another thread while the success is being logged. Only this executable wraps
 the clock, both waits, the picture check and the libuvc open and negotiation calls.
 
+## Frame rate
+
+Run `ctest --test-dir build/qa -R '^frame_rate_' --output-on-failure --no-tests=error`.
+Each case plays the rows of one table in `test_frame_rate.c` that have its name. A row
+is a mock camera, what downstream takes, the interval the camera answers with and the
+expected journal: what the camera was asked for, the caps with the duration in force as
+they go out, and the interval it is started with, in that order.
+`order` has two modes of one size compete below a 30 fps limit. `whole` and `broadcast`
+name intervals that are rounded either way, 29.97 under both its names, and intervals
+that have no such name. `range` covers cameras with a range of intervals. `ambiguous`
+has two candidates for one request. `answer` returns another interval that is allowed,
+not listed, not taken downstream, over the camera's 4K limit, or a tick off. `empty`
+returns none. `hint` returns another one only with a payload hint. `reopen` reconnects
+twice with a new answer, and `fallback` gets it on the retry after a failed start.
+`old`, `sixty` and `unfixed` run without the exact-interval call, including fixed and
+unrestricted continuous 60 fps. `upper` and `lower` check both limits of a range.
+`fraction`, `rounding`, `offstep`, `retry_ticks` and `reopen_ticks` distinguish a
+rounded name from another interval. `alias` and `alias_reopen` keep the 29.97 preset
+on the same interval. `peer`, `peer_reopen` and `peer_retry` refuse the actual
+`ACCEPT_CAPS` query at the sink. `capacity` checks that a mock frame accepts six
+intervals and rejects more. Neither executable depends on the installed API.
+`range25`, `range30`, `old25`, `ceiling` and `quirk` check limits on stepped cameras.
+`old60`, `old24`, `old15`, `new60`, `new24`, `new15` and `streams` keep the whole-rate
+call on both builds, including two streams of one size. `narrow` and `narrow_old`
+check a range that offers just one step, with and without the exact call.
+`rounded_` and `legacy_` exercise a range camera that rounds its answer at start,
+on reopen and after a failed start, with and without the exact call. `changed_range`
+returns a different allowed rate. `reachable` names only intervals the whole call
+can request. `limit30` and `limit60` check both ends when only 4K30 remains.
+`replacement` puts a camera with a lower limit at the same index on reopen.
+`event`, `event_reopen` and `event_retry` accept that query but refuse the caps event.
+A refused reopen goes back to the caps before it. `event_linked` has a new peer take the
+caps while a segment still waits, and `event_flushing` has a peer that is shutting down.
+`area` has a size whose product does not fit an int, and one without any area.
+`offset` gives the pad an offset, so that the sink gets a copy of the caps event.
+
+The mock's camera can also be set from the environment for a pipeline with the
+mock-backed plugin, such as `MOCK_UVC_MODES=1920x1080@333333,400000 MOCK_UVC_ANSWER=400000`.
+
 ## Control socket
 
 Run `ctest --test-dir build/qa -R '^socket_' --output-on-failure --no-tests=error`.
@@ -136,6 +175,8 @@ itself, and hides its own barriers from it. `race_rejoin` in the TSan build ther
 fails when a PTZ field is used without its lock on a path the case runs. Other
 schedules are not covered, and `tsan.suppressions` still hides anything with `start`,
 `stop` or `create` on the stack, which is why that case reopens from its own thread.
+`shutdown` reopens while the pad's events fall due again, then while its sink starts
+flushing. Its TSan build fails if the caps check reads either flag without that pad's lock.
 
 ## Cache publication
 

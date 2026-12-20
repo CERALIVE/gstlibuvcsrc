@@ -207,6 +207,26 @@ static guint quirks_fraction_fps(const GValue *fraction) {
     return (guint)(((gint64)num + den - 1) / den);
 }
 
+gboolean uvc_quirks_may_exclude(const GstCaps *caps) {
+    const GstStructure *s = gst_caps_get_structure(caps, 0);
+    const GValue *rate = gst_structure_get_value(s, "framerate");
+    gint width, height;
+    if (!rate || !GST_VALUE_HOLDS_FRACTION(rate) ||
+        !gst_structure_get_int(s, "width", &width) ||
+        !gst_structure_get_int(s, "height", &height))
+        return TRUE;
+
+    gsize n = 0;
+    const uvc_quirk_entry_t *table = quirks_active_table(&n);
+    for (gsize i = 0; i < n; i++) {
+        uvc_quirk_limits_t limits = {table[i].flags, table[i].max_pixel_rate};
+        if ((limits.flags & QUIRK_MAX_PIXEL_RATE) &&
+            quirks_fraction_fps(rate) > uvc_quirk_max_fps(&limits, (guint)width, (guint)height))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 /* Filter ONE mode's framerate field in place. FALSE means the mode has no
  * deliverable rate left and the caller must drop the structure. */
 static gboolean quirks_filter_structure(const uvc_quirk_limits_t *limits,
@@ -243,6 +263,14 @@ static gboolean quirks_filter_structure(const uvc_quirk_limits_t *limits,
             return FALSE;
         }
 
+        /* Equal endpoints are one allowed rate, not a fraction range. */
+        if (gst_util_fraction_compare(min_num, min_den, (gint)cap, 1) == 0) {
+            GValue only = G_VALUE_INIT;
+            g_value_init(&only, GST_TYPE_LIST);
+            gst_value_list_append_value(&only, min);
+            gst_structure_take_value(structure, "framerate", &only);
+            return TRUE;
+        }
         gst_structure_set(structure, "framerate", GST_TYPE_FRACTION_RANGE,
                           min_num, min_den, (gint)cap, 1, NULL);
         return TRUE;

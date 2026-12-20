@@ -87,6 +87,10 @@ void quirks_limits_in(const uvc_quirk_entry_t *table, gsize n,
  * negotiate() calls this once and carries the result through mode selection. */
 void uvc_quirks_limits(guint16 vid, guint16 pid, uvc_quirk_limits_t *out);
 
+/* Does any camera in the table rule out these fixed caps? */
+G_GNUC_INTERNAL
+gboolean uvc_quirks_may_exclude(const GstCaps *caps);
+
 /* May negotiation select `width` x `height` at `fps` under these limits? TRUE for
  * every mode when `limits` is NULL or imposes no cap. */
 gboolean uvc_quirk_mode_selectable(const uvc_quirk_limits_t *limits,

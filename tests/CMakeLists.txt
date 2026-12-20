@@ -468,7 +468,7 @@ function(add_ptz_variant suffix sanitizer)
 
   set(_ptz_cases "")
   foreach(scenario properties capability_gate rejoin reset unknown_position
-      empty_position capture_failure)
+      empty_position capture_failure shutdown)
     list(APPEND _ptz_cases
       "ptz_${scenario}${suffix}:test_ptz_${scenario}")
   endforeach()
@@ -1556,6 +1556,28 @@ set(_stream_control_cases
 )
 add_gstcheck_multicase_test(test_stream_control "stream-control"
   "${STATIC_SUITE_SANITIZER}" "${_stream_control_cases}" NO_RESOURCE_LOCK)
+
+# Rate choice and the camera's answer to it, with the fork's exact-interval call and
+# without it. Both builds say so themselves, whatever the installed libuvc has.
+add_static_gstcheck_exe(test_frame_rate)
+target_compile_options(test_frame_rate PRIVATE -DHAVE_UVC_STREAM_CTRL_INTERVAL
+  "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/mock_libuvc.h")
+add_static_gstcheck_exe(test_frame_rate_old SOURCE test_frame_rate.c)
+target_compile_definitions(test_frame_rate_old PRIVATE LIBUVCH264SRC_NO_STREAM_CTRL_INTERVAL_API)
+foreach(_case order whole broadcast range ambiguous answer empty hint reopen fallback old
+    upper lower sixty unfixed fraction rounding offstep retry_ticks reopen_ticks alias alias_reopen
+    peer peer_reopen peer_retry capacity range25 range30 old25 ceiling quirk old60 old24 old15
+    streams new60 new24 new15 narrow narrow_old limit30 limit60 reachable replacement changed_range
+    rounded_60 rounded_24 rounded_15 rounded_30 rounded_step rounded_reopen rounded_retry
+    legacy_60 legacy_24 legacy_15 legacy_30 legacy_step legacy_reopen legacy_retry
+    event event_reopen event_retry event_linked event_flushing area offset)
+  set(_exe test_frame_rate)
+  if(_case MATCHES "^(old|sixty|unfixed|old25|old60|old24|old15|narrow_old|reachable|legacy_.*)$")
+    set(_exe test_frame_rate_old)
+  endif()
+  add_gstcheck_multicase_test(${_exe} "frame-rate" "${STATIC_SUITE_SANITIZER}"
+    "frame_rate_${_case}:test_frame_rate:RATE_CASE=${_case}" NO_RESOURCE_LOCK)
+endforeach()
 
 # Recovery waits and reconnect tries on a counter instead of a clock.
 add_static_gstcheck_exe(test_recovery_budget WRAP g_get_monotonic_time

@@ -22,9 +22,12 @@
 
 /* usleep() lives behind _DEFAULT_SOURCE; define it before any include so the TU
  * compiles under strict -std=c11 as well as the build's default gnu11. */
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,6 +113,9 @@ static int g_frame_interval_us = 2000; /* feeder inter-frame sleep; controllable
 static uint16_t g_geom_width = 1920;
 static uint16_t g_geom_height = 1080;
 static uint32_t g_geom_interval = 333333;
+static char g_modes[128]; /* mock_uvc_set_camera() */
+static uint32_t g_answer, g_hint_answer;
+char mock_uvc_journal[512];
 
 static int g_frames_delivered = 0;
 static int g_uvc_init_count = 0;
@@ -207,6 +213,10 @@ static void apply_env_overrides_locked(void) {
   }
   if ((s = getenv("MOCK_UVC_FRAME_INTERVAL_US")) != NULL)
     g_frame_interval_us = atoi(s);
+  if ((s = getenv("MOCK_UVC_MODES")) != NULL)
+    snprintf(g_modes, sizeof(g_modes), "%s", s);
+  if ((s = getenv("MOCK_UVC_ANSWER")) != NULL)
+    g_answer = (uint32_t)atoll(s);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -224,6 +234,8 @@ void mock_uvc_reset(void) {
   g_geom_width = 1920;
   g_geom_height = 1080;
   g_geom_interval = 333333;
+  g_modes[0] = mock_uvc_journal[0] = '\0';
+  g_answer = g_hint_answer = 0;
   g_frames_delivered = 0;
   g_uvc_init_count = 0;
   g_uvc_open_count = 0;
@@ -329,6 +341,24 @@ void mock_uvc_set_geometry(uint16_t width, uint16_t height, uint32_t interval) {
   g_geom_height = height;
   g_geom_interval = interval;
   pthread_mutex_unlock(&g_lock);
+}
+
+void mock_uvc_set_camera(const char *modes, uint32_t answer, uint32_t hint_answer) {
+  pthread_mutex_lock(&g_lock);
+  snprintf(g_modes, sizeof(g_modes), "%s", modes);
+  g_answer = answer;
+  g_hint_answer = hint_answer;
+  pthread_mutex_unlock(&g_lock);
+}
+
+void mock_uvc_note(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  pthread_mutex_lock(&g_lock);
+  size_t used = strlen(mock_uvc_journal);
+  vsnprintf(mock_uvc_journal + used, sizeof(mock_uvc_journal) - used, format, args);
+  pthread_mutex_unlock(&g_lock);
+  va_end(args);
 }
 
 void mock_uvc_set_max_frames(int max_frames) {
@@ -848,6 +878,31 @@ uint8_t uvc_get_device_address(uvc_device_t *dev) {
   return a;
 }
 
+static bool parse_modes(uvc_device_handle_t *h, const char *s) {
+  for (int i = 0, used = 0; i < 5; i++) {
+    uvc_frame_desc_t *f = &h->ladder_frame[i];
+    if (sscanf(s, " %hux%hu@%n", &f->wWidth, &f->wHeight, &used) != 2)
+      return true;
+    s += used;
+    if (sscanf(s, "%u-%u/%u%n", &f->dwMinFrameInterval, &f->dwMaxFrameInterval,
+               &f->dwFrameIntervalStep, &used) == 3) {
+      s += used;
+    } else {
+      uint32_t *next = f->intervals = h->ladder_intervals[i];
+      const size_t slots = sizeof(h->ladder_intervals[i]) / sizeof(*next);
+      do {
+        if (next == f->intervals + slots - 1 || sscanf(s, "%u%n", next, &used) != 1)
+          return false;
+        next++;
+        s += used;
+      } while (*s == ',' && *++s);
+      *next = 0;
+    }
+    *(i ? &f[-1].next : &h->fmt_desc.frame_descs) = f;
+  }
+  return true;
+}
+
 uvc_error_t uvc_open(uvc_device_t *dev, uvc_device_handle_t **devh) {
   if (!dev || !devh)
     return UVC_ERROR_INVALID_PARAM;
@@ -1009,15 +1064,21 @@ uvc_error_t uvc_open(uvc_device_t *dev, uvc_device_handle_t **devh) {
     h->fmt_desc.next = &h->extra_fmt[0];
   }
 
-#ifdef MOCK_LIBUSB_TEARDOWN
-  h->usb_handle = mock_libusb_alloc_handle();
-#endif
-
   pthread_mutex_lock(&g_lock);
+  if (!parse_modes(h, g_modes)) {
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_destroy(&h->lock);
+    free(h->frame_buf);
+    free(h);
+    return UVC_ERROR_INVALID_PARAM;
+  }
   g_uvc_open_count++;
   g_opened_device_index = dev->index;
   pthread_mutex_unlock(&g_lock);
 
+#ifdef MOCK_LIBUSB_TEARDOWN
+  h->usb_handle = mock_libusb_alloc_handle();
+#endif
   *devh = h;
   return UVC_SUCCESS;
 }
@@ -1058,11 +1119,9 @@ const uvc_format_desc_t *uvc_get_format_descs(uvc_device_handle_t *devh) {
   return &devh->fmt_desc;
 }
 
-uvc_error_t uvc_get_stream_ctrl_format_size(uvc_device_handle_t *devh,
-                                            uvc_stream_ctrl_t *ctrl,
-                                            enum uvc_frame_format format,
-                                            int width, int height, int fps) {
-  (void)format;
+/* interval 0: libuvc finds no such mode and asks the camera nothing. */
+static uvc_error_t mock_negotiate(uvc_device_handle_t *devh, uvc_stream_ctrl_t *ctrl,
+                                  int width, int height, int fps, uint32_t interval) {
   if (!devh || !ctrl)
     return UVC_ERROR_INVALID_PARAM;
 
@@ -1087,8 +1146,9 @@ uvc_error_t uvc_get_stream_ctrl_format_size(uvc_device_handle_t *devh,
    * rejected, and only on its FIRST probe. Same/smaller never is, which is why
    * the comparison is one-sided rather than an equality against the previous
    * mode. */
-  if (g_probe_mode == MOCK_UVC_PROBE_STALE_READBACK && rate > g_committed_rate
-      && !(g_stale_pending && g_stale_pending_rate == rate)) {
+  if (interval == 0 ||
+      (g_probe_mode == MOCK_UVC_PROBE_STALE_READBACK && rate > g_committed_rate
+      && !(g_stale_pending && g_stale_pending_rate == rate))) {
     g_stale_pending = true;
     g_stale_pending_rate = rate;
     g_last_format_size_result = UVC_ERROR_INVALID_MODE;
@@ -1101,18 +1161,48 @@ uvc_error_t uvc_get_stream_ctrl_format_size(uvc_device_handle_t *devh,
   g_stale_pending = false;
   g_stale_pending_rate = 0;
   g_last_format_size_result = UVC_SUCCESS;
+  if (g_answer != 0)
+    interval = g_answer == MOCK_UVC_EMPTY ? 0 : g_answer;
   pthread_mutex_unlock(&g_lock);
 
   memset(ctrl, 0, sizeof(*ctrl));
   ctrl->bFormatIndex = 1;
   ctrl->bFrameIndex = 1;
-  ctrl->dwFrameInterval = 333333;
+  ctrl->dwFrameInterval = interval;
   ctrl->dwMaxVideoFrameSize = MOCK_FRAME_BUF_CAP;
   /* Device-negotiated payload (the value real libuvc writes back from the
    * probe/commit GET_CUR). The element streams on this unless its max-payload
    * property overrides it via uvc_probe_stream_ctrl() below. */
   ctrl->dwMaxPayloadTransferSize = MOCK_DEVICE_DEFAULT_PAYLOAD;
   return UVC_SUCCESS;
+}
+
+/* libuvc asks for the first listed interval that cuts to fps, or for that of fps. */
+uvc_error_t uvc_get_stream_ctrl_format_size(uvc_device_handle_t *devh,
+                                            uvc_stream_ctrl_t *ctrl,
+                                            enum uvc_frame_format format,
+                                            int width, int height, int fps) {
+  (void)format;
+  if (fps <= 0)
+    return UVC_ERROR_INVALID_PARAM;
+  mock_uvc_note("fps %d; ", fps);
+  for (const uvc_frame_desc_t *f = devh ? devh->fmt_desc.frame_descs : NULL; f; f = f->next)
+    for (const uint32_t *i = f->intervals; i && *i; i++)
+      if (f->wWidth == width && f->wHeight == height && 10000000 / *i == (uint32_t)fps)
+        return mock_negotiate(devh, ctrl, width, height, fps, *i);
+  return mock_negotiate(devh, ctrl, width, height, fps, 10000000 / (uint32_t)fps);
+}
+
+/* The fork refuses to choose between two streams. */
+uvc_error_t uvc_get_stream_ctrl_format_size_interval(uvc_device_handle_t *devh,
+    uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format, int width, int height,
+    uint32_t interval) {
+  int streams = 0;
+  (void)format;
+  mock_uvc_note("exact %u; ", interval);
+  for (const uvc_frame_desc_t *f = devh->fmt_desc.frame_descs; f; f = f->next)
+    streams += f->wWidth == width && f->wHeight == height;
+  return mock_negotiate(devh, ctrl, width, height, 1, streams == 1 ? interval : 0);
 }
 
 /* Model the device's probe/commit GET_CUR write-back for a host-proposed
@@ -1127,7 +1217,11 @@ uvc_error_t uvc_probe_stream_ctrl(uvc_device_handle_t *devh,
   pthread_mutex_lock(&g_lock);
   g_probe_call_count++;
   mock_uvc_payload_mode_t mode = g_payload_mode;
+  uint32_t answer = g_hint_answer;
   pthread_mutex_unlock(&g_lock);
+  mock_uvc_note("hint %u; ", ctrl->dwFrameInterval);
+  if (answer != 0)
+    ctrl->dwFrameInterval = answer == MOCK_UVC_EMPTY ? 0 : answer;
 
   if (mode == MOCK_UVC_PAYLOAD_REJECT)
     ctrl->dwMaxPayloadTransferSize = MOCK_DEVICE_DEFAULT_PAYLOAD;
@@ -1163,6 +1257,7 @@ uvc_error_t uvc_start_streaming(uvc_device_handle_t *devh,
   (void)flags;
   if (!devh || !cb)
     return UVC_ERROR_INVALID_PARAM;
+  mock_uvc_note("run %u; ", ctrl ? ctrl->dwFrameInterval : 0);
 
   pthread_mutex_lock(&g_lock);
   uvc_error_t inject = g_start_streaming_result;

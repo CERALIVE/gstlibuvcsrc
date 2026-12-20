@@ -1513,6 +1513,7 @@ GST_START_TEST (test_bus_reconnect_stays_at_original_locator)
     self->negotiated_width = 1920;
     self->negotiated_height = 1080;
     self->negotiated_framerate = 30;
+    self->negotiated_interval = 333333;
 
     if (address_changed) {
       mock_uvc_set_device_descriptor (1, 0x2222, 0x1001, "123456789ABCDEF", 3, 8);

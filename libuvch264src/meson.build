@@ -39,5 +39,10 @@ if cc.has_function('uvc_set_transfer_buffers', dependencies: libuvc_dep,
     prefix: '#include <libuvc/libuvc.h>', args: '-D_GNU_SOURCE')
   add_project_arguments('-DHAVE_UVC_TRANSFER_BUFFERS', language: 'c')
 endif
+# The same for the fork's later exact-interval call, which an older fork lacks as well.
+if cc.has_function('uvc_get_stream_ctrl_format_size_interval', dependencies: libuvc_dep,
+    prefix: '#include <libuvc/libuvc.h>', args: '-D_GNU_SOURCE')
+  add_project_arguments('-DHAVE_UVC_STREAM_CTRL_INTERVAL', language: 'c')
+endif
 
 subdir('src')

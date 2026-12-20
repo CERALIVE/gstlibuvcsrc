@@ -15,6 +15,7 @@
  *        MOCK_UVC_MAX_FRAMES     integer, frames the feeder delivers then stops (default 0 = until stop)
  *        MOCK_UVC_FRAME_FORMAT   "H264" | "H265" (default H264)
  *        MOCK_UVC_FRAME_MODE     "valid" | "oversized_sps" | "oversized_vps" | "disconnect" | "silent" (default valid)
+ *        MOCK_UVC_MODES, MOCK_UVC_ANSWER  see mock_uvc_set_camera()
  *        MOCK_UVC_OPEN_FAIL_AFTER integer, succeed this many uvc_open() calls then fail the rest (default -1 = never)
  *   Environment variables, when present, win over the programmatic setters.
  */
@@ -157,6 +158,18 @@ void mock_uvc_set_format_mode(mock_uvc_format_mode_t mode);
  * A zero interval would itself be the ZERO_DEVICE_INTERVAL case, so callers pass
  * a real interval (e.g. 10000000 for 1 fps, 83333 for 120 fps). */
 void mock_uvc_set_geometry(uint16_t width, uint16_t height, uint32_t interval);
+
+/* At most five frames, such as "1920x1080@333333,400000 1280x720@166833-2000000/1" for a
+ * list and a min-max/step range, and the interval the camera answers with, without and
+ * with a payload hint. 0 repeats what it was asked for. */
+#define MOCK_UVC_EMPTY 1u /* an answer without an interval */
+void mock_uvc_set_camera(const char *modes, uint32_t answer, uint32_t hint_answer);
+extern char mock_uvc_journal[512]; /* requests and starts in order; tests add and clear */
+void mock_uvc_note(const char *format, ...);
+
+/* Only the fork has this call, so the installed header may not declare it. */
+uvc_error_t uvc_get_stream_ctrl_format_size_interval(uvc_device_handle_t *devh,
+    uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format, int width, int height, uint32_t interval);
 
 /* Number of devices the next uvc_find_devices()/uvc_open() will expose.
  * 0 makes uvc_find_devices() report UVC_ERROR_NO_DEVICE. */

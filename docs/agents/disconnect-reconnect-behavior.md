@@ -37,6 +37,15 @@ ends any of these waits at once and wins over the error. If a reopened camera wa
 open then, playing on gives the same camera five new seconds for a picture. Its attempt
 stays used, and units without a picture neither end that wait nor make it longer.
 
+A reopened camera is asked for the frame interval that was in force, and its answer is
+checked as at the first start. If it answers with another rate that it lists and that is
+allowed, caps, buffer duration and latency change before it starts, so before its first
+picture. The next reopen asks for that rate. If the rate is not allowed or downstream
+refuses its caps, the camera is closed without a start and the attempt is used up. The
+same holds for reopens after a port reset. The new camera's pixel limit applies even if
+its interval is unchanged.
+See [frame rates](properties.md#frame-rates-in-the-caps).
+
 A flush proves nothing about the camera. If it takes the first picture away before
 that is handed downstream, the attempt stays used and the same camera goes on. A flush
 already over again does not end the wait for the first picture or make it longer.
