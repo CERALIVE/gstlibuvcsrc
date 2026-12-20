@@ -45,6 +45,86 @@ nal_unit_type_t convert_unit_type(enum uvc_frame_format format, int type) {
     return UNIT_INVALID;
 }
 
+/* A search with fewer bytes than this ahead of it is quicker byte by byte. */
+#define SCAN_SHORT 20
+/* Bytes to read before the first memchr(), and the shortest jump that pays for the call. */
+#define SCAN_WINDOW 64
+#define SCAN_WINDOW_MAX 4096
+
+/* Length of the start code at `p`, 3 or 4, or 0. Four bytes have to be readable. */
+static inline gsize start_code_at(const unsigned char *p) {
+    if (p[0] != 0 || p[1] != 0) return 0;
+    if (p[2] == 0) return (p[3] == 1) ? 4 : 0;
+    return (p[2] == 1) ? 3 : 0;
+}
+
+/* Read from *at to `stop` and leave *at on the first start code. Returns its length, or 0
+ * with *at past `stop`. A start code begins with two zeros, so any other byte at p + 1
+ * rules out p and p + 1 together. */
+static inline gsize read_window(const unsigned char **at, const unsigned char *stop) {
+    const unsigned char *p = *at;
+    gsize code_len = 0;
+
+    do {
+        if (p[1] != 0) {
+            p += 2;
+            continue;
+        }
+        code_len = start_code_at(p);
+        if (code_len != 0) break;
+        p++;
+    } while (p <= stop);
+
+    *at = p;
+    return code_len;
+}
+
+static inline int report_unit(enum uvc_frame_format format, const unsigned char *buf, gsize buflen,
+                              gsize at, gsize code_len, gsize *offset, gsize *sc_len) {
+    if (code_len >= buflen - at) return -1;   /* start code with no header byte */
+    if (offset) *offset = at;
+    if (sc_len) *sc_len = code_len;
+    if (format == UVC_FRAME_FORMAT_H264) {
+        return convert_unit_type(format, buf[at + code_len] & 0x1F);
+    }
+    return convert_unit_type(format, (buf[at + code_len] >> 1) & 0x3F);
+}
+
+/* Search on from `p` with memchr(). It passes bytes other than zero quickly but is slow to
+ * call. A zero within SCAN_WINDOW bytes means that zeros are close together here, so read
+ * twice as much as last time before the next call. After a longer jump read only the zero.
+ * Not part of search_near(), which would then save registers on every call. */
+static G_GNUC_NO_INLINE int search_far(enum uvc_frame_format format, const unsigned char *buf,
+                                       gsize buflen, const unsigned char *p,
+                                       gsize *offset, gsize *sc_len) {
+    const unsigned char *const last = buf + buflen - 4;
+    gsize window = SCAN_WINDOW;
+
+    while (p <= last) {
+        const unsigned char *zero = memchr(p, 0, (gsize)(last - p) + 1);
+        if (!zero) break;
+        window = (zero - p < SCAN_WINDOW) ? MIN(window * 2, SCAN_WINDOW_MAX) : 1;
+        p = zero;
+
+        const gsize code_len = read_window(&p, p + MIN(window - 1, (gsize)(last - p)));
+        if (code_len != 0)
+            return report_unit(format, buf, buflen, (gsize)(p - buf), code_len, offset, sc_len);
+    }
+
+    return -1;
+}
+
+/* First start code at or after `start`, which has at least four bytes ahead of it. */
+static G_GNUC_NO_INLINE int search_near(enum uvc_frame_format format, const unsigned char *buf,
+                                        gsize buflen, gsize start, gsize *offset, gsize *sc_len) {
+    const unsigned char *p = buf + start;
+    const gsize code_len = read_window(&p, p + MIN(SCAN_WINDOW - 1, buflen - 4 - start));
+
+    if (code_len != 0)
+        return report_unit(format, buf, buflen, (gsize)(p - buf), code_len, offset, sc_len);
+    return search_far(format, buf, buflen, p, offset, sc_len);
+}
+
 /* Locate the next Annex-B NAL unit at or after `start`.
  *
  * Detects BOTH the 3-byte (00 00 01) and 4-byte (00 00 00 01) start codes. The
@@ -63,6 +143,9 @@ int find_nal_unit(enum uvc_frame_format format,
     if (buf == NULL) return -1;
     /* A unit needs at least a 3-byte start code plus one NAL header byte. */
     if (buflen < 4 || start > buflen - 4) return -1;
+
+    if (search && buflen - start >= SCAN_SHORT)
+        return search_near(format, buf, buflen, start, offset, sc_len);
 
     for (gsize i = start; i <= buflen - 4; i++) {
         gsize hdr;

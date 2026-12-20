@@ -1247,6 +1247,7 @@ function(add_nal_parse_variant variant sanitizer)
     PkgConfig::GST
     PkgConfig::GST_BASE
   )
+  target_link_options(${testexe} PRIVATE -Wl,--wrap=memchr)
   apply_sanitizer_flags(${testexe} "${sanitizer}")
 
   # Pure-C parser test: no GStreamer runtime, registry, or device, so it needs
@@ -1258,7 +1259,8 @@ function(add_nal_parse_variant variant sanitizer)
 
   foreach(_suite multislice startcode bounds
                  multislice_h265 startcode_h265 bounds_h265
-                 store_bounds fuzz_seed overflow count_bound)
+                 store_bounds fuzz_seed overflow count_bound
+                 search search_jumps)
     add_test(NAME nal_parse_${_suite}${suffix} COMMAND ${testexe} ${_suite})
     if(_nal_env)
       set_tests_properties(nal_parse_${_suite}${suffix} PROPERTIES ENVIRONMENT "${_nal_env}")

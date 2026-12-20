@@ -786,6 +786,150 @@ static int run_nal_count_bound(void) {
     return g_failures;
 }
 
+/* memchr() of this executable, see --wrap in tests/CMakeLists.txt. */
+static gsize g_jumps;
+void *__real_memchr(const void *bytes, int value, size_t size);
+void *__wrap_memchr(const void *bytes, int value, size_t size);
+void *__wrap_memchr(const void *bytes, int value, size_t size) {
+    g_jumps++;
+    return __real_memchr(bytes, value, size);
+}
+
+/* The answer find_nal_unit() owes, found without a shortcut: try every offset. */
+static int try_every_offset(enum uvc_frame_format fmt, const unsigned char *buf, gsize size,
+                            gsize start, int search, gsize *offset, gsize *sc_len) {
+    for (gsize at = start; at < size && (search || at == start); at++) {
+        for (gsize len = 4; len >= 3; len--) {
+            if (size - at <= len || memcmp(buf + at, &"\0\0\0\1"[4 - len], len) != 0) continue;
+            *offset = at;
+            *sc_len = len;
+            return convert_unit_type(fmt, fmt == UVC_FRAME_FORMAT_H264
+                                              ? buf[at + len] & 0x1F : (buf[at + len] >> 1) & 0x3F);
+        }
+    }
+    return -1;
+}
+
+static gsize g_compared;
+
+static gboolean same_answer(unsigned char *buf, gsize size, gsize start) {
+    for (int k = 0; k < 4; k++) {
+        enum uvc_frame_format fmt = (k & 1) ? UVC_FRAME_FORMAT_H265 : UVC_FRAME_FORMAT_H264;
+        gsize want[2] = {G_MAXSIZE, G_MAXSIZE}, got[2] = {G_MAXSIZE, G_MAXSIZE};
+        int type = try_every_offset(fmt, buf, size, start, k & 2, &want[0], &want[1]);
+
+        g_compared++;
+        if (find_nal_unit(fmt, buf, size, start, k & 2, &got[0], &got[1]) != type ||
+            memcmp(want, got, sizeof want) != 0) {
+            printf("  size %zu start %zu search %d: %zu+%zu, not %zu+%zu\n",
+                   size, start, k & 2, got[0], got[1], want[0], want[1]);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/* Filler byte i: no zeros, all zeros, 00 00 03, a zero every 64 or every 130 bytes. */
+#define SEARCH_FILLERS 5
+static unsigned char search_filler(int kind, gsize i) {
+    switch (kind) {
+        case 0: return 0xAB;
+        case 1: return 0;
+        case 2: return (i % 3 == 2) ? 3 : 0;
+        case 3: return (i % 64) ? 0xAB : 0;
+        default: return (i % 130) ? 0xAB : 0;
+    }
+}
+
+/* An exact allocation, so that ASan sees a read past the last byte. */
+static unsigned char *search_input(int kind, gsize size) {
+    unsigned char *buf = g_malloc(size ? size : 1);
+    for (gsize i = 0; i < size; i++) buf[i] = search_filler(kind, i);
+    return buf;
+}
+
+static int run_search(void) {
+    gboolean same = TRUE;
+
+    /* Every start in every short input, with nothing, a cut-off or a whole start code last. */
+    for (int kind = 0; kind < SEARCH_FILLERS; kind++) {
+        for (gsize size = 0; size <= 140; size++) {
+            for (gsize tail = 0; tail <= MIN(size, 6); tail++) {
+                unsigned char *buf = search_input(kind, size);
+                memcpy(buf + size - tail, "\0\0\0\1\x65\x80", tail);
+                for (gsize start = 0; start <= size + 1 && same; start++) same = same_answer(buf, size, start);
+                same = same && same_answer(buf, size, G_MAXSIZE);
+                g_free(buf);
+            }
+        }
+    }
+    CHECK(same, "search: short inputs, every start, cut-off and whole start codes at the end");
+
+    /* A start code on either side of each change between reading and jumping. */
+    for (int kind = 0; kind < SEARCH_FILLERS; kind++) {
+        for (gsize edge = 64; edge <= 64 * 255; edge = 2 * edge + 64) {
+            for (gsize at = edge - 8; at <= edge + 8 && same; at++) {
+                for (gsize len = 3; len <= 4 && same; len++) {
+                    gsize size = (at & 1) ? at + len + 1 : at + len + 200;
+                    unsigned char *buf = search_input(kind, size);
+                    memcpy(buf + at, &"\0\0\0\1\x65"[4 - len], len + 1);
+                    same = same_answer(buf, size, 0) && same_answer(buf, size, 3) &&
+                           same_answer(buf, size, at) && same_answer(buf, size, at + 1);
+                    g_free(buf);
+                }
+            }
+        }
+    }
+    CHECK(same, "search: a start code around every change between reading and jumping");
+
+    /* Runs of every kind in one input, each search starting behind the previous start code. */
+    guint32 seed = 41;
+    for (int round = 0; round < 400; round++) {
+        gsize size = 0;
+        unsigned char *buf = g_malloc(8192);
+        while (size < 6000) {
+            seed = seed * 1103515245u + 12345u;
+            int kind = (int)((seed >> 16) % (SEARCH_FILLERS + 1));
+            gsize run = (seed >> 20) % ((round & 1) ? 900 : 40);
+            for (gsize i = 0; i < run && kind < SEARCH_FILLERS; i++) buf[size++] = search_filler(kind, i);
+            if (kind == SEARCH_FILLERS) buf[size++] = (unsigned char)((seed >> 24) & 1);
+        }
+        buf = g_realloc(buf, size);
+        gsize start = 0, sc_len = 0;
+        while (same && (same = same_answer(buf, size, start)) &&
+               try_every_offset(UVC_FRAME_FORMAT_H264, buf, size, start, 1, &start, &sc_len) >= 0)
+            start += sc_len;
+        g_free(buf);
+    }
+    CHECK(same, "search: mixed runs, every start code of the input in turn");
+    printf("  %zu answers compared\n", g_compared);
+    return g_failures;
+}
+
+/* Jumps of one search through `size` bytes of filler that hold no start code. */
+static gsize jumps_for(int kind, gsize size, gsize dense, int search) {
+    unsigned char *buf = search_input(kind, size);
+    gsize offset = 0, sc_len = 0;
+    memset(buf, 0, dense);
+    g_jumps = 0;
+    int type = find_nal_unit(UVC_FRAME_FORMAT_H264, buf, size, 0, search, &offset, &sc_len);
+    gsize jumps = g_jumps;
+    g_free(buf);
+    return (type == -1) ? jumps : G_MAXSIZE;
+}
+
+static int run_search_jumps(void) {
+    CHECK(jumps_for(0, 65536, 0, 1) == 1, "jumps: one call passes 64 KiB without a zero");
+    CHECK(jumps_for(4, 65536, 0, 1) >= 400, "jumps: zeros 130 bytes apart are jumped to");
+    CHECK(jumps_for(4, 131072, 65536, 1) >= 300, "jumps: jumping resumes after a dense run");
+    CHECK(jumps_for(1, 65536, 0, 1) <= 32, "jumps: all zeros are read, not jumped through");
+    CHECK(jumps_for(2, 65536, 0, 1) <= 32, "jumps: 00 00 03 is read, not jumped through");
+    CHECK(jumps_for(3, 65536, 0, 1) <= 32, "jumps: zeros 64 bytes apart are read");
+    CHECK(jumps_for(0, 66, 0, 1) == 0, "jumps: none in a short input");
+    CHECK(jumps_for(0, 65536, 0, 0) == 0, "jumps: none without search");
+    return g_failures;
+}
+
 int main(int argc, char **argv) {
     gst_init(&argc, &argv);
     GST_DEBUG_CATEGORY_INIT(gst_libuvc_h264_src_debug, "libuvch264src", 0,
@@ -828,6 +972,12 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[1], "count_bound") == 0) {
         printf("nal_parse count_bound:\n");
         failures = run_nal_count_bound();
+    } else if (strcmp(argv[1], "search") == 0) {
+        printf("nal_parse search:\n");
+        failures = run_search();
+    } else if (strcmp(argv[1], "search_jumps") == 0) {
+        printf("nal_parse search_jumps:\n");
+        failures = run_search_jumps();
     } else {
         fprintf(stderr, "unknown suite: %s\n", argv[1]);
         return 2;
