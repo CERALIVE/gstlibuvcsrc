@@ -385,6 +385,14 @@ saved headers and never stop the video. The usable sets still go out with their 
 as the camera sent them, and the saved ones are not mixed in. This checks the framing of
 the sets, not whether they will decode.
 
+A saved header file is loaded whole or not at all. If it is incomplete, holds the wrong
+headers or contains anything else, the source ignores it, logs that once and starts as if
+there were no file. It does not delete the file. A whole update from the camera replaces it,
+but only if those headers differ from the ones in memory and the write succeeds. A camera
+that sends exactly the built-in H.264 headers leaves the unusable file in place. There is no
+checksum, so a damaged file that still looks well formed is used until the camera sends new
+headers.
+
 A missing file is normal. Unset, empty or relative `HOME`, a truncated selector or
 an overlong filename disables disk access for that key. Check the
 `libuvch264src` GStreamer warning log for cache failures. Each source logs

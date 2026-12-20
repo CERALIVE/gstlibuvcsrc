@@ -1141,6 +1141,14 @@ endforeach()
 add_gstcheck_multicase_test(test_cache_session "cache-session"
   "${STATIC_SUITE_SANITIZER}" "${_session_cases}")
 
+add_static_gstcheck_exe(test_cache_load WRAP fopen ferror feof fclose)
+set(_load_cases "")
+foreach(scenario avc hevc limit io readers)
+  list(APPEND _load_cases "cache_load_${scenario}:test_cache_load:LOAD_CASE=${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_cache_load "cache-load"
+  "${STATIC_SUITE_SANITIZER}" "${_load_cases}")
+
 add_static_gstcheck_exe(test_live_headers WRAP rename gst_buffer_new_allocate gst_buffer_fill)
 set(_header_cases "")
 foreach(scenario late split partial delta conflict carry repeat gate start4 start3 cold

@@ -62,6 +62,22 @@ moves and its sets stay pending for the next one. Each reason is logged once per
 `Stream headers: ...`. File errors are logged as `SPS/PPS cache: ...`.
 `tests/test_live_headers.c` checks these rules.
 
+Before the feeder starts, `load_spspps()` takes over a saved header file whole or not
+at all. The file must start with a start code and hold exactly SPS, PPS for H.264 or
+VPS, SPS, PPS for H.265, in that order, in at most 2048 or 3072 bytes. Each set must pass
+the same `parameter_set_is_complete()` check as a live one. Zero bytes after a set are
+legal padding and are kept. Only older releases saved them: one in front of a three-byte
+start code is read as part of it, so in such a file a set of exactly 1024 bytes behind a
+padded one counts as 1025 and is too long. Any other file, or a read or close error,
+changes neither the headers in memory nor the file, and is logged once. Only a later write
+replaces it: a whole update has to differ from the sets in memory, and the write has to
+succeed. H.264 starts with the built-in sets, so a camera that sends exactly those leaves
+the unusable file in place. A missing file is normal and not logged. There is no checksum:
+a damaged payload that is still well formed is accepted. A good file does not prove that
+the camera still encodes with those sets, so what the camera sends follows the table
+above.
+`tests/test_cache_load.c` checks these rules.
+
 **PTS convention.** The first picture uses the delivery's arrival running time.
 Only that first timestamp is clamped against `prev_pts`. Each additional
 picture gets the next nanosecond. Slices of one picture share a timestamp.

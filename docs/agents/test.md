@@ -38,12 +38,14 @@ Keep the thirteen `clock_reset_` cases and their `GST_CHECKS` filters aligned wi
 See [clock resets](../../tests/README.md#clock-resets).
 Keep the twelve `au_hevc_` cases and their `GST_CHECKS` filters aligned with CI.
 See [HEVC pictures](../../tests/README.md#hevc-pictures).
-`test_cache_publish` alone wraps filesystem calls. Keep its ten `cache_publish_`
+`test_cache_publish` wraps file creation and replacement. Keep its ten `cache_publish_`
 registrations and `CACHE_CASE` values aligned with the CI inventory check.
 See [cache publication](../../tests/README.md#cache-publication).
 Keep the eleven `cache_session_` registrations and `GST_CHECKS` filters
 aligned with CI. See [cache sessions](../../tests/README.md#cache-sessions)
 for first-picture and cache destination checks across mock opens.
+Keep the five `cache_load_` cases and their `LOAD_CASE` values aligned with CI.
+See [saved header files](../../tests/README.md#saved-header-files).
 Keep the thirty-six `live_headers_` cases and their `HEADER_CASE` values aligned with CI.
 See [live headers](../../tests/README.md#live-headers).
 Keep the fourteen `stream_control_` cases and their `GST_CHECKS` filters aligned with CI.

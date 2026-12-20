@@ -178,7 +178,17 @@ GST_START_TEST (test_session_geometry)
   mock_uvc_set_geometry (1920, 720, 333333);
   fail_unless (g_file_set_contents (path_small, VPS_B, sizeof VPS_B - 1, NULL));
   start (HEVC);
-  CHECK_AU (AUD IDR, AUD VPS_B IDR);
+  CHECK_AU (AUD IDR, AUD IDR);
+  /* Each size reads its own file: A for 1080 lines, now a whole B for 720. */
+  fail_unless (g_file_set_contents (path_small, SETS_B, sizeof SETS_B - 1, NULL));
+  klass->stop (src);
+  mock_uvc_set_geometry (1920, 1080, 333333);
+  start (HEVC);
+  CHECK_AU (AUD IDR, AUD SETS_A IDR);
+  klass->stop (src);
+  mock_uvc_set_geometry (1920, 720, 333333);
+  start (HEVC);
+  CHECK_AU (AUD IDR, AUD SETS_B IDR);
 }
 GST_END_TEST;
 

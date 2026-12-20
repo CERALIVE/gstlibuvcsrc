@@ -16,7 +16,7 @@
 enum cache_issue {
     NO_HOME, BAD_KEY, BAD_PATH, DIRECTORY, TEMP_FILE, TEMP_STREAM, OPEN_READ,
     READ_FAILED, CLOSE_READ, WRITE_FAILED, CLOSE_WRITE, PUBLISH, CLEANUP,
-    BAD_VPS, BAD_SPS, BAD_PPS
+    BAD_FILE
 };
 
 static void warn_once(GstLibuvcH264Src *self, enum cache_issue issue,
@@ -67,7 +67,30 @@ static gboolean cache_path(GstLibuvcH264Src *self, const spspps_key_t *key,
     return TRUE;
 }
 
-// Must only be called after the caps have been negotiated and the format is known
+/* A saved header file counts only as a whole: every set the codec needs, once each and in
+ * order. The scanner's spans touch each other and the last one runs to the end, so a start
+ * code at byte 0 and the right number of units leave no byte unchecked.
+ * parameter_set_is_complete() needs such a span: it takes the start code and the type as
+ * already read. Zero bytes after a set are legal padding. The writer leaves them out, but
+ * older releases saved them, so they must load. */
+static gboolean parse_saved_file(enum uvc_frame_format format, unsigned char *buf, gsize size,
+                                 nal_unit_t sets[3]) {
+    static const nal_unit_type_t order[] = { UNIT_VPS, UNIT_SPS, UNIT_PPS };
+    const gsize first = (format == UVC_FRAME_FORMAT_H265) ? 0 : 1;
+    const gsize count = G_N_ELEMENTS(order) - first;
+
+    if (count_nal_units(format, buf, size) != count) return FALSE;
+    parse_nal_units(format, sets + first, count, buf, size);
+    if (sets[first].ptr != buf) return FALSE;
+    for (gsize i = first; i < G_N_ELEMENTS(order); i++)
+        if (sets[i].type != order[i] || !parameter_set_is_complete(format, &sets[i]))
+            return FALSE;
+    return TRUE;
+}
+
+/* Takes over every set of the file or none. Call it before the feeder starts, with the
+ * caps negotiated. What it loads fits the selector, codec and size. That does not prove
+ * that the camera still encodes with it, so live sets always win. */
 void load_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) {
     char path[DIRBUFLEN];
     if (!cache_path(self, key, path)) return;
@@ -75,53 +98,39 @@ void load_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) {
     if (!fp) {
         if (errno != ENOENT)
             warn_once(self, OPEN_READ, "cannot open for reading", errno);
-    } else {
-        unsigned char buf[SPSPPSBUFSZ*3];
-        gsize read_bytes = fread(buf, 1, sizeof(buf), fp);
-        int error = ferror(fp) ? (errno ? errno : EIO) : 0;
-        int closed = fclose(fp);
-        if (closed != 0)
-            warn_once(self, CLOSE_READ, "read close failed", errno);
-        if (error)
-            warn_once(self, READ_FAILED, "read failed", error);
-        if (error || closed != 0) return;
-
-        #define MAX_UNITS_LOAD 3
-        nal_unit_t units[MAX_UNITS_LOAD];
-        gsize c = parse_nal_units(self->frame_format, units, MAX_UNITS_LOAD, buf, read_bytes);
-
-        for (gsize i = 0; i < c; i++) {
-            switch (units[i].type) {
-                case UNIT_VPS:
-                    if (units[i].len == 0 || units[i].len > SPSPPSBUFSZ) {
-                        warn_once(self, BAD_VPS, "invalid cached VPS length", 0);
-                        break;
-                    }
-                    memcpy(self->vps, units[i].ptr, units[i].len);
-                    self->vps_length = units[i].len;
-                    break;
-                case UNIT_SPS:
-                    if (units[i].len == 0 || units[i].len > SPSPPSBUFSZ) {
-                        warn_once(self, BAD_SPS, "invalid cached SPS length", 0);
-                        break;
-                    }
-                    memcpy(self->sps, units[i].ptr, units[i].len);
-                    self->sps_length = units[i].len;
-                    break;
-                case UNIT_PPS:
-                    if (units[i].len == 0 || units[i].len > SPSPPSBUFSZ) {
-                        warn_once(self, BAD_PPS, "invalid cached PPS length", 0);
-                        break;
-                    }
-                    memcpy(self->pps, units[i].ptr, units[i].len);
-                    self->pps_length = units[i].len;
-                    break;
-                default:
-                    // We shouldn't have other types; but ignore them if we do
-                    break;
-            }
-        }
+        return;
     }
+
+    /* One byte more than a whole file can have, so that a longer one shows. */
+    unsigned char buf[3 * SPSPPSBUFSZ + 1];
+    const gsize limit = (key->is_h265 ? 3 : 2) * SPSPPSBUFSZ;
+    errno = 0;
+    gsize size = fread(buf, 1, limit + 1, fp);
+    int error = ferror(fp) ? (errno ? errno : EIO) : 0;
+    gboolean ended = feof(fp) != 0;
+    int closed = fclose(fp);
+    if (closed != 0)
+        warn_once(self, CLOSE_READ, "read close failed", errno);
+    if (error)
+        warn_once(self, READ_FAILED, "read failed", error);
+    if (error || closed != 0) return;
+
+    nal_unit_t sets[3];
+    if (!ended || size > limit ||
+        !parse_saved_file(key->is_h265 ? UVC_FRAME_FORMAT_H265 : UVC_FRAME_FORMAT_H264,
+                          buf, size, sets)) {
+        warn_once(self, BAD_FILE, "ignored an incomplete or wrong saved header file", 0);
+        return;
+    }
+
+    if (key->is_h265) {
+        memcpy(self->vps, sets[0].ptr, sets[0].len);
+        self->vps_length = (gint)sets[0].len;
+    }
+    memcpy(self->sps, sets[1].ptr, sets[1].len);
+    self->sps_length = (gint)sets[1].len;
+    memcpy(self->pps, sets[2].ptr, sets[2].len);
+    self->pps_length = (gint)sets[2].len;
 }
 
 static gboolean write_set(FILE *fp, const unsigned char *data, gint length) {

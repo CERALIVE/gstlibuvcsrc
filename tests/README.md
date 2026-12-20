@@ -39,11 +39,27 @@ three pictures just beyond and exactly at the last usable start time.
 Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.
 The eleven cases use mock opens and real negotiation and callback code.
 `avc`, `hevc` and `codec` check startup bytes and codec changes. `selector`
-and `geometry` change keys with a missing file or just a VPS. `reopen` and
+and `geometry` change keys with a missing file or just a VPS. `geometry` then goes
+back to both sizes, and each must get the whole file saved for it. `reopen` and
 `restart` check that live headers survive a missing or replaced disk file.
 `reload` switches to a second camera with its own file. `setter`, `bus` and
 `pending` edit the selector before negotiation, before exact-bus recovery
 and during legacy reconnect backoff. They check which file gets written.
+
+## Saved header files
+
+Run `ctest --test-dir build/qa -R '^cache_load_' --output-on-failure --no-tests=error`.
+`avc` and `hevc` load a good file in front of the first IDR, byte for byte, and check
+that an incomplete file, the other codec, a wrong order, an extra unit or a cut-off start
+code changes neither the headers nor the file. `avc` also covers a missing file, a full
+file and one byte more, and zero padding from an older release. It changes the last
+payload byte from `ab` to `ac` too: that still looks right, so it loads. `hevc` ends with
+a live update that replaces the unusable file. `limit` has a full H.265 file, one byte
+more, 4096 bytes, and a VPS of 1025 bytes. `io` injects a read error, a close error and a
+read that stops before the end of the file. `readers` keeps the old file open while the
+writer replaces it and a second reader loads the new one, then offers half a file. Every
+picture must carry one whole set. The test executable wraps `fopen`, `ferror`, `feof` and
+`fclose`.
 
 ## Live headers
 
