@@ -3,7 +3,7 @@
 # dependencies = []
 # ///
 # How to run: python3 tests/qa/header_cases.py build/headers build/qa build/private/lib/libuvc.so
-"""Freeze raw callback expectations, distinct from future structural and lab policies."""
+"""Freeze the bytes sent by the callback, separately from decoder and lab checks."""
 import hashlib
 import json
 import sys
@@ -31,20 +31,19 @@ def register(folder: Path, build: Path, library: Path) -> None:
     lead = b"".join(headers[:-2])
     damaged = sps[:4] + bytes([sps[4] | 128]) + sps[5:]
     short = sps[:5 if codec == "h264" else 6]
-    # Raw behavior on the unmodified source: cache by type, reject >1024,
-    # never infer semantic safety from a successfully forwarded AU.
-    startup = bytes.fromhex("0000000167640034ac4d00f0044fcb35010101400000fa00003a9803c70ca8")
+    # Drop only the invalid SPS. Never fill a partial update from saved or default sets.
+    without_sps = lead + pps
     cases = {
-        "truncate": (lead + short + pps, lead + short + pps),
-        "oversize": (lead + sps.ljust(1025, b"x") + pps, lead + startup + pps),
+        "truncate": (lead + short + pps, without_sps),
+        "oversize": (lead + sps.ljust(1025, b"x") + pps, without_sps),
         "reorder": (lead + pps + sps, lead + sps + pps),
-        "forbidden": (lead + damaged + pps, lead + damaged + pps),
-        "interrupted": (replacement, lead + replacement + pps),
+        "forbidden": (lead + damaged + pps, without_sps),
+        "interrupted": (replacement, replacement),
         "reuse-id": (lead + replacement + pps, lead + replacement + pps),
     }
     if codec == "h265":
         temporal = lead + sps[:5] + b"\0" + sps[6:] + pps
-        cases["temporal"] = temporal, temporal
+        cases["temporal"] = temporal, without_sps
     for case in ["valid", *cases]:
         root = folder / case
         root.mkdir()
@@ -52,6 +51,9 @@ def register(folder: Path, build: Path, library: Path) -> None:
             files = inputs
             pictures = {i: {k: pic[k] for k in ("id", "sha256", "size")}
                         for i, pic in zip([0, n+1, n+3], expected["pictures"], strict=True)}
+            # The fixture index reconstructs a full blue IDR. Only its PPS changed on the wire.
+            blue = inputs[n+2].read_bytes() + inputs[n+3].read_bytes()
+            pictures[n+3].update(size=len(blue), sha256=hashlib.sha256(blue).hexdigest())
         else:
             candidate, prefix = cases[case]
             fault = root / "fault.bin"
