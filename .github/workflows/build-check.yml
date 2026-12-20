@@ -216,6 +216,15 @@ jobs:
               if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
                   "GST_CHECKS=test_session_" + case in p["value"] for p in tests[0]["properties"]):
                   sys.exit("Missing cache session case: " + name)
+          for case in ("late split partial delta conflict carry repeat gate start4 start3 cold "
+                       "twice long_first forbidden temporal short empty zero tail limit "
+                       "avc avc_start4 avc_start3 avc_cold avc_twice avc_long_first "
+                       "flush gap restart reopen alloc map fill cancel sibling overtaken").split():
+              name = "live_headers_" + case
+              tests = [t for t in inventory if t["name"] == name]
+              if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
+                  "HEADER_CASE=" + case in p["value"] for p in tests[0]["properties"]):
+                  sys.exit("Missing live header case: " + name)
           for case in "normal restart start_refused reopen_refused fallback unrelated count_refused caps_refused pipeline no_maximum live_same live_hint live_mode resume".split():
               name = "stream_control_" + case
               tests = [t for t in inventory if t["name"] == name]

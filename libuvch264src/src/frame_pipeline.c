@@ -112,7 +112,7 @@ static gboolean nal_is_slice(nal_unit_type_t type) {
     return type == UNIT_FRAME_IDR || type == UNIT_FRAME_NON_IDR;
 }
 
-static gboolean slice_has_payload(const nal_unit_t *unit, gsize prefix, gsize header) {
+static gboolean unit_has_payload(const nal_unit_t *unit, gsize prefix, gsize header) {
     gsize end = unit->len;
     const gsize payload = prefix + header;
 
@@ -153,7 +153,7 @@ gsize parse_nal_units(enum uvc_frame_format format,
         /* The scanner knows the type from one byte. Only the bounded span
            tells us whether both HEVC header bytes and a slice bit exist. */
         if (format == UVC_FRAME_FORMAT_H265 && nal_is_slice(units[i].type) &&
-            !slice_has_payload(&units[i], prefix, 2))
+            !unit_has_payload(&units[i], prefix, 2))
             units[i].type = UNIT_INVALID;
 
         i++;
@@ -191,7 +191,7 @@ gboolean buffer_has_picture(enum uvc_frame_format format, GstBuffer *buffer) {
                              &offset, &prefix);
         unit.len = ((type >= 0) ? offset : map.size) - start;
         found = nal_is_slice(unit.type) &&
-                slice_has_payload(&unit, unit_prefix,
+                unit_has_payload(&unit, unit_prefix,
                                   (format == UVC_FRAME_FORMAT_H265) ? 2 : 1);
     }
     gst_buffer_unmap(buffer, &map);
@@ -288,48 +288,225 @@ gsize split_access_units(enum uvc_frame_format format,
     return n;
 }
 
-/* Latch one parameter set into the element's cache.
- *
- * An oversized or empty set is refused outright (heap-overflow guard against the
- * fixed SPSPPSBUFSZ arrays), and the cached copy is rewritten only when it
- * actually CHANGED (L10): SPS/PPS/VPS repeat before every IDR, so an
- * unconditional store rewrites the disk cache each GOP and wears the flash for
- * nothing. send_sps_pps latches on every set regardless, so the parameter sets
- * are always re-prepended in band even when the cache write is skipped. */
-static void cache_parameter_set(GstLibuvcH264Src *self, const nal_unit_t *unit,
-                                gboolean *updated) {
-    unsigned char *dst;
-    gint *dst_len;
-    const char *label;
+/* Framing only: a legal header for the codec, something after it, and no start code cut
+ * off at the end. Says nothing about the contents. Takes ONE unit from parse_nal_units(),
+ * which has found the start code and read the type. Neither is checked here: a caller that
+ * needs a VPS, SPS or PPS has to look at unit->type itself. */
+gboolean parameter_set_is_complete(enum uvc_frame_format format, const nal_unit_t *unit) {
+    const gsize prefix = nal_header_offset(unit);
+    const gsize header = (format == UVC_FRAME_FORMAT_H265) ? 2 : 1;
+    if (unit->len > SPSPPSBUFSZ || !unit_has_payload(unit, prefix, header)) return FALSE;
 
-    switch (unit->type) {
-        case UNIT_VPS: dst = self->vps; dst_len = &self->vps_length; label = "VPS"; break;
-        case UNIT_SPS: dst = self->sps; dst_len = &self->sps_length; label = "SPS"; break;
-        case UNIT_PPS: dst = self->pps; dst_len = &self->pps_length; label = "PPS"; break;
-        default: return;
+    const unsigned char *nal = unit->ptr + prefix;
+    if ((nal[0] & 0x80) || (header == 2 && !(nal[1] & 0x07))) return FALSE;
+    return memcmp(unit->ptr + unit->len - 3, "\0\0\1", 3) != 0;
+}
+
+/* TRUE for the same NAL unit. Its start code of three or four bytes and any zeros padding
+ * it are framing, which a camera can change without changing the set. */
+static gboolean same_set(const guint8 *a, gsize a_len, const guint8 *b, gsize b_len) {
+    const guint8 *bytes[] = {a, b};
+    gsize len[] = {a_len, b_len};
+    for (guint i = 0; i < 2; i++) {
+        if (!len[i]) return FALSE;  /* nothing saved yet */
+        gsize prefix = bytes[i][2] == 1 ? 3 : 4;
+        while (len[i] > prefix && !bytes[i][len[i] - 1]) len[i]--;
+        bytes[i] += prefix;
+        len[i] -= prefix;
     }
+    return len[0] == len[1] && memcmp(bytes[0], bytes[1], len[0]) == 0;
+}
 
-    if (unit->len == 0 || unit->len > SPSPPSBUFSZ) {
-        GST_WARNING_OBJECT(self, "Dropping oversized/invalid %s NAL (%" G_GSIZE_FORMAT
-            " bytes; max %d) to prevent heap overflow", label, unit->len, SPSPPSBUFSZ);
+/* One line per reason and session. File errors are reported by spspps_cache.c. */
+enum header_issue { SET_OVERSIZED, SET_BROKEN, SETS_DIFFER, PICTURE_LOST };
+
+static void warn_headers(GstLibuvcH264Src *self, enum header_issue issue, const char *what) {
+    guint bit = 1u << issue;
+    if (!(self->header_warnings & bit))
+        GST_WARNING_OBJECT(self, "Stream headers: %s", what);
+    self->header_warnings |= bit;
+}
+
+/* One delivery's copy of the pending update. wire has every usable set in full, because a
+ * camera may send several of one type, where the update keeps the latest. */
+typedef struct {
+    GstLibuvcHeaderUpdate update;
+    GByteArray *wire;
+} HeaderStage;
+
+static GstLibuvcHeader *find_set(GstLibuvcHeaderUpdate *update, gint type) {
+    for (guint i = 0; i < update->count; i++)
+        if (update->set[i].type == type) return &update->set[i];
+    return NULL;
+}
+
+static void stage_set(GstLibuvcH264Src *self, HeaderStage *stage, const nal_unit_t *unit) {
+    GstLibuvcHeaderUpdate *update = &stage->update;
+
+    if (!parameter_set_is_complete(self->frame_format, unit)) {
+        update->refused = TRUE;
+        if (unit->len > SPSPPSBUFSZ)
+            warn_headers(self, SET_OVERSIZED, "dropped an oversized parameter set");
+        else
+            warn_headers(self, SET_BROKEN, "dropped an incomplete parameter set");
         return;
     }
 
-    if ((gsize)*dst_len != unit->len || memcmp(dst, unit->ptr, unit->len) != 0) {
-        *dst_len = (gint)unit->len;
-        memcpy(dst, unit->ptr, unit->len);
-        *updated = TRUE;
+    GstLibuvcHeader *set = find_set(update, unit->type);
+    if (set) {
+        if (same_set(set->bytes, set->len, unit->ptr, unit->len)) return;
+        warn_headers(self, SETS_DIFFER, "several different sets of one type, not saved");
+        update->mixed = TRUE;
+        GstLibuvcHeader *last = &update->set[--update->count];
+        memmove(set, set + 1, (gsize)(last - set) * sizeof(*set));
     }
-    self->send_sps_pps = TRUE;
+    set = &update->set[update->count++];
+    set->type = unit->type;
+    set->len = unit->len;
+    memcpy(set->bytes, unit->ptr, unit->len);
+    g_byte_array_append(stage->wire, unit->ptr, (guint)unit->len);
+}
+
+static unsigned char *saved_set(GstLibuvcH264Src *self, gint type, gint **length) {
+    switch (type) {
+        case UNIT_VPS: *length = &self->vps_length; return self->vps;
+        case UNIT_SPS: *length = &self->sps_length; return self->sps;
+        default:       *length = &self->pps_length; return self->pps;
+    }
+}
+
+static gboolean update_is_saved(GstLibuvcH264Src *self, const GstLibuvcHeaderUpdate *update) {
+    for (guint i = 0; i < update->count; i++) {
+        const GstLibuvcHeader *set = &update->set[i];
+        gint *length;
+        const unsigned char *bytes = saved_set(self, set->type, &length);
+        if (!same_set(bytes, (gsize)*length, set->bytes, set->len)) return FALSE;
+    }
+    return TRUE;
+}
+
+typedef enum {
+    SETS_NONE,
+    SETS_REPEATED,  /* the saved ones again, without an IDR: owed to the next IDR */
+    SETS_SAVED,     /* the saved ones go in front */
+    SETS_WIRE,      /* what the camera sent goes in front, and the saved ones are outdated */
+    SETS_REPLACE    /* a whole update goes in front of an IDR and replaces the saved ones */
+} SetsAction;
+
+typedef struct {
+    SetsAction action;
+    const guint8 *bytes;
+    gsize len;
+    guint8 sets[3 * SPSPPSBUFSZ];
+} HeaderPrefix;
+
+/* Choose what goes in front of a picture, from the sets that came before its first slice.
+ * This changes nothing yet: the picture can still be lost. Saved sets never fill a gap in
+ * an update, and are not used while the camera is known to have sent others. */
+static void choose_prefix(GstLibuvcH264Src *self, HeaderStage *stage, gboolean has_idr,
+                          HeaderPrefix *prefix) {
+    GstLibuvcHeaderUpdate *update = &stage->update;
+    /* VPS, SPS, PPS are numbered in the order that a decoder needs them. */
+    const gint first = (self->frame_format == UVC_FRAME_FORMAT_H265) ? UNIT_VPS : UNIT_SPS;
+    gboolean whole = !update->refused && !update->mixed;
+    for (gint type = first; type <= UNIT_PPS; type++)
+        whole = whole && find_set(update, type);
+
+    gboolean other = update->mixed || self->saved_outdated || !update_is_saved(self, update);
+
+    if (has_idr && whole)
+        prefix->action = SETS_REPLACE;
+    else if (update->count && other)
+        prefix->action = SETS_WIRE;
+    else if (has_idr && !other && (!self->had_idr || self->send_sps_pps || update->count))
+        prefix->action = SETS_SAVED;
+    else
+        prefix->action = update->count ? SETS_REPEATED : SETS_NONE;
+
+    prefix->bytes = prefix->sets;
+    prefix->len = 0;
+    if (prefix->action == SETS_SAVED || prefix->action == SETS_REPLACE) {
+        for (gint type = first; type <= UNIT_PPS; type++) {
+            gint *length;
+            const guint8 *bytes = saved_set(self, type, &length);
+            gsize len = (gsize)*length;
+            if (prefix->action == SETS_REPLACE) {
+                bytes = find_set(update, type)->bytes;
+                len = find_set(update, type)->len;
+            }
+            memcpy(prefix->sets + prefix->len, bytes, len);
+            prefix->len += len;
+        }
+    } else if (prefix->action == SETS_WIRE) {
+        prefix->bytes = stage->wire->data;
+        prefix->len = stage->wire->len;
+    }
+}
+
+/* The picture counts as published. TRUE if that changed the saved sets: they repeat before
+ * every IDR, and writing the file each time would only wear out the flash (L10). They are
+ * replaced all together, and without the zeros that pad them: a NAL unit never ends in a
+ * zero byte, and in the file these would become part of the next set's start code. */
+static gboolean take_sets(GstLibuvcH264Src *self, const HeaderStage *stage, SetsAction action) {
+    if (action == SETS_REPEATED) self->send_sps_pps = TRUE;
+    if (action == SETS_WIRE) self->saved_outdated = TRUE;
+    if (action == SETS_SAVED || action == SETS_REPLACE) self->send_sps_pps = FALSE;
+    if (action != SETS_REPLACE) return FALSE;
+
+    self->saved_outdated = FALSE;
+    if (update_is_saved(self, &stage->update)) return FALSE;
+    for (guint i = 0; i < stage->update.count; i++) {
+        const GstLibuvcHeader *set = &stage->update.set[i];
+        gsize len = set->len;
+        while (!set->bytes[len - 1]) len--; /* ends in the payload that every usable set has */
+        gint *length;
+        memcpy(saved_set(self, set->type, &length), set->bytes, len);
+        *length = (gint)len;
+    }
+    return TRUE;
+}
+
+/* A short fill covers a buffer that cannot be mapped for writing. */
+static gboolean append(GstBuffer *buffer, gsize *at, const guint8 *bytes, gsize len) {
+    if (gst_buffer_fill(buffer, *at, bytes, len) != len) return FALSE;
+    *at += len;
+    return TRUE;
+}
+
+/* The units of one access unit without its parameter sets, with the prefix immediately
+ * before the first slice and never at the head: an AUD, when present, must remain the very
+ * first NAL. Returns NULL if any of it could not be copied. */
+static GstBuffer *copy_access_unit(const nal_unit_t *units, gsize first, gsize slice, gsize end,
+                                   gsize payload_len, const HeaderPrefix *prefix) {
+    /* Cannot overflow: one delivery is at most G_MAXINT bytes, kept sets at most 3 KiB. */
+    GstBuffer *buffer = gst_buffer_new_allocate(NULL, prefix->len + payload_len, NULL);
+    gboolean copied = buffer != NULL;
+    gsize at = 0;
+
+    for (gsize i = first; copied && i < end; i++) {
+        if (i == slice && prefix->len)
+            copied = append(buffer, &at, prefix->bytes, prefix->len);
+        if (copied && !nal_is_parameter_set(units[i].type))
+            copied = append(buffer, &at, units[i].ptr, units[i].len);
+    }
+    if (!copied) gst_clear_buffer(&buffer);
+    return buffer;
 }
 
 typedef struct {
     GAsyncQueue *queue;
     guint64 generation;
     GstClockTime now;
+    GstClockTime base;
     GstClockTime first_pts;
     GstClockTime duration;
+    gsize published; /* pictures of this delivery so far */
 } DeliveryTime;
+
+/* Caller holds the object lock. FALSE from the start of a flush on, even after it has ended. */
+static gboolean is_current(GstLibuvcH264Src *self, const DeliveryTime *time) {
+    return time->queue == self->frame_queue && !g_atomic_int_get(&self->flushing);
+}
 
 /* Sample at arrival. A clock reset invalidates the reading; a flush cancels
    the delivery altogether, even if unlock_stop has already cleared flushing. */
@@ -357,7 +534,7 @@ static gboolean sample_clock(GstLibuvcH264Src *self, DeliveryTime *time) {
         gboolean current = time->generation == self->clock_generation &&
                            time->queue == self->frame_queue;
         if (current)
-            self->base_time = base;
+            time->base = base;
         GST_OBJECT_UNLOCK(self);
         if (current) {
             time->now = now;
@@ -366,8 +543,8 @@ static gboolean sample_clock(GstLibuvcH264Src *self, DeliveryTime *time) {
     }
 }
 
-/* Commit the entire delivery once. A later reset must not see any further
-   writes from these pictures, even if it happens between queue pushes. */
+/* Plan the entire delivery once, so that its pictures stay together. The baseline moves
+   only as each one is published, see publish(). */
 static gboolean reserve_times(GstLibuvcH264Src *self, DeliveryTime *time, gsize pictures) {
     for (;;) {
         GST_OBJECT_LOCK(self);
@@ -397,15 +574,14 @@ static gboolean reserve_times(GstLibuvcH264Src *self, DeliveryTime *time, gsize 
     gboolean have_previous = GST_CLOCK_TIME_IS_VALID(self->prev_pts);
     if (have_previous && self->prev_pts >= latest) {
         /* Not even the next tick can start this delivery in the old baseline. */
-        reset_clock_locked(self);
-        self->base_time = time->now;
+        time->base = time->now;
         time->first_pts = 0;
         warning = "picture timestamp range exhausted; reset clock baseline";
-    } else if (time->now < self->base_time) {
+    } else if (time->now < time->base) {
         time->first_pts = have_previous ? self->prev_pts + 1 : 0;
         warning = "clock earlier than base time; clamped picture timestamp";
     } else {
-        time->first_pts = time->now - self->base_time;
+        time->first_pts = time->now - time->base;
         if (have_previous && time->first_pts <= self->prev_pts) {
             time->first_pts = self->prev_pts + 1;
             warning = "non-monotonic running-time "
@@ -415,11 +591,51 @@ static gboolean reserve_times(GstLibuvcH264Src *self, DeliveryTime *time, gsize 
             warning = "picture timestamps exceed clock range; clamped delivery";
         }
     }
-    self->prev_pts = time->first_pts + span;
     GST_OBJECT_UNLOCK(self);
 
     if (warning)
         GST_WARNING_OBJECT(self, "%s", warning);
+    return TRUE;
+}
+
+/* Put one finished access unit on the queue. Everything it changes is taken over in one
+ * step under the lock, and nothing is if a flush has come first: then it returns FALSE. A
+ * flush after that step discards the picture like any other that is still queued. */
+static gboolean publish(GstLibuvcH264Src *self, DeliveryTime *time, const HeaderStage *stage,
+                        GstBuffer *buffer, gboolean has_slice, gboolean has_idr,
+                        SetsAction action, gboolean *save) {
+    GstClockTime timestamp = time->first_pts + time->published;
+    if (has_slice) {
+        /* DTS == PTS: DJI/UVC H.264/H.265 has no B-frames */
+        GST_BUFFER_PTS(buffer) = timestamp;
+        GST_BUFFER_DTS(buffer) = timestamp;
+        GST_BUFFER_DURATION(buffer) = time->duration;
+        GST_LOG_OBJECT(self, "PTS %" GST_TIME_FORMAT, GST_TIME_ARGS(timestamp));
+    }
+
+    GST_OBJECT_LOCK(self);
+    gboolean current = is_current(self, time);
+    if (current) {
+        // Monotonic access-unit counter so downstream can detect drops.
+        GST_BUFFER_OFFSET(buffer) = self->frame_offset++;
+        GST_BUFFER_OFFSET_END(buffer) = self->frame_offset;
+        if (has_idr) self->had_idr = TRUE;
+        /* After a clock reset the rest of the delivery keeps its times but must not set
+           the new baseline. */
+        if (has_slice && time->generation == self->clock_generation) {
+            self->base_time = time->base;
+            self->prev_pts = timestamp;
+        }
+        *save |= take_sets(self, stage, action);
+    }
+    GST_OBJECT_UNLOCK(self);
+
+    if (!current) {
+        gst_buffer_unref(buffer);
+        return FALSE;
+    }
+    if (has_slice) time->published++;
+    g_async_queue_push(time->queue, buffer);
     return TRUE;
 }
 
@@ -432,7 +648,7 @@ static gboolean reserve_times(GstLibuvcH264Src *self, DeliveryTime *time, gsize 
  * nominal cadence onto a non-conforming device. The policy is:
  *
  *   - PTS is stamped from the real running-time the frame arrived at
- *     (ts = gst_clock_get_time(clock) - base_time, computed below), regardless
+ *     (ts = gst_clock_get_time(clock) - base_time, computed above), regardless
  *     of the negotiated fps. A slow/fast/jittery device is reflected faithfully
  *     in the timestamps instead of being snapped onto an idealized grid.
  *   - DURATION stays the constant caps-derived 1/fps. It is a nominal hint, not
@@ -469,7 +685,7 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
 
     unsigned char* data = frame->data;
     gsize data_bytes = frame->data_bytes;
-    gboolean updated_sps_pps = FALSE;
+    gboolean save = FALSE;
 
     DeliveryTime time = {0};
     if (!sample_clock(self, &time)) {
@@ -478,7 +694,18 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         return;
     }
     gboolean reserved = FALSE;
-    gsize picture_index = 0;
+
+    /* A missing delivery may have held sets too, so what came before it is incomplete. */
+    HeaderStage stage = { .wire = g_byte_array_new() };
+    HeaderPrefix prefix;
+    GST_OBJECT_LOCK(self);
+    if (frame->sequence - self->last_sequence > 1)
+        clear_header_update(&self->pending);
+    stage.update = self->pending;
+    GST_OBJECT_UNLOCK(self);
+    self->last_sequence = frame->sequence;
+    for (guint i = 0; i < stage.update.count; i++)
+        g_byte_array_append(stage.wire, stage.update.set[i].bytes, (guint)stage.update.set[i].len);
 
     /* Size the array to the actual NAL count so a multi-slice frame (4K can
        carry well over a dozen slices) delivers every slice instead of dropping
@@ -501,40 +728,36 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         gsize first = au_starts[a];
         gsize end = (a + 1 < au_count) ? au_starts[a + 1] : c;
 
-        /* Consume this AU's parameter sets into the cache and measure what is
-           left to forward. Parameter sets are never forwarded from the wire; the
-           cached copy is re-prepended in front of the AU's first IDR below. */
+        /* Stage the parameter sets that came before the first slice and measure what is
+           left to forward. Later ones belong to the next picture. */
         gboolean has_idr = FALSE;
-        gboolean has_slice = FALSE;
+        gsize slice = end;
         gsize payload_len = 0;
         for (gsize i = first; i < end; i++) {
             nal_unit_t *unit = &units[i];
             if (nal_is_parameter_set(unit->type)) {
-                cache_parameter_set(self, unit, &updated_sps_pps);
+                if (slice == end) stage_set(self, &stage, unit);
                 continue;
             }
             if (unit->type == UNIT_FRAME_IDR) has_idr = TRUE;
-            if (nal_is_slice(unit->type)) has_slice = TRUE;
+            if (slice == end && nal_is_slice(unit->type)) slice = i;
             payload_len += unit->len;
         }
+        gboolean has_slice = slice < end;
 
         /* Drop everything ahead of the first keyframe so downstream never sees an
            undecodable leading fragment, and drop an AU that carried nothing but
-           parameter sets. */
-        if ((!self->had_idr && !has_idr) || payload_len == 0) {
-            continue;
+           parameter sets. Its sets stay pending. */
+        GstBuffer *buffer = NULL;
+        if ((self->had_idr || has_idr) && payload_len > 0) {
+            prefix.action = SETS_NONE;
+            prefix.len = 0;
+            if (has_slice) choose_prefix(self, &stage, has_idr, &prefix);
+            buffer = copy_access_unit(units, first, slice, end, payload_len, &prefix);
+            if (!buffer) warn_headers(self, PICTURE_LOST, "could not copy a picture, dropped it");
         }
 
-        gsize prefix_len = 0;
-        if (has_idr && (!self->had_idr || self->send_sps_pps)) {
-            prefix_len = (gsize)self->sps_length + (gsize)self->pps_length;
-            if (self->frame_format == UVC_FRAME_FORMAT_H265) {
-                prefix_len += (gsize)self->vps_length;
-            }
-        }
-
-        GstBuffer *buffer = gst_buffer_new_allocate(NULL, prefix_len + payload_len, NULL);
-        if (!reserved) {
+        if (buffer && !reserved) {
             /* From the first forwarded AU onward the IDR gate is open.
                Count each later picture once, regardless of slice count. */
             gsize pictures = has_slice;
@@ -553,57 +776,30 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
             }
             reserved = TRUE;
         }
-        gsize at = 0;
-        gboolean prefixed = FALSE;
-        for (gsize i = first; i < end; i++) {
-            nal_unit_t *unit = &units[i];
-            if (nal_is_parameter_set(unit->type)) continue;
-
-            /* The cached parameter sets go immediately BEFORE the AU's first IDR
-               slice, never at the head of the buffer: an AUD, when present, must
-               remain the very first NAL of its access unit. */
-            if (!prefixed && prefix_len > 0 && unit->type == UNIT_FRAME_IDR) {
-                if (self->frame_format == UVC_FRAME_FORMAT_H265) {
-                    gst_buffer_fill(buffer, at, self->vps, self->vps_length);
-                    at += self->vps_length;
-                }
-                gst_buffer_fill(buffer, at, self->sps, self->sps_length);
-                at += self->sps_length;
-                gst_buffer_fill(buffer, at, self->pps, self->pps_length);
-                at += self->pps_length;
-                prefixed = TRUE;
-                self->send_sps_pps = FALSE;
+        if (buffer) {
+            if (!publish(self, &time, &stage, buffer, has_slice, has_idr, prefix.action, &save))
+                break;
+            if (has_slice) {
+                clear_header_update(&stage.update);
+                g_byte_array_set_size(stage.wire, 0);
             }
-            gst_buffer_fill(buffer, at, unit->ptr, unit->len);
-            at += unit->len;
-        }
-        if (has_idr) {
-            self->had_idr = TRUE;
         }
 
-        if (has_slice) {
-            GstClockTime timestamp = time.first_pts + picture_index++;
-            /* DTS == PTS: DJI/UVC H.264/H.265 has no B-frames */
-            GST_BUFFER_PTS(buffer) = timestamp;
-            GST_BUFFER_DTS(buffer) = timestamp;
-            GST_BUFFER_DURATION(buffer) = time.duration;
-            GST_LOG_OBJECT(self, "PTS %" GST_TIME_FORMAT, GST_TIME_ARGS(timestamp));
-        }
-
-        // Monotonic access-unit counter so downstream can detect drops. Only the
-        // feeder thread runs frame_callback, so this needs no lock.
-        GST_BUFFER_OFFSET(buffer) = self->frame_offset;
-        GST_BUFFER_OFFSET_END(buffer) = self->frame_offset + 1;
-        self->frame_offset++;
-
-        g_async_queue_push(time.queue, buffer);
+        for (gsize i = slice; i < end; i++)
+            if (nal_is_parameter_set(units[i].type)) stage_set(self, &stage, &units[i]);
     }
 
+    GST_OBJECT_LOCK(self);
+    if (is_current(self, &time))
+        self->pending = stage.update;
+    GST_OBJECT_UNLOCK(self);
+
+    g_byte_array_unref(stage.wire);
     g_async_queue_unref(time.queue);
     g_free(au_starts);
     g_free(units);
 
-    if (updated_sps_pps) {
+    if (save) {
         /* store_spspps() runs on the libuvc callback thread; self->index is a
          * gchar* that set_property(PROP_INDEX) can g_free()/replace on the app
          * thread. Snapshot the cache key once under GST_OBJECT_LOCK here, then

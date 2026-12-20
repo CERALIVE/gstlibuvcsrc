@@ -39,6 +39,7 @@ gstlibuvcsrc/
 │   ├── test_clock_reset.c   # Clock changes during a delivery and across flush
 │   ├── test_pts_monotonic.c # PTS monotonicity + restart IDR gate
 │   ├── test_live_source.c   # LATENCY query, buffer OFFSET, SPS/PPS write-on-change
+│   ├── test_live_headers.c  # Parameter sets from the camera to pictures and the saved file, with injected faults
 │   ├── test_sps_bounds.c    # SPS/PPS/VPS NAL copy bounds (heap overflow guard)
 │   ├── test_nal_parse.c     # NAL parser: multi-slice, 3+4-byte start codes, size_t bounds
 │   ├── test_au_alignment.c  # alignment=au contract: one buffer per access unit (AUD + AUD-less)

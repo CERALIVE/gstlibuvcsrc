@@ -44,6 +44,8 @@ See [cache publication](../../tests/README.md#cache-publication).
 Keep the eleven `cache_session_` registrations and `GST_CHECKS` filters
 aligned with CI. See [cache sessions](../../tests/README.md#cache-sessions)
 for first-picture and cache destination checks across mock opens.
+Keep the thirty-six `live_headers_` cases and their `HEADER_CASE` values aligned with CI.
+See [live headers](../../tests/README.md#live-headers).
 Keep the fourteen `stream_control_` cases and their `GST_CHECKS` filters aligned with CI.
 See [stream control](../../tests/README.md#stream-control).
 Keep the nineteen `recovery_budget_` cases and their `GST_CHECKS` filters aligned with CI.

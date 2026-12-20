@@ -457,6 +457,18 @@ static void prepare_headers(GstLibuvcH264Src *self) {
   load_spspps(self, &key);
 }
 
+/* Run before starting the feeder. Only the saved headers outlive the last stream. */
+static void reset_stream_state(GstLibuvcH264Src *self) {
+  self->had_idr = FALSE;
+  self->send_sps_pps = FALSE;
+  self->saved_outdated = FALSE;
+  self->header_warnings = 0;
+  GST_OBJECT_LOCK(self);
+  clear_header_update(&self->pending);
+  reset_clock_locked(self);
+  GST_OBJECT_UNLOCK(self);
+}
+
 static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   self->index = g_strdup(DEFAULT_DEVICE_INDEX);
   self->uvc_ctx = NULL;
@@ -2025,12 +2037,8 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   // stream. had_idr/send_sps_pps gate NAL forwarding in frame_callback(), and
   // prev_pts/base_time use G_MAXUINT64 as the "latch on first frame" sentinel
   // that frame_callback() and create() test for.
-  self->had_idr = FALSE;
-  self->send_sps_pps = FALSE;
+  reset_stream_state(self);
   self->frame_offset = 0;
-  GST_OBJECT_LOCK(self);
-  reset_clock_locked(self);
-  GST_OBJECT_UNLOCK(self);
   self->consecutive_timeouts = 0;
   self->reconnect_attempts = 0;
   self->reset_recovery_used = FALSE;
@@ -2218,6 +2226,7 @@ static gboolean gst_libuvc_h264_src_unlock(GstBaseSrc *src) {
 
   GST_OBJECT_LOCK(self);
   g_atomic_int_set(&self->flushing, 1);
+  clear_header_update(&self->pending);
   reset_clock_locked(self);
   g_autoptr(GAsyncQueue) queue = g_async_queue_ref(self->frame_queue);
   GST_OBJECT_UNLOCK(self);
@@ -2395,11 +2404,7 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   // re-latch the PTS baseline and re-engage the IDR gate after the gap.
   set_opened_index(self, selector->index);
   prepare_headers(self);
-  self->had_idr = FALSE;
-  self->send_sps_pps = FALSE;
-  GST_OBJECT_LOCK(self);
-  reset_clock_locked(self);
-  GST_OBJECT_UNLOCK(self);
+  reset_stream_state(self);
 
   // The reopened handle starts at the library default, so the opt-in
   // transfer-buffers count must be re-armed here like max-payload (Task 11).

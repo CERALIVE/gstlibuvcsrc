@@ -21,8 +21,46 @@ byte spans but neither open the gate nor earn a picture timestamp.
 **Behaviour that did NOT change:**
 
 - Single-slice 1080p — the overwhelmingly common case — is byte-identical to the old per-NAL path: its access unit is one slice, so the one emitted buffer holds exactly the delivered bytes. Pinned by the `au_single_slice_characterization` ctest case, which was written and proven green BEFORE the aggregation landed.
-- Parameter sets are still consumed from the wire and re-prepended from the cache. They are written immediately **before** the access unit's first IDR slice, never at the head of the buffer, so an AUD stays the very first NAL of its access unit.
+- Parameter sets are written immediately **before** the access unit's first slice, never at the head of the buffer, so an AUD stays the very first NAL of its access unit. Which sets go there is described under [parameter sets](#parameter-sets).
 - The pre-first-IDR gate, the SPS/PPS/VPS bounds clamp, and the write-on-change cache policy are unchanged.
+
+### Parameter sets
+
+Sets that come before a picture's first slice belong to that picture. Later ones, also
+in the same delivery, belong to the next. Until a picture goes out they stay pending, at
+most one copied set of each type. A set is usable if it has at most 1024 bytes with its
+start code, a legal NAL header for the codec, at least one payload byte and no start code
+cut off at its end (`parameter_set_is_complete()`). This checks the framing, not whether a
+decoder can use it. The function takes one unit from `parse_nal_units()`, which has found
+the start code and read the type. It checks neither, so any other caller has to check for
+itself that the unit is the VPS, SPS or PPS it wants.
+
+Two sets are equal if their NAL units are. A start code of three instead of four bytes, or
+zeros padding the unit, do not make a set new. An update in which nothing else differs
+changes neither the saved sets nor the file, though it goes out with the bytes the camera
+sent. If any set differs, the whole update is saved, never just a part of it. Padding zeros
+are left out of the saved sets. A NAL unit never ends in a zero byte, and in the file they
+would become part of the next set's start code. What goes out with the update itself keeps them.
+
+| What came before the picture | In front of the picture | Saved sets |
+|---|---|---|
+| Every type, each in just one version, none refused, before an IDR | The new sets | Replaced all together and written to the file, if any of them changed |
+| Only sets equal to the saved ones | The saved sets before an IDR. Nothing before another picture, then the next IDR gets them | Unchanged |
+| Anything else, such as one PPS, two different PPS, or an update without an IDR | The usable sets as the camera sent them, also if it is not an IDR | Unchanged, and no longer inserted until the first row applies or a stream starts |
+| Nothing | The saved sets before the first IDR | Unchanged |
+
+Saved, default and new sets are never combined into one update. A refused set does not
+stop the picture or the other sets. A set split off into an earlier delivery is kept, but
+of several different ones of one type just the latest is. Within one delivery all of them
+go out. A flush, a new start, a reopen or a gap in libuvc's frame numbers drops pending
+sets. Pictures held back before the first IDR do not.
+
+A picture counts once it has been copied whole and no flush has come first. Only then do
+the IDR gate, offset, timestamps and saved sets move, in one step under the object lock.
+If the buffer cannot be allocated, mapped or filled, that picture is dropped, nothing
+moves and its sets stay pending for the next one. Each reason is logged once per stream as
+`Stream headers: ...`. File errors are logged as `SPS/PPS cache: ...`.
+`tests/test_live_headers.c` checks these rules.
 
 **PTS convention.** The first picture uses the delivery's arrival running time.
 Only that first timestamp is clamped against `prev_pts`. Each additional
@@ -39,10 +77,11 @@ and start this delivery at zero. Each adjustment warns once per delivery.
 Regression-guarded by `tests/test_au_alignment.c` (`au_single_slice_characterization`, `au_multi_slice_aud`, `au_aud_less_fallback`).
 
 **Clock resets.** Check the clock generation under the object lock before
-saving the base time and before reserving timestamps for the whole delivery.
-If it changed, sample again without repeating parsing or cache updates.
-Without a clock there is no new reservation. A clock change leaves already
-reserved pictures together. The next reservation uses the new running time.
+reserving timestamps for the whole delivery. If it changed, sample again
+without repeating parsing. Without a clock there is no new reservation.
+Each published picture moves the base time and previous timestamp, unless the
+clock has changed since. A clock change leaves already reserved pictures
+together. The next reservation uses the new running time.
 A flush retires the queue
 so a late push cannot reach the next stream. See `tests/test_clock_reset.c`.
 

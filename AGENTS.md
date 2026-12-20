@@ -36,6 +36,7 @@ Keep all thirteen `clock_reset_` cases in CTest and the CI inventory guard.
 Keep all twelve `au_hevc_` cases in CTest and the CI inventory guard.
 Keep all ten `cache_publish_` cases in CTest and the CI inventory guard.
 Keep all eleven `cache_session_` cases in both inventories.
+Keep all thirty-six `live_headers_` cases in both inventories.
 Keep all fourteen `stream_control_` cases in both inventories.
 Keep all nineteen `recovery_budget_` cases in both inventories.
 Keep all sixty-six `frame_rate_` cases in both inventories.
@@ -89,7 +90,7 @@ See the build contract for staging and pinned dependency commands.
 - Deep USB recovery stays default-off, privileged and bounded; escalate only after failed reset; veto hubs with sibling devices.
 - Port cycling is not proven VBUS removal. No 4K60 qualification claim; raise pixel-rate caps only on advancing real hardware frames.
 - Keep pinned libuvc, not system libuvc; update only the selected dependency pin with provenance and validation.
-- Preserve one GstBuffer per access unit, `alignment=au`, IDR-gated parameter insertion and AUD-first ordering.
+- Preserve one GstBuffer per access unit, `alignment=au`, IDR-gated insertion of saved parameter sets and AUD-first ordering.
 - `uvc_close()` owns the single libusb close; never call `force_usb_release()` before it.
 - Recovery requires a delivered frame and context refresh; NOT_FOUND means re-enumeration; never re-arm reset on the first recovery frame.
 - Keep readiness polling bounded, not a fixed settle delay; teardown can exceed the retry-loop budget.

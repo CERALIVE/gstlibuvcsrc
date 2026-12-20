@@ -32,6 +32,26 @@ typedef struct {
   gboolean supported, ranged, known;
 } GstLibuvcPtzState;
 
+typedef struct {
+  gint type; /* nal_unit_type_t */
+  gsize len;
+  guint8 bytes[SPSPPSBUFSZ];
+} GstLibuvcHeader;
+
+/* Parameter sets that came since the last picture went out: the latest of each type, in
+ * the order they came. Copies, because the camera's memory ends with the callback. */
+typedef struct {
+  GstLibuvcHeader set[3];
+  guint count;
+  gboolean refused; /* one was broken, so this is not a whole update */
+  gboolean mixed;   /* two different ones of a type: to send on, not to save */
+} GstLibuvcHeaderUpdate;
+
+static inline void clear_header_update(GstLibuvcHeaderUpdate *update) {
+  update->count = 0;
+  update->refused = update->mixed = FALSE;
+}
+
 struct _GstLibuvcH264Src {
   GstPushSrc parent_instance;
   gchar* index;
@@ -151,6 +171,15 @@ struct _GstLibuvcH264Src {
   guint64 frame_offset;
   gboolean had_idr;
   gboolean send_sps_pps;
+  /* Kept from one delivery to the next. Guarded by GST_OBJECT_LOCK, because a flush drops
+   * it while the feeder runs. */
+  GstLibuvcHeaderUpdate pending;
+  /* The rest of the header state belongs to the feeder thread while that runs. Outdated:
+   * a picture went out with other sets than the saved ones, so these are not put in front
+   * of any more until a whole update replaces them or a new stream starts. */
+  gboolean saved_outdated;
+  guint32 last_sequence;
+  guint header_warnings; /* one bit per reason, for this stream */
   gint vps_length;
   gint sps_length;
   gint pps_length;

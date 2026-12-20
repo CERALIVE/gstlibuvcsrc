@@ -45,6 +45,31 @@ and `geometry` change keys with a missing file or just a VPS. `reopen` and
 `pending` edit the selector before negotiation, before exact-bus recovery
 and during legacy reconnect backoff. They check which file gets written.
 
+## Live headers
+
+Run `ctest --test-dir build/qa -R '^live_headers_' --output-on-failure --no-tests=error`.
+Each of the 36 cases plays one row of the table in `test_live_headers.c` through the
+real callback: deliveries, the exact pictures that must come out and what the saved file
+must hold after each one. A whole set A is saved before the row, and a whole set B must
+still replace it afterwards, with one write.
+`late` has sets after the slice, `split` a set per delivery and out of order, `partial`
+only a PPS and `delta` an update on a picture that is not an IDR. `conflict` and `carry` have several
+different sets of one type, in one delivery and across deliveries. `repeat` sends A
+again, once with a damaged SPS, and `gate` has an update ahead of the first IDR.
+`start4`, `start3`, `avc_start4` and `avc_start3` restart with the saved PPS behind a start
+code of the other length, then with a different PPS. `cold` and `avc_cold` save an update
+that changes the PPS while the SPS only loses its padding, then start from the file alone.
+`twice` and `long_first`, also as `avc_`, pad an SPS that is repeated before a PPS of 1024
+bytes, or follows it. The padding goes out but must not be saved. `twice` first changes just
+the PPS behind an SPS with another start code, and all of that update must be saved.
+`forbidden`, `temporal`, `short`, `empty` and `zero` have a broken set in place of a good
+one and then next to it, and `tail` cuts off a start code after one.
+`limit` has sets of 1024 and 1025 bytes. `avc` covers the one-byte H.264 header.
+`flush`, `gap` (a missing delivery), `restart` and `reopen` interrupt a split update.
+`alloc`, `map`, `fill`, `cancel` (a flush), `sibling` and `overtaken` (a flush during the
+second picture) lose a picture while it is being copied. The test executable wraps buffer allocation, buffer fills and `rename`. The map
+fault returns the short count that GStreamer gives. It does not break a real mapping.
+
 ## Stream control
 
 Run `ctest --test-dir build/qa -R '^stream_control_' --output-on-failure --no-tests=error`.

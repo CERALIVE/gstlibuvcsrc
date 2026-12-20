@@ -379,10 +379,17 @@ before loading the new key. H.264 starts with its built-in SPS/PPS defaults;
 H.265 has no built-in headers. An ordinal such as `0` identifies a selection,
 not a particular physical camera.
 
+Only a whole update is saved: all sets, each in just one version, well formed, before an
+IDR picture that was sent on. Broken, incomplete or conflicting updates never replace the
+saved headers and never stop the video. The usable sets still go out with their picture
+as the camera sent them, and the saved ones are not mixed in. This checks the framing of
+the sets, not whether they will decode.
+
 A missing file is normal. Unset, empty or relative `HOME`, a truncated selector or
 an overlong filename disables disk access for that key. Check the
 `libuvch264src` GStreamer warning log for cache failures. Each source logs
-each reason once. Atomic replacement does not guarantee recovery after
+each reason once, as `SPS/PPS cache`. Rejected sets are logged as `Stream headers`,
+each reason once per stream. Atomic replacement does not guarantee recovery after
 power loss or validate that the headers will decode.
 
 ### Buffer alignment

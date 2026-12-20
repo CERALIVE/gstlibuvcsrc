@@ -1141,6 +1141,17 @@ endforeach()
 add_gstcheck_multicase_test(test_cache_session "cache-session"
   "${STATIC_SUITE_SANITIZER}" "${_session_cases}")
 
+add_static_gstcheck_exe(test_live_headers WRAP rename gst_buffer_new_allocate gst_buffer_fill)
+set(_header_cases "")
+foreach(scenario late split partial delta conflict carry repeat gate start4 start3 cold
+    twice long_first forbidden temporal short empty zero tail limit
+    avc avc_start4 avc_start3 avc_cold avc_twice avc_long_first
+    flush gap restart reopen alloc map fill cancel sibling overtaken)
+  list(APPEND _header_cases "live_headers_${scenario}:test_live_headers:HEADER_CASE=${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_live_headers "live-headers"
+  "${STATIC_SUITE_SANITIZER}" "${_header_cases}")
+
 # -----------------------------------------------------------------------------
 # Access-unit alignment tests (Task 15).
 #
