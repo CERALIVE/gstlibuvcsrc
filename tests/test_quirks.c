@@ -27,6 +27,8 @@
  *                                    ceiling coverage through the test-table seam.
  *   quirks_limits_pure_lookup        quirks_limits_in() over a test-local table,
  *                                    incl. a rate that is NOT armed by its flag.
+ *   quirks_builtin_header_lookup     quirks_builtin_header_in() picks a row's own
+ *                                    entry, else every camera's, by exact size.
  *   quirks_ladder_without_quirk_*    red/green pair over the Osmo's REAL H.264
  *   quirks_ladder_with_osmo_quirk_*  ladder: unquirked still picks 3840x2160@60,
  *                                    the quirked Osmo lands on 3840x2160@30.
@@ -1271,6 +1273,53 @@ GST_START_TEST (test_probe_policy_invalid_value_warns_once_and_uses_default)
 
 GST_END_TEST;
 
+/* A built-in H.264 header is data in the table: the row's own entry for the exact size,
+ * else the one every camera shares at that size, else none at all. */
+GST_START_TEST (test_quirks_builtin_header_lookup)
+{
+  static const guint8 sps[] = { 0, 0, 0, 1, 0x67, 0x01 };
+  static const guint8 pps[] = { 0, 0, 0, 1, 0x68, 0x02 };
+  static const uvc_quirk_header_t own[] = {
+    { 1920, 1080, sps, sizeof sps, pps, sizeof pps },
+    { 640, 480, sps, sizeof sps, pps, sizeof pps },
+  };
+  const uvc_quirk_entry_t table[] = {
+    { QUIRK_TEST_VID, QUIRK_TEST_PID, 0, 0, own, G_N_ELEMENTS (own) },
+    { 0x1111, 0x2222, QUIRK_MAX_PIXEL_RATE, 1000u, NULL, 0 },
+  };
+  const gsize n = G_N_ELEMENTS (table);
+
+  const uvc_quirk_header_t *every =
+      quirks_builtin_header_in (NULL, 0, QUIRK_TEST_VID, QUIRK_TEST_PID, 1920, 1080);
+  fail_unless (every != NULL && every->width == 1920 && every->height == 1080 &&
+      every->sps_length == 31 && every->pps_length == 8);
+  fail_unless (quirks_builtin_header_in (NULL, 0, 0x9999, 0x0001, 3840, 2160) == NULL);
+
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          1920, 1080) == &own[0]);
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          640, 480) == &own[1]);
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          1280, 720) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          1080, 1920) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 1920, 1080) == every);
+  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 640, 480) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080) == every);
+  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 640, 480) == NULL);
+
+  /* The shipped table: the Pocket 3 has its own 4K entry and shares 1080p, nothing else. */
+  const uvc_quirk_header_t *osmo = uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 3840, 2160);
+  fail_unless (osmo != NULL && osmo != every && osmo->width == 3840 &&
+      osmo->height == 2160 && osmo->sps_length == 31 && osmo->pps_length == 8);
+  fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 1920, 1080) == every);
+  fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 1280, 720) == NULL);
+  fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 720, 1280) == NULL);
+  fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 3840, 2160) == NULL);
+}
+
+GST_END_TEST;
+
 static Suite *
 quirks_suite (void)
 {
@@ -1293,6 +1342,7 @@ quirks_suite (void)
   tcase_add_test (tc, test_quirks_synthetic_row_drops_empty_mode);
   tcase_add_test (tc, test_quirks_synthetic_row_max_fps_ceiling);
   tcase_add_test (tc, test_quirks_limits_pure_lookup);
+  tcase_add_test (tc, test_quirks_builtin_header_lookup);
   tcase_add_test (tc, test_quirks_ladder_without_quirk_picks_phantom_4k60);
   tcase_add_test (tc, test_quirks_ladder_with_osmo_quirk_avoids_phantom);
   tcase_add_test (tc, test_quirks_osmo_row_healthy_probe_once_and_still_caps);

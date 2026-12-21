@@ -186,6 +186,7 @@ static uint8_t g_dev_bus[MOCK_MAX_DEVICES];
 static uint8_t g_dev_addr[MOCK_MAX_DEVICES];
 static int g_opened_device_index = -1;
 static uint32_t g_descriptor_open_mask;
+static int g_descriptor_open_count;
 
 /* Apply MOCK_UVC_* environment overrides. Idempotent: only touches a field when
  * its variable is set, so it never clobbers a programmatic setter. Call with
@@ -276,6 +277,7 @@ void mock_uvc_reset(void) {
   memset(g_dev_addr, 0, sizeof(g_dev_addr));
   g_opened_device_index = -1;
   g_descriptor_open_mask = 0;
+  g_descriptor_open_count = 0;
   apply_env_overrides_locked();
   pthread_mutex_unlock(&g_lock);
 }
@@ -324,6 +326,13 @@ uint32_t mock_uvc_descriptor_open_mask(void) {
   uint32_t mask = g_descriptor_open_mask;
   pthread_mutex_unlock(&g_lock);
   return mask;
+}
+
+int mock_uvc_descriptor_open_count(void) {
+  pthread_mutex_lock(&g_lock);
+  int n = g_descriptor_open_count;
+  pthread_mutex_unlock(&g_lock);
+  return n;
 }
 void mock_uvc_set_frame_format(enum uvc_frame_format format) {
   pthread_mutex_lock(&g_lock);
@@ -892,6 +901,7 @@ uvc_error_t uvc_get_device_descriptor(uvc_device_t *dev,
   int idx = dev->index;
   if (idx >= 0 && idx < MOCK_MAX_DEVICES) {
     g_descriptor_open_mask |= UINT32_C(1) << idx;
+    g_descriptor_open_count++;
     d->idVendor = g_dev_vid[idx];
     d->idProduct = g_dev_pid[idx];
     if (g_dev_serial[idx][0] != '\0')

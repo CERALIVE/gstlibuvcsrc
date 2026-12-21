@@ -400,18 +400,48 @@ static void gst_libuvc_h264_src_class_init(GstLibuvcH264SrcClass *klass) {
   gobject_class->finalize = gst_libuvc_h264_src_finalize;
 }
 
-static void restore_h264_defaults(GstLibuvcH264Src *self) {
-  static const unsigned char sps[] = { 0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35, 0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x3A, 0x98, 0x03, 0xC7, 0x0C, 0xA8 };
-  static const unsigned char pps[] = { 0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0xB0 };
-  self->sps_length = sizeof(sps);
-  memcpy(self->sps, sps, sizeof(sps));
-  self->pps_length = sizeof(pps);
-  memcpy(self->pps, pps, sizeof(pps));
+/* NULL holds no SPS or PPS. */
+static void hold_builtin_headers(GstLibuvcH264Src *self, const uvc_quirk_header_t *header) {
+  self->sps_length = header ? (gint)header->sps_length : 0;
+  self->pps_length = header ? (gint)header->pps_length : 0;
+  if (header) {
+    memcpy(self->sps, header->sps, header->sps_length);
+    memcpy(self->pps, header->pps, header->pps_length);
+  }
+}
+
+/* vid:pid of the open camera. FALSE when its descriptor cannot be read. */
+static gboolean gst_libuvc_h264_src_device_ids(GstLibuvcH264Src *self,
+                                               guint16 *vid, guint16 *pid) {
+  if (self->exact_bus_session) {
+    libusb_device_handle *handle = uvc_get_libusb_handle(self->uvc_devh);
+    struct libusb_device_descriptor desc;
+    if (!handle ||
+        libusb_get_device_descriptor(libusb_get_device(handle), &desc) != LIBUSB_SUCCESS)
+      return FALSE;
+    *vid = desc.idVendor;
+    *pid = desc.idProduct;
+    return TRUE;
+  }
+  uvc_device_descriptor_t *desc = NULL;
+  if (uvc_get_device_descriptor(self->uvc_dev, &desc) != UVC_SUCCESS || !desc)
+    return FALSE;
+  *vid = desc->idVendor;
+  *pid = desc->idProduct;
+  uvc_free_device_descriptor(desc);
+  return TRUE;
 }
 
 /* Run before starting the feeder. Compare the full selector even if it is
- * too long for disk caching. A same-key reopen keeps the latest live sets. */
-static void prepare_headers(GstLibuvcH264Src *self) {
+ * too long for disk caching. A same-key reopen keeps the latest live sets.
+ * Otherwise H.264 holds the built-in header for this camera at exactly this
+ * size, then a saved file replaces it. A start without either says so once. */
+static void prepare_headers(GstLibuvcH264Src *self, gboolean starting) {
+  const guint16 vid = self->negotiated_vid, pid = self->negotiated_pid;
+  const uvc_quirk_header_t *builtin = self->frame_format == UVC_FRAME_FORMAT_H264
+      ? uvc_quirks_builtin_header(vid, pid, self->negotiated_width, self->negotiated_height)
+      : NULL;
+
   GST_OBJECT_LOCK(self);
   if (self->have_headers && self->header_format == self->frame_format &&
       self->header_width == self->negotiated_width &&
@@ -428,14 +458,24 @@ static void prepare_headers(GstLibuvcH264Src *self) {
   self->header_format = self->frame_format;
   self->header_width = self->negotiated_width;
   self->header_height = self->negotiated_height;
-  self->vps_length = self->sps_length = self->pps_length = 0;
-  if (self->frame_format == UVC_FRAME_FORMAT_H264)
-    restore_h264_defaults(self);
+  self->vps_length = 0;
+  hold_builtin_headers(self, builtin);
   GST_OBJECT_UNLOCK(self);
+  if (builtin)
+    GST_INFO_OBJECT(self, "Built-in H.264 header for %04x:%04x at %dx%d",
+                    vid, pid, builtin->width, builtin->height);
 
   spspps_key_t key;
   spspps_key_snapshot(self, &key);
   load_spspps(self, &key);
+
+  GST_OBJECT_LOCK(self);
+  gboolean none = self->frame_format == UVC_FRAME_FORMAT_H264 && self->sps_length == 0;
+  GST_OBJECT_UNLOCK(self);
+  if (starting && none)
+    GST_WARNING_OBJECT(self, "No built-in or saved H.264 header for %04x:%04x at %dx%d: "
+                       "no SPS/PPS goes in front of the pictures until the camera sends its own",
+                       vid, pid, self->negotiated_width, self->negotiated_height);
 }
 
 /* Run before starting the feeder. Only the saved headers outlive the last stream. */
@@ -492,7 +532,9 @@ static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   g_mutex_init(&self->reconnect_lock);
   g_cond_init(&self->reconnect_cond);
 
-  restore_h264_defaults(self);
+  /* No camera is open yet. Hold what every camera gets at 1920x1080, as always;
+   * prepare_headers() picks by camera and size before any stream starts. */
+  hold_builtin_headers(self, uvc_quirks_builtin_header(0, 0, 1920, 1080));
 
   gst_base_src_set_live(GST_BASE_SRC(self), TRUE);
   gst_base_src_set_format(GST_BASE_SRC(self), GST_FORMAT_TIME);
@@ -1050,20 +1092,10 @@ static GstCaps *gst_libuvc_h264_src_downstream_caps(GstLibuvcH264Src *self) {
 static gboolean gst_libuvc_h264_src_quirk_limits(GstLibuvcH264Src *self,
                                              uvc_quirk_limits_t *limits) {
     *limits = (uvc_quirk_limits_t) {0};
-    if (self->exact_bus_session) {
-        libusb_device_handle *handle = uvc_get_libusb_handle(self->uvc_devh);
-        struct libusb_device_descriptor desc;
-        if (!handle ||
-            libusb_get_device_descriptor(libusb_get_device(handle), &desc) != LIBUSB_SUCCESS)
-            return FALSE;
-        uvc_quirks_limits(desc.idVendor, desc.idProduct, limits);
-    } else {
-        uvc_device_descriptor_t *desc = NULL;
-        if (uvc_get_device_descriptor(self->uvc_dev, &desc) != UVC_SUCCESS || !desc)
-            return FALSE;
-        uvc_quirks_limits(desc->idVendor, desc->idProduct, limits);
-        uvc_free_device_descriptor(desc);
-    }
+    guint16 vid, pid;
+    if (!gst_libuvc_h264_src_device_ids(self, &vid, &pid))
+        return FALSE;
+    uvc_quirks_limits(vid, pid, limits);
     return TRUE;
 }
 
@@ -1303,8 +1335,12 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     // Resolved BEFORE the selection loop because a quirk can rule
     // advertised-but-undeliverable modes OUT of the selection, not just change how the
     // winning mode is probed.
-    uvc_quirk_limits_t quirk_limits;
-    gst_libuvc_h264_src_quirk_limits(self, &quirk_limits);
+    // The ids also pick the built-in header once the mode is chosen. Unreadable ones
+    // leave no limits and only the header every camera shares.
+    guint16 vid = 0, pid = 0;
+    uvc_quirk_limits_t quirk_limits = {0};
+    if (gst_libuvc_h264_src_device_ids(self, &vid, &pid))
+        uvc_quirks_limits(vid, pid, &quirk_limits);
 
     // Enumerate supported H264 / H265 resolutions and framerates
     // And select the highest compatible resolution, at the highest supported framerate
@@ -1441,11 +1477,13 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
      * kept so a reopen can ask for the same mode again. */
     self->negotiated_width = width;
     self->negotiated_height = height;
+    self->negotiated_vid = vid;
+    self->negotiated_pid = pid;
     gst_libuvc_h264_src_set_rate(self, interval);
 
     GST_INFO_OBJECT(basesrc, "Negotiated caps: %" GST_PTR_FORMAT, best_caps);
 
-    prepare_headers(self);
+    prepare_headers(self, TRUE);
 
     result = TRUE;
 
@@ -2346,7 +2384,7 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   // reset (pthread_create in uvc_start_streaming is the happens-before edge):
   // re-latch the PTS baseline and re-engage the IDR gate after the gap.
   set_opened_index(self, selector->index);
-  prepare_headers(self);
+  prepare_headers(self, FALSE);
   reset_stream_state(self);
 
   // The reopened handle starts at the library default, so the opt-in

@@ -65,6 +65,10 @@ struct _GstLibuvcH264Src {
   enum uvc_frame_format frame_format;
   gint negotiated_width;
   gint negotiated_height;
+  /* The camera negotiation read for its quirk row, 0 when unreadable. A reopen keeps
+   * it, so choosing a built-in header never reads a descriptor again. */
+  guint16 negotiated_vid;
+  guint16 negotiated_pid;
   /* The frame interval in force, in 100 ns units, and the whole part of its rate, which
    * is all that libuvc's whole-rate call takes. Kept so that a reopen can ask for the
    * same mode again. Both change together when the camera answers with another rate. */

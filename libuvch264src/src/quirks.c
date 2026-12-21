@@ -65,9 +65,62 @@ guint uvc_quirk_max_fps(const uvc_quirk_limits_t *limits,
     return max_fps > G_MAXUINT ? G_MAXUINT : (guint) max_fps;
 }
 
-/* Production quirk table. One row per device that needs a device-specific limit,
- * each citing the device and the evidence. Probe retry policy is universal and
- * lives in negotiate(); this table only constrains modes for matched devices.
+/* ---------------------------------------------------------------------------
+ * Built-in H.264 headers.
+ *
+ * A UVC camera does not have to send its SPS and PPS when a stream starts. When it
+ * sends none, the source can only put a stored header in front of the first IDR, and
+ * a header for another picture size makes the stream undecodable: a 1080p SPS in
+ * front of 4K slices decodes as stripes, green on the board. So every entry is keyed
+ * by its exact picture size and nothing applies to another size. Without an entry
+ * nothing goes in front of the pictures until the camera sends its own sets.
+ *
+ * Every camera at 1920x1080: the DJI Osmo Action 4's 1080p30 SPS and PPS, the only
+ * built-in header since upstream c4be3bb ("Replace the default SPS with the one from
+ * an OA4"). High profile, level 5.2, 120x68 macroblocks cropped to 1920x1080. It
+ * used to go in front of every size.
+ * --------------------------------------------------------------------------- */
+static const guint8 dji_sps_1080[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35,
+    0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x3A, 0x98, 0x03, 0xC7, 0x0C, 0xA8,
+};
+static const guint8 dji_pps[] = { 0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0xB0 };
+
+static const uvc_quirk_header_t g_every_camera_headers[] = {
+    { 1920, 1080, dji_sps_1080, sizeof dji_sps_1080, dji_pps, sizeof dji_pps },
+};
+
+/* DJI Osmo Pocket 3 (2ca3:0023) at 3840x2160: the camera's own SPS and PPS, byte for
+ * byte. Raw captures through this element on the ROCK on 2026-12-21, camera firmware
+ * unknown, 120 pictures each at 3840x2160 and 1920x1080, 30 fps:
+ *
+ *   - The camera sends its SPS and PPS once, in front of the IDR after an encoder
+ *     restart, and it restarted the encoder on every size change. Opened again in the
+ *     mode it already ran, it sent none: 120 pictures and 4 IDRs without a set.
+ *   - Its 4K SPS differs from the 1080p one only in the picture size: 240x135
+ *     macroblocks, no cropping. Its 1080p SPS and its PPS at both sizes equal the
+ *     every-camera entry byte for byte, so 1080p needs no entry here.
+ *   - With the 1080p SPS in front, that 4K run decoded at 1920x1080 with 94 decoder
+ *     errors. With this SPS instead, all 120 pictures decoded at 3840x2160 with none.
+ *
+ * Only 30 fps was captured, and this VUI says 30 fps; the 24 and 25 fps 4K modes get
+ * the same header. The camera's 1280x720, 720x1280 and 1080x1920 H.264 modes have no
+ * entry: opened again in the same mode, they get no header until the camera restarts
+ * its encoder. Add an entry only from the camera's own bytes, captured after a size
+ * change. tests/corpus/pocket3 holds the captured bytes of both sizes. */
+static const guint8 pocket3_sps_2160[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0x78, 0x00, 0x87, 0xD3, 0x50,
+    0x10, 0x10, 0x14, 0x00, 0x00, 0x0F, 0xA0, 0x00, 0x03, 0xA9, 0x80, 0x3C, 0x70, 0xCA, 0x80,
+};
+
+static const uvc_quirk_header_t g_pocket3_headers[] = {
+    { 3840, 2160, pocket3_sps_2160, sizeof pocket3_sps_2160, dji_pps, sizeof dji_pps },
+};
+
+/* Production quirk table. One row per device that needs a device-specific limit
+ * or built-in header, each citing the device and the evidence. Probe retry policy
+ * is universal and lives in negotiate(); this table only constrains modes and
+ * supplies headers for matched devices.
  *
  * ---------------------------------------------------------------------------
  * DJI Osmo Pocket 3 (2ca3:0023) - advertises H.264 modes it cannot deliver.
@@ -148,7 +201,8 @@ guint uvc_quirk_max_fps(const uvc_quirk_limits_t *limits,
  * is needed; successful first probes still stop after one attempt.
  * --------------------------------------------------------------------------- */
 static const uvc_quirk_entry_t g_uvc_quirk_table[] = {
-    { 0x2ca3, 0x0023, QUIRK_MAX_PIXEL_RATE, 248832000u },
+    { 0x2ca3, 0x0023, QUIRK_MAX_PIXEL_RATE, 248832000u,
+      g_pocket3_headers, G_N_ELEMENTS(g_pocket3_headers) },
 };
 
 #ifdef LIBUVCH264SRC_TESTING
@@ -192,6 +246,35 @@ guint32 uvc_quirks_lookup(guint16 vid, guint16 pid) {
     uvc_quirk_limits_t limits = {0};
     uvc_quirks_limits(vid, pid, &limits);
     return limits.flags;
+}
+
+static const uvc_quirk_header_t *headers_find(const uvc_quirk_header_t *headers,
+                                              gsize n, gint width, gint height) {
+    for (gsize i = 0; i < n; i++) {
+        if (headers[i].width == width && headers[i].height == height) {
+            return &headers[i];
+        }
+    }
+    return NULL;
+}
+
+const uvc_quirk_header_t *quirks_builtin_header_in(const uvc_quirk_entry_t *table,
+                                                   gsize n, guint16 vid, guint16 pid,
+                                                   gint width, gint height) {
+    const uvc_quirk_entry_t *row = quirks_find_row(table, n, vid, pid);
+    const uvc_quirk_header_t *own = row != NULL
+        ? headers_find(row->h264_headers, row->h264_header_count, width, height)
+        : NULL;
+    return own != NULL ? own
+        : headers_find(g_every_camera_headers, G_N_ELEMENTS(g_every_camera_headers),
+                       width, height);
+}
+
+const uvc_quirk_header_t *uvc_quirks_builtin_header(guint16 vid, guint16 pid,
+                                                    gint width, gint height) {
+    gsize n = 0;
+    const uvc_quirk_entry_t *table = quirks_active_table(&n);
+    return quirks_builtin_header_in(table, n, vid, pid, width, height);
 }
 
 /* The integer rate a caps fraction represents, rounded UP. A non-integral rate

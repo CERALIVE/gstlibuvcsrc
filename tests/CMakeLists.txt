@@ -986,6 +986,7 @@ set(_quirks_cases
   "quirks_synthetic_row_drop_empty:test_quirks_synthetic_row_drops_empty_mode"
   "quirks_synthetic_row_max_fps:test_quirks_synthetic_row_max_fps_ceiling"
   "quirks_limits_pure_lookup:test_quirks_limits_pure_lookup"
+  "quirks_builtin_header_lookup:test_quirks_builtin_header_lookup"
   "quirks_ladder_no_quirk_picks_4k60:test_quirks_ladder_without_quirk_picks_phantom_4k60"
   "quirks_ladder_osmo_avoids_phantom:test_quirks_ladder_with_osmo_quirk_avoids_phantom"
   "quirks_osmo_row_healthy_once:test_quirks_osmo_row_healthy_probe_once_and_still_caps"
@@ -1136,8 +1137,11 @@ add_gstcheck_multicase_test(test_cache_publish "cache-publish"
   "${STATIC_SUITE_SANITIZER}" "${_publish_cases}")
 
 add_static_gstcheck_exe(test_cache_session)
+target_compile_definitions(test_cache_session PRIVATE
+  POCKET3_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/corpus/pocket3")
 set(_session_cases "")
-foreach(scenario avc hevc codec selector geometry reopen restart reload setter bus pending)
+foreach(scenario avc hevc codec selector geometry reopen restart reload setter bus pending
+                 builtin_2160 builtin_1080 builtin_unmatched builtin_other builtin_live)
   list(APPEND _session_cases "cache_session_${scenario}:test_session_${scenario}")
 endforeach()
 add_gstcheck_multicase_test(test_cache_session "cache-session"

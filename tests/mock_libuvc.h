@@ -195,6 +195,8 @@ void mock_uvc_set_device_descriptor(int idx, uint16_t vid, uint16_t pid,
 int mock_uvc_opened_device_index(void);
 /* Per-camera mask of attempted USB string descriptor opens. */
 uint32_t mock_uvc_descriptor_open_mask(void);
+/* All of them, of any camera, counted since mock_uvc_reset(), uvc_find_devices() included. */
+int mock_uvc_descriptor_open_count(void);
 
 /* Pixel format the feeder crafts and uvc_get_format_descs() advertises. */
 void mock_uvc_set_frame_format(enum uvc_frame_format format);

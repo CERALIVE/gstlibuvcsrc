@@ -22,6 +22,14 @@
 #define AUD "\0\0\0\1\x46\x01\x10"
 #define IDR "\0\0\0\1\x26\x01\x80"
 #define AVC_IDR "\0\0\0\1\x65\x88"
+/* Real bytes of a DJI Osmo Pocket 3 (2ca3:0023), captured on the ROCK on 2026-12-21. Name
+ * and SHA-256 of each file in tests/corpus/pocket3; tests/README.md says where it was cut. */
+#define SETS_2160 "pocket3-2160-sets.h264", \
+    "2a37621424d5be8fe301a178b86ce386c5f3be27cf76abe146fa9ae22bbfa5db"
+#define IDR_2160 "pocket3-2160-idr.h264", \
+    "0023b1e2a25a930585adaebe97017159cd3207bac8cd589f48b08e0b1f5048e3"
+#define AU_1080 "pocket3-1080-au.h264", \
+    "d29b9a5950b431bbeb57e4ab50a24b074f9d7ff126900ce803d0ae2ad6e95da0"
 
 static GstLibuvcH264Src *self;
 static GstBaseSrc *src;
@@ -29,6 +37,7 @@ static GstBaseSrcClass *klass;
 static char path_a[4096], path_b[4096], path_small[4096], path_bus[4096];
 static char path_avc[4096];
 static gchar *home, *old_home;
+static guint warnings;
 
 static void
 cache_path (char *path, const char *index, int height)
@@ -76,6 +85,119 @@ setup (void)
 }
 
 static void
+count_warnings (GstDebugCategory * category, GstDebugLevel level,
+    const gchar * file, const gchar * function, gint line, GObject * object,
+    GstDebugMessage * message, gpointer data)
+{
+  (void) category, (void) file, (void) function, (void) line, (void) message;
+  if (object == data && level == GST_LEVEL_WARNING)
+    warnings++;
+}
+
+/* Device 0 streams width x height at 30 fps from now on, and warnings are counted. */
+static void
+geometry (gint width, gint height)
+{
+  mock_uvc_set_format_mode (MOCK_UVC_FORMAT_CUSTOM_GEOMETRY);
+  mock_uvc_set_geometry (width, height, 333333);
+  gst_debug_set_active (TRUE);
+  gst_debug_set_threshold_for_name ("libuvch264src", GST_LEVEL_WARNING);
+  gst_debug_add_log_function (count_warnings, self, NULL);
+}
+
+static void
+pocket3 (gint width, gint height)
+{
+  mock_uvc_set_device_descriptor (0, 0x2ca3, 0x0023, "CAM-A", 1, 7);
+  geometry (width, height);
+}
+
+static GBytes *
+fixture (const char *name, const char *sha256)
+{
+  g_autofree gchar *path = g_build_filename (POCKET3_FIXTURES, name, NULL);
+  gchar *data = NULL;
+  gsize len = 0;
+  fail_unless (g_file_get_contents (path, &data, &len, NULL), "cannot read %s", path);
+  g_autofree gchar *sum = g_compute_checksum_for_data (G_CHECKSUM_SHA256,
+      (const guchar *) data, len);
+  fail_unless (g_str_equal (sum, sha256), "%s is not the sealed fixture: %s", name, sum);
+  return g_bytes_new_take (data, len);
+}
+
+typedef struct
+{
+  const guint8 *bytes;
+  gsize len, bit;
+} Bits;
+
+static guint
+read_bits (Bits * r, guint n)
+{
+  guint value = 0;
+  while (n--) {
+    fail_unless (r->bit < r->len * 8, "SPS ends early");
+    value = value << 1 | ((r->bytes[r->bit / 8] >> (7 - r->bit % 8)) & 1);
+    r->bit++;
+  }
+  return value;
+}
+
+static guint
+read_golomb (Bits * r)
+{
+  guint zeros = 0;
+  while (!read_bits (r, 1))
+    zeros++;
+  return (1u << zeros) - 1 + read_bits (r, zeros);
+}
+
+/* The picture size the SPS at the head of an access unit describes, read as a decoder
+ * reads it (H.264 7.3.2.1.1). Only as much of the syntax as these High profile, 4:2:0,
+ * progressive sets without scaling lists use; anything else fails the test. */
+static void
+sps_size (GBytes * au, guint * width, guint * height)
+{
+  gsize len = 0;
+  const guint8 *p = g_bytes_get_data (au, &len);
+  fail_unless (len > 5 && !memcmp (p, "\0\0\0\1\x67", 5), "no SPS in front");
+  guint8 rbsp[64];
+  gsize n = 0;
+  guint zeros = 0;
+  for (gsize i = 5; i < len && !(zeros >= 2 && p[i] <= 1); i++) {
+    if (zeros >= 2 && p[i] == 3) {
+      zeros = 0;                /* emulation prevention byte */
+      continue;
+    }
+    fail_unless (n < sizeof rbsp);
+    zeros = p[i] ? 0 : zeros + 1;
+    rbsp[n++] = p[i];
+  }
+  Bits r = { rbsp, n, 0 };
+  fail_unless (read_bits (&r, 8) == 100);       /* profile_idc */
+  read_bits (&r, 16);           /* constraint flags, level_idc */
+  read_golomb (&r);             /* seq_parameter_set_id */
+  fail_unless (read_golomb (&r) == 1);  /* chroma_format_idc 4:2:0 */
+  read_golomb (&r);             /* bit depths */
+  read_golomb (&r);
+  read_bits (&r, 1);            /* qpprime_y_zero_transform_bypass_flag */
+  fail_unless (!read_bits (&r, 1));     /* seq_scaling_matrix_present_flag */
+  read_golomb (&r);             /* log2_max_frame_num_minus4 */
+  fail_unless (read_golomb (&r) == 2);  /* pic_order_cnt_type with no fields */
+  read_golomb (&r);             /* max_num_ref_frames */
+  read_bits (&r, 1);            /* gaps_in_frame_num_value_allowed_flag */
+  guint mbs_wide = read_golomb (&r) + 1, mbs_high = read_golomb (&r) + 1;
+  fail_unless (read_bits (&r, 1));      /* frame_mbs_only_flag */
+  read_bits (&r, 1);            /* direct_8x8_inference_flag */
+  guint crop[4] = { 0 };
+  if (read_bits (&r, 1))
+    for (guint i = 0; i < 4; i++)
+      crop[i] = read_golomb (&r);
+  *width = mbs_wide * 16 - 2 * (crop[0] + crop[1]);
+  *height = mbs_high * 16 - 2 * (crop[2] + crop[3]);
+}
+
+static void
 teardown (void)
 {
   klass->stop (src);
@@ -83,6 +205,7 @@ teardown (void)
   gst_object_unref (self->clock);
   self->clock = NULL;
   gst_object_unref (self);
+  gst_debug_remove_log_function (count_warnings);
   if (old_home)
     g_setenv ("HOME", old_home, TRUE);
   else
@@ -106,8 +229,9 @@ start (enum uvc_frame_format format)
   fail_unless (self->frame_format == format);
 }
 
-static void
-picture (const char *data, gsize size, const char *expected, gsize length)
+/* One delivery in, the one access unit it gives out. */
+static GBytes *
+deliver (const void *data, gsize size)
 {
   uvc_frame_t frame = { .data = (void *) data, .data_bytes = size,
     .frame_format = self->frame_format };
@@ -116,15 +240,55 @@ picture (const char *data, gsize size, const char *expected, gsize length)
   fail_unless (buf && !g_async_queue_length (self->frame_queue));
   GstMapInfo map;
   fail_unless (gst_buffer_map (buf, &map, GST_MAP_READ));
-  gboolean match = map.size == length && !memcmp (map.data, expected, length);
-  g_print ("device=%d size=%zu expected=%zu exact=%d\n",
-      mock_uvc_opened_device_index (), map.size, length, match);
+  GBytes *au = g_bytes_new (map.data, map.size);
   gst_buffer_unmap (buf, &map);
   gst_buffer_unref (buf);
+  return au;
+}
+
+static void
+picture (const char *data, gsize size, const char *expected, gsize length)
+{
+  g_autoptr (GBytes) au = deliver (data, size);
+  gsize got = 0;
+  const guint8 *bytes = g_bytes_get_data (au, &got);
+  gboolean match = got == length && !memcmp (bytes, expected, length);
+  g_print ("device=%d size=%zu expected=%zu exact=%d\n",
+      mock_uvc_opened_device_index (), got, length, match);
   fail_unless (match, "wrong access unit for opened session");
 }
 
 #define CHECK_AU(data, expected) picture (data, sizeof (data) - 1, expected, sizeof (expected) - 1)
+
+/* `au` is `front` (NULL: nothing) followed by `in` itself. */
+static void
+expect_front (GBytes * au, GBytes * in, GBytes * front)
+{
+  gsize len = 0, n = 0;
+  const guint8 *picture = g_bytes_get_data (in, &len);
+  g_autoptr (GByteArray) want = g_byte_array_new ();
+  if (front) {
+    const guint8 *sets = g_bytes_get_data (front, &n);
+    g_byte_array_append (want, sets, (guint) n);
+  }
+  g_byte_array_append (want, picture, (guint) len);
+  gboolean match = g_bytes_get_size (au) == want->len &&
+      !memcmp (g_bytes_get_data (au, NULL), want->data, want->len);
+  g_print ("device=%d size=%zu expected=%u exact=%d\n",
+      mock_uvc_opened_device_index (), g_bytes_get_size (au), want->len, match);
+  fail_unless (match, "wrong headers in front of the picture");
+}
+
+/* Delivers `in` and expects `front` in front of it. */
+static GBytes *
+check_front (GBytes * in, GBytes * front)
+{
+  GBytes *au = deliver (g_bytes_get_data (in, NULL), g_bytes_get_size (in));
+  expect_front (au, in, front);
+  return au;
+}
+
+#define CHECK_FRONT(in, front) g_bytes_unref (check_front (in, front))
 
 GST_START_TEST (test_session_avc)
 {
@@ -305,6 +469,111 @@ GST_START_TEST (test_session_pending)
 }
 GST_END_TEST;
 
+/* The camera's own 4K sets, never the 1080p ones, when it sends none at 3840x2160. A reopen
+ * chooses them again from what negotiation read, without reading a descriptor for it. */
+GST_START_TEST (test_session_builtin_2160)
+{
+  g_autoptr (GBytes) sets = fixture (SETS_2160);
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  /* Every open enumerates both cameras, one read each. Only negotiation adds a read. */
+  const int cameras = 2;
+  g_object_set (self, "index", "0", NULL);
+  pocket3 (3840, 2160);
+  start (AVC);
+  fail_unless (mock_uvc_descriptor_open_count () == cameras + 1, "%d descriptor reads to start",
+      mock_uvc_descriptor_open_count ());
+  g_autoptr (GBytes) au = deliver (g_bytes_get_data (idr, NULL), g_bytes_get_size (idr));
+  guint width = 0, height = 0;
+  sps_size (au, &width, &height);
+  g_print ("SPS describes %ux%u\n", width, height);
+  fail_unless (width == 3840 && height == 2160, "SPS describes %ux%u", width, height);
+  expect_front (au, idr, sets);
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  CHECK_FRONT (idr, sets);
+  fail_unless (mock_uvc_descriptor_open_count () == 2 * cameras + 1,
+      "%d descriptor reads after the reopen", mock_uvc_descriptor_open_count ());
+  fail_unless (warnings == 0);
+}
+GST_END_TEST;
+
+/* 1080p goes out as before: the camera's own sets are the built-in ones byte for byte. */
+GST_START_TEST (test_session_builtin_1080)
+{
+  g_autoptr (GBytes) au = fixture (AU_1080);
+  g_autoptr (GBytes) sets = g_bytes_new_from_bytes (au, 0, sizeof AVC_DEFAULTS - 1);
+  g_autoptr (GBytes) idr = g_bytes_new_from_bytes (au, sizeof AVC_DEFAULTS - 1,
+      g_bytes_get_size (au) - (sizeof AVC_DEFAULTS - 1));
+  fail_unless (!memcmp (g_bytes_get_data (sets, NULL), AVC_DEFAULTS, sizeof AVC_DEFAULTS - 1));
+  pocket3 (1920, 1080);
+  start (AVC);
+  g_autoptr (GBytes) first = check_front (idr, sets);
+  guint width = 0, height = 0;
+  sps_size (first, &width, &height);
+  fail_unless (width == 1920 && height == 1080, "SPS describes %ux%u", width, height);
+  CHECK_FRONT (au, NULL);
+  fail_unless (warnings == 0);
+}
+GST_END_TEST;
+
+/* No entry for the size: nothing in front, and one warning per start, not per reopen. */
+GST_START_TEST (test_session_builtin_unmatched)
+{
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  pocket3 (1280, 720);
+  start (AVC);
+  fail_unless (warnings == 1, "%u warnings after the start", warnings);
+  CHECK_FRONT (idr, NULL);
+  CHECK_FRONT (idr, NULL);
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  CHECK_FRONT (idr, NULL);
+  fail_unless (warnings == 1, "%u warnings after the reopen", warnings);
+  klass->stop (src);
+  start (AVC);
+  CHECK_FRONT (idr, NULL);
+  fail_unless (warnings == 2, "%u warnings after the second start", warnings);
+}
+GST_END_TEST;
+
+/* A camera without a row never gets the 1080p sets at another size. */
+GST_START_TEST (test_session_builtin_other)
+{
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  geometry (3840, 2160);
+  start (AVC);
+  CHECK_FRONT (idr, NULL);
+  fail_unless (warnings == 1, "%u warnings", warnings);
+}
+GST_END_TEST;
+
+/* Sets the camera sent in this session, and the file saved from them, win over the table. */
+GST_START_TEST (test_session_builtin_live)
+{
+  g_autoptr (GBytes) sets = g_bytes_new_static (AVC_SETS, sizeof AVC_SETS - 1);
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  g_autoptr (GByteArray) both = g_byte_array_new ();
+  g_byte_array_append (both, (const guint8 *) AVC_SETS, sizeof AVC_SETS - 1);
+  g_byte_array_append (both, g_bytes_get_data (idr, NULL), (guint) g_bytes_get_size (idr));
+  g_autoptr (GBytes) update = g_bytes_new (both->data, both->len);
+  char path_2160[4096];
+  fail_unless (spspps_build_path (path_2160, sizeof path_2160, home, A, 0, 3840, 2160) > 0);
+  pocket3 (3840, 2160);
+  start (AVC);
+  CHECK_FRONT (update, NULL);
+  CHECK_FRONT (idr, NULL);
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  CHECK_FRONT (idr, sets);
+  klass->stop (src);
+  start (AVC);
+  CHECK_FRONT (idr, sets);
+  klass->stop (src);
+  g_clear_pointer (&self->header_index, g_free);        /* read the file like a new process */
+  start (AVC);
+  CHECK_FRONT (idr, sets);
+  fail_unless (warnings == 0);
+  fail_unless (unlink (path_2160) == 0);
+}
+GST_END_TEST;
+
 static Suite *
 cache_session_suite (void)
 {
@@ -322,6 +591,11 @@ cache_session_suite (void)
   tcase_add_test (tc, test_session_setter);
   tcase_add_test (tc, test_session_bus);
   tcase_add_test (tc, test_session_pending);
+  tcase_add_test (tc, test_session_builtin_2160);
+  tcase_add_test (tc, test_session_builtin_1080);
+  tcase_add_test (tc, test_session_builtin_unmatched);
+  tcase_add_test (tc, test_session_builtin_other);
+  tcase_add_test (tc, test_session_builtin_live);
   suite_add_tcase (suite, tc);
   return suite;
 }
