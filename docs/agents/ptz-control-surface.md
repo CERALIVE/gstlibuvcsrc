@@ -5,7 +5,7 @@
 Two independent surfaces, both capability-gated:
 
 **Native GObject properties (always available, no socket needed)**
-Set `pan`, `tilt`, `zoom` via `g_object_set()` or `gst-launch-1.0 ... pan=N`. The `set-ptz` action signal drives all three in one call. These are the preferred interface for programmatic control from cerastream/CeraUI.
+Set `pan`, `tilt`, `zoom` via `g_object_set()` while playing. Properties set before the camera opens, including on a `gst-launch-1.0` command line, are ignored. The `set-ptz` action signal drives all three in one call. These are the preferred interface for programmatic control from cerastream/CeraUI.
 
 **Opt-in Unix-domain socket (default off)**
 Set `control-socket=true` to enable. The socket accepts plain text commands: `PAN_TILT <pan> <tilt>`, `ZOOM <value>`, `GET_POSITION`, and `GET_CAPABILITIES`, one per connection, with or without a line ending. Routes through the same `ptz_set_pan/tilt/zoom` helpers as the native props — same clamping, same capability gate, same locking. A consumer must read the resolved `control-socket-path` property (or set an explicit path) after enabling the socket.

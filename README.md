@@ -54,10 +54,31 @@ gst-launch-1.0 libuvch264src index="1234:5678" \
   ! video/x-h264 ! fakesink
 ```
 
-**Pan/tilt/zoom (capability-gated — silently ignored if device doesn't support it):**
-```
-gst-launch-1.0 libuvch264src index=0 pan=18000 tilt=0 zoom=100 \
-  ! video/x-h264 ! fakesink
+**Pan, tilt and zoom while playing**
+
+`gst-launch-1.0` sets properties before the camera opens, so the camera never
+receives those moves. This Python 3 example uses PyGObject and the GStreamer
+bindings. It waits for playback before asking the camera to move its supported
+axes. Press Enter to stop.
+
+```python
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+
+Gst.init(None)
+pipeline = Gst.parse_launch("libuvcsrc name=cam index=0 ! video/x-h264 ! fakesink")
+try:
+    pipeline.set_state(Gst.State.PLAYING)
+    result, state, _ = pipeline.get_state(10 * Gst.SECOND)
+    if result != Gst.StateChangeReturn.SUCCESS or state != Gst.State.PLAYING:
+        raise RuntimeError("Camera did not reach PLAYING")
+    if not pipeline.get_by_name("cam").emit("set-ptz", 18000, 0, 100):
+        raise RuntimeError("Camera does not support PTZ or a move failed")
+    input("Press Enter to stop: ")
+finally:
+    pipeline.set_state(Gst.State.NULL)
 ```
 
 ---
