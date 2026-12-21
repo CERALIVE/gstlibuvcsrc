@@ -475,12 +475,16 @@ GST_END_TEST;
 static sem_t accepted, frames, finished;
 static gint exhausted, backed_off, listener_flags, client_flags, client_timeout;
 static gboolean watch_accept;
+/* The linked cache code also calls lstat. Only the socket under test may
+ * consume a fault or advance the start/stop handshake. */
+static const gchar *watched_path;
 static __thread int listener = -1;
 static __thread int accepted_fd = -1;
 static gboolean check_owner, checked_open;
 static sem_t checking, edited;
 static gboolean edit_path;
 static __thread const gchar *change_dir_after_bind;
+static __thread const gchar *bind_path;
 static __thread gboolean changed_dir;
 static gboolean wait_for (sem_t * sem);
 static gboolean no_timeouts;    /* only the stop channel may end a wait */
@@ -538,9 +542,19 @@ int
 bind (int fd, const struct sockaddr *addr, socklen_t len)
 {
   int result = syscall (SYS_bind, fd, addr, len);
-  if (result == 0 && change_dir_after_bind) {
+  if (result != 0 || !bind_path || len != sizeof (struct sockaddr_un)
+      || addr->sa_family != AF_UNIX)
+    return result;
+  const struct sockaddr_un *un = (const struct sockaddr_un *) addr;
+  gboolean matches = strncmp (un->sun_path, bind_path, sizeof (un->sun_path)) == 0;
+  if (change_dir_after_bind) {
+    /* Also exercise a regression that passes the unresolved name to bind. */
+    if (!matches && strncmp (un->sun_path, "ptz", sizeof (un->sun_path)) != 0)
+      return result;
     changed_dir = chdir (change_dir_after_bind) == 0;
     change_dir_after_bind = NULL;
+  } else if (matches) {
+    listener = fd;
   }
   return result;
 }
@@ -557,20 +571,23 @@ __wrap_poll (struct pollfd *fds, nfds_t n, int timeout)
   return __real_poll (fds, n, no_timeouts ? -1 : timeout);
 }
 
-#define FAILS_ONCE(call, params, args) \
-  int __real_##call params; \
-  int __wrap_##call params { \
-    if (g_strcmp0 (fault, #call) != 0) \
-      return __real_##call args; \
-    fault = NULL; \
-    errno = EIO; \
-    return -1; \
-  }
-FAILS_ONCE (chmod, (const char *path, mode_t mode), (path, mode))
+int __real_chmod (const char *, mode_t);
+int
+__wrap_chmod (const char *path, mode_t mode)
+{
+  if (g_strcmp0 (path, watched_path) != 0 || g_strcmp0 (fault, "chmod") != 0)
+    return __real_chmod (path, mode);
+  fault = NULL;
+  errno = EIO;
+  return -1;
+}
+
 int __real_lstat (const char *, struct stat *);
 int
 __wrap_lstat (const char *path, struct stat *st)
 {
+  if (g_strcmp0 (path, watched_path) != 0)
+    return __real_lstat (path, st);
   if (g_strcmp0 (fault, "lstat") == 0) {
     fault = NULL;
     errno = EIO;
@@ -590,14 +607,11 @@ int __real_listen (int, int);
 int
 __wrap_listen (int fd, int backlog)
 {
-  if (g_strcmp0 (fault, "listen") == 0) {
+  if (fd == listener && g_strcmp0 (fault, "listen") == 0) {
     fault = NULL;
     errno = EIO;
     return -1;
   }
-  /* take_path also listens. Keep the element's fd, not its replacement. */
-  if (listener < 0)
-    listener = fd;
   return __real_listen (fd, backlog);
 }
 
@@ -928,8 +942,10 @@ GST_START_TEST (test_socket_release)
   gboolean unknown = g_str_equal (scenario, "lstat");
   gchar *path = IN_RUNTIME_DIR ("ptz");
   g_object_set (camera, "control-socket-path", path, NULL);
+  bind_path = watched_path = path;
   fault = replaced ? NULL : scenario;
   gboolean video = plays (), served = answers (path), reached = fault == NULL;
+  bind_path = NULL;             /* take_path must not replace the original fd */
   fault = NULL;
   gboolean left = count_sockets_in_dir (runtime_dir) == 1;
   Owner next = {.kind = "stale",.path = path,.fd = -1 };
@@ -942,6 +958,7 @@ GST_START_TEST (test_socket_release)
   check_owner = replaced;
   gst_element_set_state (bin, GST_STATE_NULL);
   check_owner = FALSE;
+  watched_path = NULL;
   gboolean kept = release_path (&next);
   fail_unless (!replaced || checked_open, "ownership checked after listener close");
   g_print ("release %s: reached=%d video=%d served=%d left=%d kept=%d\n",
@@ -968,10 +985,14 @@ check_bind_directory (gboolean relative)
       relative ? "ptz" : ours, NULL);
   gboolean ready = pause_element (second) && chmod (other, 0700) == 0
       && chdir (a) == 0;
+  g_autofree gchar *cwd = getcwd (NULL, 0);
+  g_autofree gchar *physical = cwd ? g_build_filename (cwd, "ptz", NULL) : NULL;
+  bind_path = relative ? physical : ours;
   changed_dir = FALSE;
   change_dir_after_bind = b;
   gboolean started = ready && pause_element (bin);
   change_dir_after_bind = NULL;
+  bind_path = NULL;
   g_autofree gchar *published = socket_path (camera);
   /* getcwd resolves symlinks in TMPDIR only for the relative request. */
   g_autofree gchar *expected = relative ? realpath (ours, NULL) : g_strdup (ours);
@@ -1013,6 +1034,7 @@ GST_START_TEST (test_socket_configuration)
   g_object_set (camera, "control-socket", TRUE, name, bound, NULL);
   sem_init (&checking, 0, 0);
   sem_init (&edited, 0, 0);
+  watched_path = bound;
   edit_path = TRUE;
   GThread *start = g_thread_new ("start", pause_element, bin);
   gboolean reached = wait_for (&checking);
@@ -1029,6 +1051,7 @@ GST_START_TEST (test_socket_configuration)
   sem_post (&edited);
   g_thread_join (stop);
   edit_path = FALSE;
+  watched_path = NULL;
   g_autofree gchar *stopped = socket_path (camera);
   gboolean reads = g_strcmp0 (running, bound) == 0
       && g_strcmp0 (stopping, edit.path) == 0
