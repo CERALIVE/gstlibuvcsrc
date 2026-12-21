@@ -46,8 +46,9 @@ debian:trixie-slim@sha256:d7e12182ce18b85b93007c1dedf31f2d29e01ccf3182cc4017c709
 
 `scripts/build-libuvc.sh` pins fork commit `e6620fa` on `main`.
 The fork guard also requires its lost-stream notice flag, `UVC_STREAM_NOTIFY_LOSS` (0x02).
-CMake and Meson require both `uvc_set_transfer_buffers` and
-`uvc_get_stream_ctrl_format_size_interval`. Check the loaded library as well.
+CMake and Meson require `uvc_set_transfer_buffers`,
+`uvc_get_stream_ctrl_format_size_interval` and `UVC_STREAM_NOTIFY_LOSS`.
+Check the loaded library as well.
 The arch matrix rejects unknown `TARGETARCH` values.
 
 **Two stages: pinned Debian 13 Trixie `build`, then `FROM scratch` `runtime`.**

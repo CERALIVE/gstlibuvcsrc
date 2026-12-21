@@ -90,6 +90,7 @@ struct uvc_device_handle {
   pthread_mutex_t lock; /* guards running */
   int running;
   int started;
+  int notify_loss; /* started with UVC_STREAM_NOTIFY_LOSS */
   uvc_frame_callback_t *cb;
   void *user_ptr;
   uint8_t *frame_buf;
@@ -107,6 +108,10 @@ static enum uvc_frame_format g_frame_format = UVC_FRAME_FORMAT_H264;
 static mock_uvc_frame_mode_t g_frame_mode = MOCK_UVC_FRAME_VALID;
 static mock_uvc_format_mode_t g_format_mode = MOCK_UVC_FORMAT_NORMAL;
 static int g_max_frames = 0; /* 0 = until uvc_stop_streaming() */
+static int g_loss_notices = 1;
+static void (*g_notice_hook)(void);
+static int g_start_count = 0;
+static int g_notified_start_count = 0;
 static int g_frame_interval_us = 2000; /* feeder inter-frame sleep; controllable cadence */
 
 /* Geometry advertised under MOCK_UVC_FORMAT_CUSTOM_GEOMETRY (default 1080p30). */
@@ -230,6 +235,9 @@ void mock_uvc_reset(void) {
   g_frame_mode = MOCK_UVC_FRAME_VALID;
   g_format_mode = MOCK_UVC_FORMAT_NORMAL;
   g_max_frames = 0;
+  g_loss_notices = 1;
+  g_notice_hook = NULL;
+  g_start_count = g_notified_start_count = 0;
   g_frame_interval_us = 2000;
   g_geom_width = 1920;
   g_geom_height = 1080;
@@ -365,6 +373,32 @@ void mock_uvc_set_max_frames(int max_frames) {
   pthread_mutex_lock(&g_lock);
   g_max_frames = max_frames;
   pthread_mutex_unlock(&g_lock);
+}
+
+void mock_uvc_set_loss_notices(int notices) {
+  pthread_mutex_lock(&g_lock);
+  g_loss_notices = notices;
+  pthread_mutex_unlock(&g_lock);
+}
+
+void mock_uvc_set_notice_hook(void (*hook)(void)) {
+  pthread_mutex_lock(&g_lock);
+  g_notice_hook = hook;
+  pthread_mutex_unlock(&g_lock);
+}
+
+int mock_uvc_start_count(void) {
+  pthread_mutex_lock(&g_lock);
+  int n = g_start_count;
+  pthread_mutex_unlock(&g_lock);
+  return n;
+}
+
+int mock_uvc_notified_start_count(void) {
+  pthread_mutex_lock(&g_lock);
+  int n = g_notified_start_count;
+  pthread_mutex_unlock(&g_lock);
+  return n;
 }
 
 void mock_uvc_set_ptz_range(int32_t pan_min, int32_t pan_max,
@@ -630,6 +664,8 @@ static void *feeder_main(void *arg) {
   enum uvc_frame_format fmt = g_frame_format;
   mock_uvc_frame_mode_t mode = g_frame_mode;
   int max_frames = g_max_frames;
+  int loss_notices = g_loss_notices;
+  void (*notice_hook)(void) = g_notice_hook;
   int frame_interval_us = g_frame_interval_us;
   pthread_mutex_unlock(&g_lock);
 
@@ -656,8 +692,14 @@ static void *feeder_main(void *arg) {
     pthread_mutex_lock(&h->lock);
     int run = h->running;
     pthread_mutex_unlock(&h->lock);
-    if (!run)
+    if (!run) {
+      if (mode == MOCK_UVC_FRAME_LOST_AT_STOP && h->notify_loss) {
+        h->cb(NULL, h->user_ptr);
+        if (notice_hook)
+          notice_hook();
+      }
       break;
+    }
 
     pthread_mutex_lock(&g_lock);
     int delivered = g_frames_delivered;
@@ -665,6 +707,15 @@ static void *feeder_main(void *arg) {
 
     /* SILENT: the stream started successfully and the endpoint never delivers. */
     if (mode == MOCK_UVC_FRAME_SILENT) {
+      break;
+    }
+
+    if (mode == MOCK_UVC_FRAME_LOST && delivered >= max_frames) {
+      for (int i = 0; h->notify_loss && i < loss_notices; i++) {
+        h->cb(NULL, h->user_ptr);
+        if (notice_hook)
+          notice_hook();
+      }
       break;
     }
 
@@ -702,8 +753,8 @@ static void *feeder_main(void *arg) {
     delivered = g_frames_delivered;
     pthread_mutex_unlock(&g_lock);
 
-    if (mode != MOCK_UVC_FRAME_DISCONNECT && max_frames > 0 &&
-        delivered >= max_frames) {
+    if (mode != MOCK_UVC_FRAME_DISCONNECT && mode != MOCK_UVC_FRAME_LOST &&
+        max_frames > 0 && delivered >= max_frames) {
       break;
     }
 
@@ -1254,7 +1305,6 @@ uvc_error_t uvc_start_streaming(uvc_device_handle_t *devh,
                                 uvc_stream_ctrl_t *ctrl,
                                 uvc_frame_callback_t *cb, void *user_ptr,
                                 uint8_t flags) {
-  (void)flags;
   if (!devh || !cb)
     return UVC_ERROR_INVALID_PARAM;
   mock_uvc_note("run %u; ", ctrl ? ctrl->dwFrameInterval : 0);
@@ -1265,10 +1315,13 @@ uvc_error_t uvc_start_streaming(uvc_device_handle_t *devh,
   if (inject != UVC_SUCCESS)
     return inject;
 
+  devh->notify_loss = (flags & UVC_STREAM_NOTIFY_LOSS) != 0;
   pthread_mutex_lock(&g_lock);
   g_frames_delivered = 0;
   g_last_started_payload = (ctrl != NULL) ? ctrl->dwMaxPayloadTransferSize : 0;
   g_last_started_transfer_buffers = g_last_transfer_buffers;
+  g_start_count++;
+  g_notified_start_count += devh->notify_loss;
   pthread_mutex_unlock(&g_lock);
 
   devh->cb = cb;

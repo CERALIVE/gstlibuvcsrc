@@ -34,5 +34,10 @@ foreach symbol : ['uvc_set_transfer_buffers', 'uvc_get_stream_ctrl_format_size_i
     error('CeraLive libuvc with ' + symbol + ' is required')
   endif
 endforeach
+# Every stream starts with the fork's lost-stream notice.
+if not cc.has_header_symbol('libuvc/libuvc.h', 'UVC_STREAM_NOTIFY_LOSS',
+    dependencies: libuvc_dep, args: '-D_GNU_SOURCE')
+  error('CeraLive libuvc with UVC_STREAM_NOTIFY_LOSS is required')
+endif
 
 subdir('src')

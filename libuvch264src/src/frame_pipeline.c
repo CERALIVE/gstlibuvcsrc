@@ -796,10 +796,23 @@ static gboolean publish(GstLibuvcH264Src *self, DeliveryTime *time, const Header
  * than a synthetic constant rate; rewriting PTS onto the nominal grid is what
  * caused the historical skip/stall artifacts. Regression-guarded by
  * tests/test_framerate_mismatch.c (and tests/test_pts_drift.c). */
+gchar loss_notice;
+
 void frame_callback(uvc_frame_t *frame, void *ptr) {
     GstLibuvcH264Src *self = (GstLibuvcH264Src *)ptr;
 
-    if (!frame || !frame->data || frame->data_bytes <= 0) {
+    /* libuvc's lost-stream notice. This thread must not call libuvc, so it only goes
+       on the queue, behind the pictures delivered before it; a flush drops it. */
+    if (!frame) {
+        GST_OBJECT_LOCK(self);
+        GAsyncQueue *queue = g_async_queue_ref(self->frame_queue);
+        GST_OBJECT_UNLOCK(self);
+        g_async_queue_push(queue, LOSS_NOTICE);
+        g_async_queue_unref(queue);
+        return;
+    }
+
+    if (!frame->data || frame->data_bytes <= 0) {
         GST_WARNING_OBJECT(self, "Empty or invalid frame received.");
         return;
     }

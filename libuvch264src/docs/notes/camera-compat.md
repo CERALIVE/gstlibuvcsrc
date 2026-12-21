@@ -111,7 +111,8 @@ gst-launch-1.0 libuvch264src reconnect=true index="serial:CAM-001" ! video/x-h26
 ```
 
 See AGENTS.md DISCONNECT / RECONNECT BEHAVIOR for the exact detection window
-(~5 s of silence) and backoff schedule (1, 2, 4, 8, 16 s, five attempts).
+(~5 s of silence, or at once when libuvc reports the stream lost) and backoff
+schedule (1, 2, 4, 8, 16 s, five attempts).
 
 ### Step 5: check for a vid:pid quirk match
 

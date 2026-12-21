@@ -55,7 +55,7 @@ Read this property back after `PAUSED` to discover the resolved path. While the 
 
 ### `reconnect` (boolean, default `false`)
 
-Opt-in bounded-backoff teardown/reopen on sustained silence. Default is **off**:
+Opt-in bounded-backoff teardown/reopen on a lost or silent stream. Default is **off**:
 the default `auto-port-reset=true` first attempts one-shot wedge recovery before
 `GST_ELEMENT_ERROR(RESOURCE, READ)`. With `reconnect=true`, the reconnect ladder
 runs instead. See DISCONNECT / RECONNECT BEHAVIOR.
@@ -86,7 +86,7 @@ Delivered pictures required after recovery before the one-shot port reset re-arm
 
 ### `auto-port-reset` (boolean, default `true`)
 
-Controls the silence-triggered wedge-recovery port reset. The default remains `true` and preserves the always-on recovery behavior. Set it to `false` for a device or scenario where issuing `USBDEVFS_RESET` risks stranding the camera; sustained silence then skips the reset and falls through to the normal `RESOURCE/READ` disconnect error path.
+Controls the wedge-recovery port reset for a lost or silent stream. The default remains `true` and preserves the always-on recovery behavior. Set it to `false` for a device or scenario where issuing `USBDEVFS_RESET` risks stranding the camera; a lost or silent stream then skips the reset and falls through to the normal `RESOURCE/READ` disconnect error path.
 
 ### `deep-port-recovery` (boolean, default `false`)
 

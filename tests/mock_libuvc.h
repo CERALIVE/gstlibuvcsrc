@@ -45,8 +45,9 @@ typedef enum {
    * with MOCK_UVC_FRAME_FORMAT=H265. For overflow-detection tests only. */
   MOCK_UVC_FRAME_OVERSIZED_VPS,
   /* Simulated cable pull: the feeder stops delivering frames and goes silent.
-   * Real libuvc does NOT pass a NULL frame on disconnect in callback mode -
-   * the callback simply stops being invoked (spike verdict, Task 4). */
+   * Without UVC_STREAM_NOTIFY_LOSS real libuvc does NOT pass a NULL frame on
+   * disconnect in callback mode - the callback simply stops being invoked
+   * (spike verdict, Task 4). */
   MOCK_UVC_FRAME_DISCONNECT,
   /* Mid-GOP join: the feeder leads each stream with a few bare non-IDR slices
    * (no SPS/PPS/IDR) before the first IDR access unit. Lets a test prove the
@@ -59,6 +60,14 @@ typedef enum {
    * trusted as proof of recovery. DISCONNECT cannot model it: that mode always
    * delivers at least one frame per stream before going quiet. */
   MOCK_UVC_FRAME_SILENT,
+  /* A lost stream as libuvc reports it: max_frames frames (0 = none), then, only
+   * if the stream was started with UVC_STREAM_NOTIFY_LOSS, the NULL frame(s) set
+   * by mock_uvc_set_loss_notices(), then nothing. */
+  MOCK_UVC_FRAME_LOST,
+  /* Frames until Stop, then, with UVC_STREAM_NOTIFY_LOSS, one NULL frame before
+   * the feeder exits: a report the callback thread had already taken when Stop
+   * began, which Stop waits for when it joins that thread. */
+  MOCK_UVC_FRAME_LOST_AT_STOP,
 } mock_uvc_frame_mode_t;
 
 /* Device-negotiated dwMaxPayloadTransferSize the mock reports from
@@ -196,6 +205,17 @@ void mock_uvc_set_frame_mode(mock_uvc_frame_mode_t mode);
 /* Stop the feeder after delivering this many frames (0 = run until
  * uvc_stop_streaming()). DISCONNECT mode treats this as the silence point. */
 void mock_uvc_set_max_frames(int max_frames);
+
+/* NULL frames MOCK_UVC_FRAME_LOST delivers, one per loss report (default 1). */
+void mock_uvc_set_loss_notices(int notices);
+
+/* Called on the feeder thread after each NULL frame has been delivered. */
+void mock_uvc_set_notice_hook(void (*hook)(void));
+
+/* Streams started since mock_uvc_reset(), and how many of them asked for
+ * UVC_STREAM_NOTIFY_LOSS. */
+int mock_uvc_start_count(void);
+int mock_uvc_notified_start_count(void);
 
 /* Stubbed PTZ ranges returned by the uvc_get_*_abs() MIN/MAX requests. */
 void mock_uvc_set_ptz_range(int32_t pan_min, int32_t pan_max,

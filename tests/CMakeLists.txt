@@ -1440,6 +1440,14 @@ set(_reconnect_cases
   "deep_recovery_skipped_on_reset_recovery:test_deep_recovery_skipped_when_the_reset_recovers"
   "deep_recovery_retry_pass:test_deep_recovery_retries_once_and_can_recover"
   "deep_recovery_refusal:test_deep_recovery_refusal_falls_through_honestly"
+  "loss_notice_starts_recovery:test_loss_notice_starts_recovery"
+  "loss_notice_reconnects:test_loss_notice_reconnects"
+  "loss_notice_ladder_bounded:test_loss_notice_ladder_bounded"
+  "loss_notice_reset_one_shot:test_loss_notice_reset_one_shot"
+  "loss_notice_frames_go_first:test_loss_notice_frames_go_first"
+  "loss_notice_stale_after_teardown:test_loss_notice_stale_after_teardown"
+  "loss_notice_at_stop_ignored:test_loss_notice_at_stop_ignored"
+  "loss_notice_settle_keeps_pace:test_loss_notice_settle_keeps_pace"
 )
 # start() may spawn the control thread, so keep these off the shared socket
 # resource like the other start()-driven suites (RESOURCE_LOCK, applied by helper).

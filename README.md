@@ -230,6 +230,16 @@ gst-launch-1.0 libuvch264src index="1234:5678" \
 
 ---
 
+### Disconnect detection
+
+The element starts every stream with libuvc's lost-stream notice. When libuvc
+sees the stream lost (an unplug, eight stalled requests in a row, or the bytes of
+eight maximum-size frames without a picture), it says so, and the element starts
+the recovery below at once instead of after five seconds without a frame.
+Pictures that arrived before the notice still go downstream first. libuvc cannot
+see a camera that just stops sending, so five seconds without a frame still count
+as a disconnect. A stream the element stops itself is never treated as lost.
+
 ### Wedged-device recovery (enabled by default)
 
 A UVC device can go silent while still fully present on the bus — enumerated and
@@ -482,7 +492,7 @@ This element stamps PTS as pipeline running-time. Residual A/V drift with a Blue
 | `transfer-buffers` | uint | `0` | USB transfer buffer count hint; `0` = library default (no device write); nonzero clamped to `[2, 100]`, applied right before streaming starts |
 | `reset-settle-max-ms` | uint | `8000` | Budget (ms) for the element's own readiness loop after a port reset: re-enumeration polling + reopen retries + wait for the first real frame. A budget, not a delay. Does **not** bound the synchronous libuvc teardown, which can push the total past it |
 | `reset-rearm-frames` | uint | `30` | Pictures the device must deliver after a recovery before the one-shot port reset re-arms for a later wedge |
-| `auto-port-reset` | bool | `true` | Issue the silence-triggered USB port reset; set `false` to skip `USBDEVFS_RESET` and use normal disconnect handling |
+| `auto-port-reset` | bool | `true` | Issue the USB port reset for a lost or silent stream; set `false` to skip `USBDEVFS_RESET` and use normal disconnect handling |
 | `deep-port-recovery` | bool | `false` | Escalate once more when the port reset AND its reopens have both failed: a device-level `authorized` re-probe, or a port-level `disable` cycle if the device no longer enumerates. Needs root; never runs on a hub carrying another device. Off by default — proven to fire on hardware, not proven to recover |
 | `deliverable-caps` | GstCaps, read-only | `NULL` | Post-quirk mode ladder; NULL means unknown, not empty |
 

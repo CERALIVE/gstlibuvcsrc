@@ -75,10 +75,14 @@ check_symbol_exists(uvc_set_transfer_buffers "libuvc/libuvc.h"
 # The same for the fork's later exact-interval call, which an older fork lacks as well.
 check_symbol_exists(uvc_get_stream_ctrl_format_size_interval "libuvc/libuvc.h"
   HAVE_UVC_STREAM_CTRL_INTERVAL)
+# Every stream starts with the fork's lost-stream notice.
+check_symbol_exists(UVC_STREAM_NOTIFY_LOSS "libuvc/libuvc.h"
+  HAVE_UVC_STREAM_NOTIFY_LOSS)
 unset(CMAKE_REQUIRED_LIBRARIES)
 unset(CMAKE_REQUIRED_INCLUDES)
-if(NOT HAVE_UVC_TRANSFER_BUFFERS OR NOT HAVE_UVC_STREAM_CTRL_INTERVAL)
-  message(FATAL_ERROR "CeraLive libuvc with uvc_set_transfer_buffers and uvc_get_stream_ctrl_format_size_interval is required")
+if(NOT HAVE_UVC_TRANSFER_BUFFERS OR NOT HAVE_UVC_STREAM_CTRL_INTERVAL
+    OR NOT HAVE_UVC_STREAM_NOTIFY_LOSS)
+  message(FATAL_ERROR "CeraLive libuvc with uvc_set_transfer_buffers, uvc_get_stream_ctrl_format_size_interval and UVC_STREAM_NOTIFY_LOSS is required")
 endif()
 
 # -----------------------------------------------------------------------------

@@ -23,8 +23,9 @@ The public fork can be fetched without credentials.
 
 The upstream fallback was removed. The pinned fork already includes the UVC 1.5
 header and auto-detach changes, H.265 support and the CVE-2026-1991 guards
-from `eae7f49`. The plugin also requires the transfer-buffer setter and exact
-frame interval API. Meson and CMake reject libraries missing either call.
+from `eae7f49`. The plugin also requires the transfer-buffer setter, the exact
+frame interval API and the lost-stream notice flag, which it starts every
+stream with. Meson and CMake reject libraries missing any of them.
 
 ---
 

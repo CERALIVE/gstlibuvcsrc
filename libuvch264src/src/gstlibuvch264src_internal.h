@@ -79,10 +79,10 @@ struct _GstLibuvcH264Src {
   _Atomic(GAsyncQueue *) frame_queue;
   gboolean streaming;
   gint flushing; /* atomic: set by unlock(), checked by create() to bail out */
-  /* Sustained-silence disconnect detection + opt-in reconnect (Task 18). libuvc
-   * delivers no NULL frame on unplug in callback mode (it goes silent), so
-   * create() infers a disconnect after DISCONNECT_TIMEOUT_COUNT consecutive 1s
-   * timeouts. Reset in start() and whenever a real frame arrives. */
+  /* Sustained-silence disconnect detection + opt-in reconnect (Task 18). A loss
+   * libuvc reports ends the wait at once; one it cannot see goes silent, so
+   * create() also infers a disconnect after DISCONNECT_TIMEOUT_COUNT consecutive
+   * 1s timeouts. Reset in start() and whenever a real frame arrives. */
   gint consecutive_timeouts;
   gboolean reconnect_enabled; /* PROP_RECONNECT: opt-in in-element auto-reconnect */
   /* Attempts used since create() last handed on a picture. It survives a flush, which

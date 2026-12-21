@@ -1671,6 +1671,427 @@ GST_START_TEST (test_reconnect_backoff_interrupt)
 
 GST_END_TEST;
 
+/* ------------------------------------------------------------------------- */
+/* Lost-stream notice                                                         */
+/*                                                                            */
+/* Started with UVC_STREAM_NOTIFY_LOSS, libuvc calls the frame callback once  */
+/* with a NULL frame when the stream is lost. The element must start at once  */
+/* the recovery it would otherwise start after five silent seconds, under the */
+/* same one-shot reset and reconnect ladder, hand nothing for the notice      */
+/* downstream, and never count a report from a stream it stopped.            */
+/* ------------------------------------------------------------------------- */
+
+/* Private to the element: DISCONNECT_TIMEOUT_COUNT. */
+#define EXPECTED_SILENT_SECONDS 5
+#define NOTICE_CALLS 16
+
+typedef struct
+{
+  mock_uvc_frame_mode_t mode;   /* the first stream */
+  gint frames;
+  gint notices;                 /* 0 = one */
+  mock_uvc_frame_mode_t then_mode;      /* every stream after the first reset or backoff */
+  gint then_frames;
+  gboolean reconnect;
+  gboolean no_port_reset;
+  guint settle_ms;              /* 0 = default */
+  gboolean hold_first;          /* the sink holds the first picture until a NULL frame */
+} NoticeSetup;
+
+/* Everything below is written and read under notice_lock. */
+typedef struct
+{
+  NoticeSetup setup;
+  gint notified;                /* NULL frames the mock has delivered */
+  gint buffers;
+  gint64 last_buffer_us;
+  gboolean bad_buffer;
+  gint recovery_buffers;        /* buffers when the first reset or backoff came */
+  gint resets;
+  gint silence_at_reset;        /* the element's timed-out seconds at that reset */
+  gint backoffs;
+  gint attempt[NOTICE_CALLS];
+  guint backoff_s[NOTICE_CALLS];
+  gint silence_at_backoff[NOTICE_CALLS];
+  gint64 backoff_us[NOTICE_CALLS];
+  gint64 error_us;
+} NoticeRun;
+
+static GMutex notice_lock;
+static GCond notice_cond;
+static NoticeRun notice;
+
+typedef gboolean (*NoticeDone) (void);
+
+static gboolean
+notice_errored (void)
+{
+  return notice.error_us != 0;
+}
+
+static gboolean
+notice_recovered (void)
+{
+  return notice.error_us != 0 || (notice.resets + notice.backoffs > 0
+      && notice.buffers >= notice.recovery_buffers + 5);
+}
+
+static gboolean
+notice_wait (NoticeDone done, gint seconds)
+{
+  gint64 end = g_get_monotonic_time () + seconds * G_TIME_SPAN_SECOND;
+  g_mutex_lock (&notice_lock);
+  gboolean held = done ();
+  while (!held && g_cond_wait_until (&notice_cond, &notice_lock, end))
+    held = done ();
+  held = held || done ();
+  g_mutex_unlock (&notice_lock);
+  return held;
+}
+
+/* Caller holds notice_lock. The mock reads these when the next stream starts. */
+static void
+notice_recovery_began (void)
+{
+  notice.recovery_buffers = notice.buffers;
+  mock_uvc_set_frame_mode (notice.setup.then_mode);
+  mock_uvc_set_max_frames (notice.setup.then_frames);
+}
+
+static gint
+notice_reset_hook (GstLibuvcH264Src * self)
+{
+  g_mutex_lock (&notice_lock);
+  if (notice.resets++ == 0) {
+    notice.silence_at_reset = self->consecutive_timeouts;
+    notice_recovery_began ();
+  }
+  g_cond_broadcast (&notice_cond);
+  g_mutex_unlock (&notice_lock);
+  return 0;                     /* LIBUSB_SUCCESS */
+}
+
+static gint64
+notice_backoff_hook (GstLibuvcH264Src * self, gint attempt, guint backoff_s)
+{
+  g_mutex_lock (&notice_lock);
+  gint n = notice.backoffs++;
+  if (n < NOTICE_CALLS) {
+    notice.attempt[n] = attempt;
+    notice.backoff_s[n] = backoff_s;
+    notice.silence_at_backoff[n] = self->consecutive_timeouts;
+    notice.backoff_us[n] = g_get_monotonic_time ();
+  }
+  if (n == 0)
+    notice_recovery_began ();
+  g_cond_broadcast (&notice_cond);
+  g_mutex_unlock (&notice_lock);
+  return 0;
+}
+
+static GstPadProbeReturn
+notice_buffer_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  (void) pad;
+  (void) user_data;
+  gint type = regate_leading_nal_type (GST_PAD_PROBE_INFO_BUFFER (info));
+  g_mutex_lock (&notice_lock);
+  gint64 end = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+  while (notice.setup.hold_first && notice.buffers == 0 && !notice.notified
+      && g_cond_wait_until (&notice_cond, &notice_lock, end));
+  notice.buffers++;
+  notice.last_buffer_us = g_get_monotonic_time ();
+  notice.bad_buffer |= type != NAL_SPS && type != NAL_IDR;
+  g_cond_broadcast (&notice_cond);
+  g_mutex_unlock (&notice_lock);
+  return GST_PAD_PROBE_OK;
+}
+
+static void
+notice_delivered (void)
+{
+  g_mutex_lock (&notice_lock);
+  notice.notified++;
+  g_cond_broadcast (&notice_cond);
+  g_mutex_unlock (&notice_lock);
+}
+
+static GstBusSyncReply
+notice_bus_sync (GstBus * bus, GstMessage * msg, gpointer data)
+{
+  (void) bus;
+  (void) data;
+  if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR) {
+    g_mutex_lock (&notice_lock);
+    if (notice.error_us == 0)
+      notice.error_us = g_get_monotonic_time ();
+    g_cond_broadcast (&notice_cond);
+    g_mutex_unlock (&notice_lock);
+  }
+  return GST_BUS_PASS;
+}
+
+static GstElement *
+notice_start (const NoticeSetup * setup)
+{
+  load_core_elements ();
+  register_element ();
+  mock_uvc_reset ();
+  mock_uvc_set_frame_mode (setup->mode);
+  mock_uvc_set_max_frames (setup->frames);
+  mock_uvc_set_loss_notices (setup->notices ? setup->notices : 1);
+  mock_uvc_set_notice_hook (notice_delivered);
+
+  g_mutex_lock (&notice_lock);
+  memset (&notice, 0, sizeof notice);
+  notice.setup = *setup;
+  g_mutex_unlock (&notice_lock);
+  gst_libuvc_h264_src_set_reset_device_hook (notice_reset_hook);
+  gst_libuvc_h264_src_set_reset_poll_hook (ladder_poll_hook);
+  gst_libuvc_h264_src_set_reconnect_backoff_hook (notice_backoff_hook);
+
+  GstElement *src = NULL;
+  GstElement *pipeline = build_pipeline (&src);
+  GstElement *sink = gst_bin_get_by_name (GST_BIN (pipeline), "sink");
+  GstPad *pad = gst_element_get_static_pad (sink, "sink");
+  gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, notice_buffer_probe,
+      NULL, NULL);
+  gst_object_unref (pad);
+  gst_object_unref (sink);
+  g_object_set (src, "reconnect", setup->reconnect,
+      "auto-port-reset", !setup->no_port_reset, NULL);
+  if (setup->settle_ms)
+    g_object_set (src, "reset-settle-max-ms", setup->settle_ms, NULL);
+
+  GstBus *bus = gst_element_get_bus (pipeline);
+  gst_bus_set_sync_handler (bus, notice_bus_sync, NULL, NULL);
+  gst_object_unref (bus);
+  return pipeline;
+}
+
+static void
+notice_finish (GstElement * pipeline)
+{
+  gst_element_set_state (pipeline, GST_STATE_NULL);
+  gst_object_unref (pipeline);
+  gst_libuvc_h264_src_set_reset_device_hook (NULL);
+  gst_libuvc_h264_src_set_reset_poll_hook (NULL);
+  gst_libuvc_h264_src_set_reconnect_backoff_hook (NULL);
+}
+
+/* Run to `done` or `seconds`, then tear down; the assertions come after. */
+static gboolean
+notice_run (const NoticeSetup * setup, NoticeDone done, gint seconds)
+{
+  GstElement *pipeline = notice_start (setup);
+  gboolean playing = gst_element_set_state (pipeline, GST_STATE_PLAYING)
+      != GST_STATE_CHANGE_FAILURE;
+  gboolean held = playing && notice_wait (done, seconds);
+  notice_finish (pipeline);
+  fail_unless (playing, "could not set pipeline to PLAYING");
+  return held;
+}
+
+GST_START_TEST (test_loss_notice_starts_recovery)
+{
+  NoticeSetup setup = {.mode = MOCK_UVC_FRAME_LOST,.frames = 1,
+    .then_mode = MOCK_UVC_FRAME_VALID
+  };
+  gboolean held = notice_run (&setup, notice_recovered, 20);
+
+  fail_unless (notice.resets == 1,
+      "a lost stream must get exactly one port reset, got %d", notice.resets);
+  fail_unless (notice.silence_at_reset == 0,
+      "the reset came after %d silent second(s): recovery must start at the "
+      "notice, not after the silence detector", notice.silence_at_reset);
+  fail_unless (held && notice.error_us == 0,
+      "frames must resume after the reset without an error");
+  fail_unless (mock_uvc_start_count () >= 2
+      && mock_uvc_notified_start_count () == mock_uvc_start_count (),
+      "every stream must be started with UVC_STREAM_NOTIFY_LOSS: %d of %d",
+      mock_uvc_notified_start_count (), mock_uvc_start_count ());
+}
+
+GST_END_TEST;
+
+GST_START_TEST (test_loss_notice_reconnects)
+{
+  NoticeSetup setup = {.mode = MOCK_UVC_FRAME_LOST,.frames = 1,
+    .then_mode = MOCK_UVC_FRAME_VALID,.reconnect = TRUE
+  };
+  gboolean held = notice_run (&setup, notice_recovered, 20);
+
+  fail_unless (notice.backoffs == 1 && notice.attempt[0] == 0
+      && notice.backoff_s[0] == 1,
+      "reconnect must climb its own ladder from the first 1 s rung: %d "
+      "backoff(s), first attempt %d after %u s", notice.backoffs,
+      notice.attempt[0], notice.backoff_s[0]);
+  fail_unless (notice.silence_at_backoff[0] == 0,
+      "the ladder started after %d silent second(s), not at the notice",
+      notice.silence_at_backoff[0]);
+  fail_unless (notice.resets == 0,
+      "reconnect mode must not reset the port, got %d", notice.resets);
+  fail_unless (held && notice.error_us == 0 && mock_uvc_open_count () >= 2,
+      "the reopened camera must deliver again without an error");
+}
+
+GST_END_TEST;
+
+GST_START_TEST (test_loss_notice_ladder_bounded)
+{
+  /* Every reopened stream is lost again before it shows a picture. */
+  NoticeSetup setup = {.mode = MOCK_UVC_FRAME_LOST,.frames = 1,
+    .then_mode = MOCK_UVC_FRAME_LOST,.reconnect = TRUE
+  };
+  gboolean held = notice_run (&setup, notice_errored, 40);
+
+  fail_unless (held, "an exhausted ladder must post the disconnect error");
+  fail_unless (notice.backoffs == EXPECTED_RETRIES,
+      "expected exactly %d rungs, got %d", EXPECTED_RETRIES, notice.backoffs);
+  for (gint i = 0; i < EXPECTED_RETRIES; i++) {
+    fail_unless (notice.attempt[i] == i && notice.backoff_s[i] == 1u << i,
+        "rung %d was attempt %d after %u s", i, notice.attempt[i],
+        notice.backoff_s[i]);
+  }
+  for (gint i = 1; i < EXPECTED_RETRIES; i++) {
+    gint64 gap = notice.backoff_us[i] - notice.backoff_us[i - 1];
+    fail_unless (gap < EXPECTED_SILENT_SECONDS * G_TIME_SPAN_SECOND,
+        "rung %d came %" G_GINT64_FORMAT " us after the last: a reopened "
+        "stream's notice must end its picture wait", i, gap);
+  }
+  fail_unless (notice.resets == 0 && mock_uvc_open_count () == 1 + EXPECTED_RETRIES,
+      "expected %d opens and no reset, got %d and %d", 1 + EXPECTED_RETRIES,
+      mock_uvc_open_count (), notice.resets);
+}
+
+GST_END_TEST;
+
+GST_START_TEST (test_loss_notice_reset_one_shot)
+{
+  /* The reset brings back three pictures, fewer than reset-rearm-frames. */
+  NoticeSetup setup = {.mode = MOCK_UVC_FRAME_LOST,.frames = 1,
+    .then_mode = MOCK_UVC_FRAME_LOST,.then_frames = 3
+  };
+  gboolean held = notice_run (&setup, notice_errored, 20);
+
+  fail_unless (held, "the second loss must post the disconnect error");
+  fail_unless (notice.resets == 1,
+      "a second loss before the one-shot re-arms must not reset again, got %d "
+      "resets", notice.resets);
+  fail_unless (notice.buffers == 4,
+      "every picture before each loss must go out, got %d", notice.buffers);
+  fail_unless (notice.error_us - notice.last_buffer_us
+      < EXPECTED_SILENT_SECONDS * G_TIME_SPAN_SECOND,
+      "the error came %" G_GINT64_FORMAT " us after the last picture, not at "
+      "the second notice", notice.error_us - notice.last_buffer_us);
+}
+
+GST_END_TEST;
+
+GST_START_TEST (test_loss_notice_frames_go_first)
+{
+  /* Held at the sink, the first picture keeps the other two and the notice queued
+   * together, so only their order decides what goes out. */
+  NoticeSetup setup = {.mode = MOCK_UVC_FRAME_LOST,.frames = 3,
+    .no_port_reset = TRUE,.hold_first = TRUE
+  };
+  gboolean held = notice_run (&setup, notice_errored, 20);
+
+  fail_unless (held, "a lost stream must post the disconnect error");
+  fail_unless (notice.notified == 1,
+      "the mock must deliver exactly one NULL frame, got %d", notice.notified);
+  fail_unless (notice.buffers == 3 && !notice.bad_buffer,
+      "the three pictures before the notice, and nothing for the notice, must "
+      "go downstream: %d buffer(s)%s", notice.buffers,
+      notice.bad_buffer ? ", one not a picture" : "");
+  fail_unless (notice.resets == 0,
+      "auto-port-reset=false must not reset, got %d", notice.resets);
+  fail_unless (notice.error_us - notice.last_buffer_us
+      < EXPECTED_SILENT_SECONDS * G_TIME_SPAN_SECOND,
+      "the error came %" G_GINT64_FORMAT " us after the last picture, not at "
+      "the notice", notice.error_us - notice.last_buffer_us);
+}
+
+GST_END_TEST;
+
+GST_START_TEST (test_loss_notice_stale_after_teardown)
+{
+  /* The lost stream reports twice; the reconnect tears it down after the first. */
+  NoticeSetup setup = {.mode = MOCK_UVC_FRAME_LOST,.frames = 1,.notices = 2,
+    .then_mode = MOCK_UVC_FRAME_VALID,.reconnect = TRUE
+  };
+  gboolean held = notice_run (&setup, notice_recovered, 20);
+
+  fail_unless (notice.backoffs == 1,
+      "a report from the stream the reconnect stopped must not cost the "
+      "reopened stream another rung, got %d backoffs", notice.backoffs);
+  fail_unless (notice.silence_at_backoff[0] == 0,
+      "the ladder started after %d silent second(s), not at the notice",
+      notice.silence_at_backoff[0]);
+  fail_unless (held && notice.error_us == 0,
+      "the reopened camera must deliver again without an error");
+}
+
+GST_END_TEST;
+
+static gint notice_restart_at;
+
+static gboolean
+notice_restarted (void)
+{
+  return notice.error_us != 0 || notice.buffers >= notice_restart_at;
+}
+
+GST_START_TEST (test_loss_notice_at_stop_ignored)
+{
+  /* Each Stop gets a NULL frame that libuvc's callback thread had already taken. */
+  NoticeSetup setup = {.mode = MOCK_UVC_FRAME_LOST_AT_STOP };
+  GstElement *pipeline = notice_start (&setup);
+
+  notice_restart_at = 3;
+  gboolean ok = gst_element_set_state (pipeline, GST_STATE_PLAYING)
+      != GST_STATE_CHANGE_FAILURE && notice_wait (notice_restarted, 10);
+  ok = ok && gst_element_set_state (pipeline, GST_STATE_READY)
+      != GST_STATE_CHANGE_FAILURE;
+  g_mutex_lock (&notice_lock);
+  notice_restart_at = notice.buffers + 5;
+  g_mutex_unlock (&notice_lock);
+  ok = ok && gst_element_set_state (pipeline, GST_STATE_PLAYING)
+      != GST_STATE_CHANGE_FAILURE && notice_wait (notice_restarted, 10);
+  notice_finish (pipeline);
+
+  fail_unless (ok && notice.error_us == 0,
+      "the restarted stream must deliver without an error");
+  fail_unless (notice.resets == 0 && notice.backoffs == 0,
+      "a notice delivered during Stop must not start a recovery: %d reset(s)",
+      notice.resets);
+  fail_unless (mock_uvc_open_count () == 2 && mock_uvc_start_count () == 2,
+      "expected two sessions and nothing reopened: %d opens, %d starts",
+      mock_uvc_open_count (), mock_uvc_start_count ());
+}
+
+GST_END_TEST;
+
+GST_START_TEST (test_loss_notice_settle_keeps_pace)
+{
+  /* After the reset every reopened stream is lost before it shows a picture. */
+  NoticeSetup setup = {.mode = MOCK_UVC_FRAME_LOST,.frames = 1,
+    .then_mode = MOCK_UVC_FRAME_LOST,.settle_ms = 2000
+  };
+  gboolean held = notice_run (&setup, notice_errored, 30);
+
+  fail_unless (held && notice.resets == 1,
+      "an unrecovered camera must get one reset and then the error");
+  fail_unless (notice.silence_at_reset == 0,
+      "the reset came after %d silent second(s), not at the notice",
+      notice.silence_at_reset);
+  fail_unless (mock_uvc_open_count () <= 4,
+      "each reopen inside the 2000 ms budget must keep its second to show a "
+      "picture, got %d opens", mock_uvc_open_count ());
+}
+
+GST_END_TEST;
+
 static Suite *
 reconnect_suite (void)
 {
@@ -1799,6 +2220,18 @@ reconnect_suite (void)
   tcase_set_timeout (tc_order, 90);
   tcase_add_test (tc_order, test_reconnect_teardown_order);
   suite_add_tcase (s, tc_order);
+
+  TCase *tc_notice = tcase_create ("loss_notice");
+  tcase_set_timeout (tc_notice, 90);
+  tcase_add_test (tc_notice, test_loss_notice_starts_recovery);
+  tcase_add_test (tc_notice, test_loss_notice_reconnects);
+  tcase_add_test (tc_notice, test_loss_notice_ladder_bounded);
+  tcase_add_test (tc_notice, test_loss_notice_reset_one_shot);
+  tcase_add_test (tc_notice, test_loss_notice_frames_go_first);
+  tcase_add_test (tc_notice, test_loss_notice_stale_after_teardown);
+  tcase_add_test (tc_notice, test_loss_notice_at_stop_ignored);
+  tcase_add_test (tc_notice, test_loss_notice_settle_keeps_pace);
+  suite_add_tcase (s, tc_notice);
 
   return s;
 }

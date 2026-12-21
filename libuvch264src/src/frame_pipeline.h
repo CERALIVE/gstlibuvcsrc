@@ -43,6 +43,12 @@ G_GNUC_INTERNAL
 gboolean parameter_set_is_complete(enum uvc_frame_format format, const nal_unit_t *unit);
 G_GNUC_INTERNAL
 gboolean buffer_has_picture(enum uvc_frame_format format, GstBuffer *buffer);
+
+/* Queued by frame_callback() for libuvc's lost-stream notice, a NULL frame. Not a
+   buffer: create() takes it off the queue and starts its recovery. */
+G_GNUC_INTERNAL extern gchar loss_notice;
+#define LOSS_NOTICE ((gpointer) &loss_notice)
+
 void frame_callback(uvc_frame_t *frame, void *ptr);
 
 G_END_DECLS

@@ -36,9 +36,11 @@ enum {
   PROP_LAST
 };
 
-/* Sustained-silence disconnect detection. libuvc delivers no NULL frame on
- * unplug in callback mode (Task 4 spike), so create() infers a disconnect after
- * this many consecutive TIMEOUT_DURATION (1 s) pop timeouts with no frame. */
+/* Sustained-silence disconnect detection. Every stream asks libuvc for its
+ * lost-stream notice, which ends the wait at once; a loss libuvc cannot see,
+ * such as a camera that stops sending, still shows only as silence. So create()
+ * also infers a disconnect after this many consecutive TIMEOUT_DURATION (1 s)
+ * pop timeouts with no frame. */
 #define DISCONNECT_TIMEOUT_COUNT 5
 
 /* Opt-in in-element reconnect: bounded exponential backoff 1,2,4,8,16 s. */
@@ -146,7 +148,7 @@ static const gchar flush_sentinel = 0;
 #define FLUSH_SENTINEL ((gpointer) &flush_sentinel)
 
 static void release_frame(gpointer item) {
-  if (item != FLUSH_SENTINEL)
+  if (item != FLUSH_SENTINEL && item != LOSS_NOTICE)
     gst_buffer_unref(item);
 }
 
@@ -2259,6 +2261,12 @@ gboolean gst_libuvc_h264_src_reset_silent_device(GstLibuvcH264Src *self) {
   return TRUE;
 }
 
+/* With the notice, frame_callback() hands create() a lost stream at once. */
+static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self) {
+  return uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl, frame_callback, self,
+                             UVC_STREAM_NOTIFY_LOSS);
+}
+
 /* Opt-in in-element reconnect (Task 18), gated on the Task 4 spike verdict.
  *
  * Runs on the streaming thread from inside create() after a sustained-silence
@@ -2345,9 +2353,7 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   // transfer-buffers count must be re-armed here like max-payload (Task 11).
   gst_libuvc_h264_src_apply_transfer_buffers(self);
 
-  if (deadline_passed(deadline)
-      || uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl, frame_callback,
-                             self, 0) < 0) {
+  if (deadline_passed(deadline) || gst_libuvc_h264_src_start_stream(self) < 0) {
     gst_libuvc_h264_src_close_handle(self);
     uvc_unref_device(self->uvc_dev);
     self->uvc_dev = NULL;
@@ -2431,15 +2437,23 @@ gboolean gst_libuvc_h264_src_reconnect(GstLibuvcH264Src *self) {
  * front. Waiting for more stops at end. What is there by then may still count until
  * cutoff, so a thread that gets to it late does not give up on a working camera.
  * A flush replaces the queue, so whatever is held from it goes with it. unlock()
- * leaves its sentinel on the queue it retires: this cannot wait on a dead one. */
+ * leaves its sentinel on the queue it retires: this cannot wait on a dead one.
+ * A loss notice ends the wait if the caller passes `lost`, and is dropped if not. */
 static gboolean gst_libuvc_h264_src_find_picture(GstLibuvcH264Src *self,
-    GAsyncQueue *queue, gint64 end, gint64 cutoff) {
+    GAsyncQueue *queue, gint64 end, gint64 cutoff, gboolean *lost) {
   GQueue held = G_QUEUE_INIT; /* newest first */
   gboolean found = FALSE;
 
   while (!found && !deadline_passed(cutoff)) {
     gint64 left = end - g_get_monotonic_time();
     gpointer item = g_async_queue_timeout_pop(queue, MAX(left, 0));
+    if (item == LOSS_NOTICE) {
+      if (lost == NULL) {
+        continue;
+      }
+      *lost = TRUE;
+      break;
+    }
     if (item == NULL || item == FLUSH_SENTINEL) {
       break;
     }
@@ -2470,14 +2484,15 @@ static gboolean gst_libuvc_h264_src_find_picture(GstLibuvcH264Src *self,
  * those without ever sending video. Wait for one until `end`, accept it until
  * `cutoff`, and leave it for create(), behind whatever came before it, so that proving
  * recovery costs no video and changes no order. A flush that starts and ends meanwhile
- * does not end the wait. */
+ * does not end the wait; a loss notice ends it only for a caller that passes `lost`. */
 static gboolean gst_libuvc_h264_src_await_first_picture(GstLibuvcH264Src *self,
-                                                        gint64 end, gint64 cutoff) {
+    gint64 end, gint64 cutoff, gboolean *lost) {
   gboolean found = FALSE;
 
-  while (!found && !g_atomic_int_get(&self->flushing) && !deadline_passed(cutoff)) {
+  while (!found && !(lost && *lost) && !g_atomic_int_get(&self->flushing)
+         && !deadline_passed(cutoff)) {
     g_autoptr(GAsyncQueue) queue = ref_frame_queue(self);
-    found = gst_libuvc_h264_src_find_picture(self, queue, end, cutoff);
+    found = gst_libuvc_h264_src_find_picture(self, queue, end, cutoff, lost);
     if (deadline_passed(end)) {
       break;
     }
@@ -2699,8 +2714,10 @@ static gboolean gst_libuvc_h264_src_settle_until_frame(
     }
     (*attempt)++;
 
+    // Each reopen keeps its second even if it reports a loss, so a camera that fails
+    // at once still costs one reopen per second of the budget, not one per failure.
     if (gst_libuvc_h264_src_await_first_picture(self,
-            end_of_wait(deadline, TIMEOUT_DURATION), deadline)) {
+            end_of_wait(deadline, TIMEOUT_DURATION), deadline, NULL)) {
       GST_INFO_OBJECT(self,
           "Wedge recovery: frames advancing again %" G_GINT64_FORMAT
           " ms after the port reset (reopen attempt %d)",
@@ -2745,7 +2762,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
     gst_libuvc_h264_src_apply_transfer_buffers(self);
 
     // Start streaming
-    res = uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl, frame_callback, self, 0);
+    res = gst_libuvc_h264_src_start_stream(self);
     if (res < 0) {
       // Task 12 graceful fallback: a start failure attributable to a max-payload
       // override (e.g. LIBUSB_ERROR_NO_MEM exhausting a constrained DMA pool, or
@@ -2764,8 +2781,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
             "stream start failed with max-payload override (%s); retrying with "
             "device-negotiated payload", uvc_strerror(res));
         gst_libuvc_h264_src_commit_ctrl(self, &ctrl, FALSE);
-        res = uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl,
-                                  frame_callback, self, 0);
+        res = gst_libuvc_h264_src_start_stream(self);
       }
       if (res < 0) {
         self->streaming = FALSE;
@@ -2782,15 +2798,20 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
   while (TRUE) {
     // A reconnect attempt stays open until a picture goes out, also across a flush: the
     // camera owes one within the time that a disconnect takes to notice. Nothing else
-    // ends the silence, so nothing else goes out before that picture is there.
-    gboolean silent = FALSE;
+    // ends the silence, so nothing else goes out before that picture is there. A loss
+    // notice ends the wait for it at once.
+    gboolean silent = FALSE, lost = FALSE;
     if (self->reconnect_attempts > 0) {
       gint64 end = end_of_wait(0, (gint64) DISCONNECT_TIMEOUT_COUNT * TIMEOUT_DURATION);
-      silent = !gst_libuvc_h264_src_await_first_picture(self, end, end);
+      silent = !gst_libuvc_h264_src_await_first_picture(self, end, end, &lost);
     }
 
     g_autoptr(GAsyncQueue) queue = ref_frame_queue(self);
     gpointer item = silent ? NULL : g_async_queue_timeout_pop(queue, TIMEOUT_DURATION);
+    if (item == LOSS_NOTICE) {
+      lost = TRUE;
+      item = NULL;
+    }
     // Look first, then check for a flush: one that comes meanwhile takes the picture.
     gboolean picture = (self->reconnect_attempts > 0 || self->reset_recovery_used) && item != NULL
         && item != FLUSH_SENTINEL && buffer_has_picture(self->frame_format, item);
@@ -2803,17 +2824,20 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
     }
 
     if (item == NULL) {
-      // A real pop timeout. libuvc delivers no NULL frame on unplug in callback
-      // mode (it just goes silent, per the Task 4 spike), so sustained silence
-      // is how a disconnect is detected. Count consecutive timeouts; a single
-      // gap is tolerated, but DISCONNECT_TIMEOUT_COUNT in a row means the device
-      // is gone.
-      if (!silent && ++self->consecutive_timeouts < DISCONNECT_TIMEOUT_COUNT) {
+      // A pop timeout or libuvc's loss notice. A notice starts the recovery below
+      // at once. Without one, sustained silence is how a disconnect is detected:
+      // count consecutive timeouts; a single gap is tolerated, but
+      // DISCONNECT_TIMEOUT_COUNT in a row means the device is gone.
+      if (!silent && !lost && ++self->consecutive_timeouts < DISCONNECT_TIMEOUT_COUNT) {
         continue;
       }
 
-      GST_WARNING_OBJECT(self, "Device silent for %d s, assuming disconnect",
-                         DISCONNECT_TIMEOUT_COUNT);
+      if (lost) {
+        GST_WARNING_OBJECT(self, "libuvc reported the stream lost");
+      } else {
+        GST_WARNING_OBJECT(self, "Device silent for %d s, assuming disconnect",
+                           DISCONNECT_TIMEOUT_COUNT);
+      }
 
       // Opt-in reconnect: try to resume before erroring. Default off, so a
       // disconnect always surfaces as a RESOURCE/READ error downstream.
