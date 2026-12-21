@@ -347,12 +347,18 @@ gst-launch-1.0 libuvch264src index=0 \
 
 The element never replaces something that already exists at an explicit path, including a
 socket left over from a crash. It logs a warning and keeps streaming without the socket, so
-remove the leftover yourself before starting again.
+remove a confirmed leftover yourself before starting again. The property still
+returns the configured path after a failed bind. It does not prove who is listening.
+Use a directory only you can modify.
 
 The socket accepts plain text commands: `PAN_TILT <pan> <tilt>`, `ZOOM <value>`,
 `GET_POSITION`, and `GET_CAPABILITIES`. Send one command per connection, within one second
 of connecting. It routes through the same helpers as the native `pan`/`tilt`/`zoom`
 properties — same clamping, same capability gate, same locking.
+
+If the camera gives an empty pan/tilt limit, zoom remains available. An unread
+pan/tilt position blocks movement of the pair, even when both values are supplied.
+Stop prevents further control requests but must wait for any transfer in progress.
 
 In C, read the resolved path after PAUSED:
 

@@ -213,15 +213,18 @@ mock-backed plugin, such as `MOCK_UVC_MODES=1920x1080@333333,400000 MOCK_UVC_ANS
 Run `ctest --test-dir build/qa -R '^socket_' --output-on-failure --no-tests=error`.
 `stop_silent_client` stops the element while idle and while an accepted client
 stays open without sending anything, with every wait timeout removed so only the
-stop signal can end a wait. `silent_client_bound` checks that the next client is
-served. `auto_names` starts two elements on two threads past a crash leftover
+stop signal can end a wait, then compares descriptor counts across restarts.
+`silent_client_bound` injects both descriptor exhaustion errors, checks the retry
+wait and close-on-exec flags, and checks the one-second poll and next reply.
+`auto_names` starts two elements on two threads past a crash leftover
 and a live owner. `auto_exhausted` checks the sixteenth name and the give-up
 after it. The `occupied_` cases give an explicit path that already belongs to a
 `live` or not yet listening (`prelisten`) socket, a `stale` socket, a `file` or
 a `symlink`. The `release_` cases run stop after somebody else took the name,
 either while serving (`replaced`) or after `chmod`, `listen` or `lstat` failed
-behind bind. `configuration` disables the socket and edits its path while it
-runs. `runtime_dir` covers an unset, empty and relative runtime directory.
+behind bind. `replaced` also checks that the listener stays open through the
+ownership check. `configuration` edits the path during start, service and stop.
+`runtime_dir` covers an unset, empty and relative runtime directory.
 Each case compares the other owner's inode, mode, size and modification time,
 reaches it if it has an open socket, and expects an empty directory at the end.
 
@@ -233,12 +236,13 @@ The TSan builds cover only the schedules that ran. Two threads start together in
 Run `ctest --test-dir build/qa -R '^ptz_' --output-on-failure --no-tests=error`.
 `rejoin` reopens cameras with other ranges and positions, one with a fixed tilt and
 one without controls, and expects pictures before the first control request. `reset`
-lets five real seconds of silence lead to a port reset and sends a command while it
-runs. `unknown_position` fails the position request at start, then each request in
+lets five real seconds of silence lead to a port reset while a write is held.
+The reset releases that write and tries another. `unknown_position` fails the position request at start, then each request in
 turn after a rejoin, and expects no movement until the camera answers.
-`empty_position` only covers an empty answer to the position request after a rejoin,
-which libuvc reports as success, with the ranges not yet read and already read. Empty
-range answers have no test. `race_stop` and `race_rejoin` hold a
+`empty_position` checks empty pan/tilt positions with and without known ranges,
+empty limits and step, and a minimum of `G_MININT32` on one axis.
+`race_stop` counts transfers after withdrawal during a probe, a write and a
+socket query. `race_stop` and `race_rejoin` hold a
 command in its transfer while the camera is closed, and the close while commands
 arrive. `race_rejoin` also takes the handle away during the zoom question and expects
 the socket and `set-ptz` to report a failure. The `write_` cases fail one write per axis through the properties
@@ -251,7 +255,8 @@ itself, and hides its own barriers from it. `race_rejoin` in the TSan build ther
 fails when a PTZ field is used without its lock on a path the case runs. Other
 schedules are not covered, and `tsan.suppressions` still hides anything with `start`,
 `stop` or `create` on the stack, which is why that case reopens from its own thread.
-`shutdown` reopens while the pad's events fall due again, then while its sink starts
+`shutdown` checks object lock acquisition on path reads, edits, bind and unbind.
+It reopens while the pad's events fall due again, then while its sink starts
 flushing. Its TSan build fails if the caps check reads either flag without that pad's lock.
 
 ## Cache publication

@@ -2084,7 +2084,9 @@ static gboolean gst_libuvc_h264_src_stop(GstBaseSrc *src) {
 
   GST_DEBUG_OBJECT(self, "Stopping libuvc source");
 
-  // Stop control thread
+  // Withdraw before joining or taking control_mutex: a running command must
+  // not start another transfer while Stop waits for the current one.
+  gst_libuvc_h264_src_ptz_withdraw(self);
   if (g_atomic_int_get(&self->control_running)) {
     GST_DEBUG_OBJECT(self, "Stopping control thread");
     g_atomic_int_set(&self->control_running, FALSE);

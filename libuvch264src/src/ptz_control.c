@@ -1,8 +1,10 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/eventfd.h>
-#include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -12,6 +14,11 @@
 #include <errno.h>
 #include "gstlibuvch264src_internal.h"
 #include "ptz_control.h"
+
+/* A forced include can load glibc's feature selection before _GNU_SOURCE. */
+#if defined(__GLIBC__) && !defined(__USE_GNU)
+extern int accept4(int, struct sockaddr *, socklen_t *, int);
+#endif
 
 static char* gst_libuvc_h264_src_process_control_command(GstLibuvcH264Src *self, const char *command);
 static void ptz_snapshot(GstLibuvcH264Src *self, GstLibuvcPtzState *ptz);
@@ -60,14 +67,11 @@ gboolean gst_libuvc_h264_src_control_socket_bind(GstLibuvcH264Src *self,
     /* Build both fds on LOCALS until they are fully ready, then publish them under
      * control_mutex, so a half-built socket is never visible. */
     int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (wake < 0 || fd < 0) {
         GST_ERROR_OBJECT(self, "Failed to create control socket");
         goto fail;
     }
-
-    int flags = fcntl(fd, F_GETFL, 0);
-    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
@@ -200,9 +204,17 @@ gpointer gst_libuvc_h264_src_control_thread(gpointer data) {
         if (ready == 0)
             continue;
 
-        int client_fd = accept(listen_fd, NULL, NULL);
-        if (client_fd < 0)
+        int client_fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
+        if (client_fd < 0) {
+            /* A queued client keeps the listener readable. Wait for Stop
+             * alone before retrying instead of spinning until a slot opens. */
+            if (errno == EMFILE || errno == ENFILE) {
+                GST_WARNING_OBJECT(self, "Cannot accept control client: %s", g_strerror(errno));
+                if (control_wait(self, wake_fd, -1) < 0)
+                    break;
+            }
             continue;
+        }
 
         /* Clients are served one at a time, so one that connects and sends
          * nothing is dropped after the bound instead of holding up the rest. */
@@ -356,12 +368,17 @@ static uvc_error_t ptz_transfer(GstLibuvcH264Src *self, gint axis,
         if (req == UVC_SET_CUR)
             return uvc_set_pantilt_abs(devh, v[GST_LIBUVC_PTZ_PAN],
                                        v[GST_LIBUVC_PTZ_TILT]);
-        /* libuvc returns the byte count of a short answer, so an empty one looks
-         * like success with neither value written. No camera stands at G_MININT32. */
-        int32_t pan = G_MININT32, tilt = G_MININT32;
+        /* A zero-byte reply looks like success but leaves BOTH outputs alone.
+         * Pick bounds that cannot describe a movable pair, not a sentinel
+         * that would rule out a valid minimum on either axis. */
+        int32_t sentinel = req == UVC_GET_MIN ? G_MAXINT32 : G_MININT32;
+        int32_t pan = sentinel, tilt = sentinel;
         uvc_error_t got = uvc_get_pantilt_abs(devh, &pan, &tilt, req);
-        if (got == UVC_SUCCESS && (pan == G_MININT32 || tilt == G_MININT32))
-            got = UVC_ERROR_IO;
+        if (got == UVC_SUCCESS && pan == sentinel && tilt == sentinel) {
+            if (req == UVC_GET_RES)
+                return UVC_SUCCESS; /* clamping does not use the step */
+            return req == UVC_GET_CUR ? UVC_ERROR_IO : UVC_ERROR_NOT_SUPPORTED;
+        }
         if (got == UVC_SUCCESS) {
             v[GST_LIBUVC_PTZ_PAN] = pan;
             v[GST_LIBUVC_PTZ_TILT] = tilt;
@@ -468,6 +485,8 @@ static GstLibuvcPtzResult ptz_move_axis(GstLibuvcH264Src *self, gint axis, gint 
     g_mutex_lock(&self->control_mutex);
     if (ptz_handle(self) == NULL) {
         g_mutex_unlock(&self->control_mutex);
+        GST_WARNING_OBJECT(self, "Could not set %s: %s (%d)", name[axis],
+                           uvc_strerror(UVC_ERROR_NO_DEVICE), UVC_ERROR_NO_DEVICE);
         return GST_LIBUVC_PTZ_FAILED;
     }
     uvc_error_t res = ptz_refresh(self, axis);

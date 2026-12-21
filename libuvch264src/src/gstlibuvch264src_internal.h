@@ -194,6 +194,7 @@ struct _GstLibuvcH264Src {
   gboolean control_socket_enabled;
   gchar* control_socket_path;
   gchar* control_bound_path;
+  // Only start/stop use the bound device, inode and automatic name number.
   dev_t control_bound_dev; // the node bind() created; stop() removes nothing else
   ino_t control_bound_ino;
   gint control_auto_id; // number in the automatic name, -1 before the first

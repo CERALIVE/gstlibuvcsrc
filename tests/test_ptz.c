@@ -24,6 +24,7 @@
  */
 
 #include <errno.h>
+#include <poll.h>
 #include <semaphore.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -37,6 +38,7 @@
 /* Both headers define it, see test_reconnect.c. */
 #undef GST_CAT_DEFAULT
 #include "gstlibuvch264src_internal.h"
+#include "ptz_control.h"
 
 static void
 setup (void)
@@ -216,6 +218,8 @@ static const gchar *expected_error;
 static gpointer open_handle, next_camera;
 static GMutex *control_lock;
 static __thread gboolean closing;       /* this thread is closing the camera */
+static __thread GMutex *watch_object;
+static __thread guint object_locks;
 
 /* TSan cannot see GLib's futex locks, so the element's are reported to it below.
  * The test's own barriers are hidden from it: they decide who runs when, but must
@@ -247,7 +251,9 @@ wait_for (sem_t * sem)
   clock_gettime (CLOCK_REALTIME, &until);
   until.tv_sec += 10;
   AnnotateIgnoreSyncBegin (__FILE__, __LINE__);
-  while ((res = sem_timedwait (sem, &until)) != 0 && errno == EINTR);
+  do {
+    res = sem_timedwait (sem, &until);
+  } while (res != 0 && errno == EINTR);
   AnnotateIgnoreSyncEnd (__FILE__, __LINE__);
   return res == 0;
 }
@@ -330,6 +336,8 @@ void __real_g_mutex_lock (GMutex *);
 void
 __wrap_g_mutex_lock (GMutex * mutex)
 {
+  if (mutex == watch_object)
+    object_locks++;
   gboolean watched = closing && mutex == control_lock;
   if (!watched || !g_mutex_trylock (mutex)) {
     if (watched)
@@ -351,9 +359,9 @@ __wrap_g_mutex_unlock (GMutex * mutex)
 static GstPadProbeReturn
 count_picture (GstPad * pad, GstPadProbeInfo * info, gpointer data)
 {
-  static gint last;
+  static gint last = -1;
   gint offset = (gint) GST_BUFFER_OFFSET (GST_PAD_PROBE_INFO_BUFFER (info));
-  if (offset == 0 || offset > g_atomic_int_get (&last))
+  if (offset > g_atomic_int_get (&last))
     post (&pictures);
   g_atomic_int_set (&last, offset);
   return GST_PAD_PROBE_OK;
@@ -481,14 +489,15 @@ answers (const gchar * request, const gchar * want)
   g_strlcpy (addr.sun_path, path, sizeof (addr.sun_path));
   g_free (path);
   int fd = socket (AF_UNIX, SOCK_STREAM, 0);
+  ssize_t n = -1;
   if (connect (fd, (struct sockaddr *) &addr, sizeof (addr)) == 0
-      && send (fd, request, strlen (request), MSG_NOSIGNAL) > 0
-      && recv (fd, reply, sizeof (reply) - 1, 0) < 0)
-    reply[0] = '\0';
+      && send (fd, request, strlen (request), MSG_NOSIGNAL) == (ssize_t) strlen (request))
+    n = recv (fd, reply, sizeof (reply) - 1, MSG_WAITALL);
   close (fd);
-  if (!g_str_has_prefix (reply, want))
+  gboolean matches = n == (ssize_t) strlen (want) && g_str_equal (reply, want);
+  if (!matches)
     g_print ("%s: got '%s', want '%s'\n", request, reply, want);
-  return g_str_has_prefix (reply, want);
+  return matches;
 }
 
 static gboolean
@@ -553,6 +562,8 @@ GST_START_TEST (test_ptz_rejoin)
     g_object_set (camera, axis, cases[i].value, NULL);
     g_object_get (camera, axis, &value, NULL);
     gboolean right = camera_at (cases[i].want)
+        && g_atomic_int_get (&writes) == (cases[i].next.min[cases[i].axis]
+            < cases[i].next.max[cases[i].axis])
         && value == cases[i].want[cases[i].axis];
     g_print ("rejoin %u: back=%d unasked=%d right=%d\n", i, back, unasked, right);
     ok = ok && back && unasked && right;
@@ -574,6 +585,10 @@ GST_START_TEST (test_ptz_rejoin)
   ok = !set_ptz (1, 1, 1) && answers ("ZOOM 1", "ERROR: zoom not supported")
       && answers ("PAN_TILT 1 1", "ERROR: pan/tilt not supported")
       && g_atomic_int_get (&writes) == 0 && ok;
+  gst_libuvc_h264_src_ptz_withdraw ((GstLibuvcH264Src *) camera);
+  ok = answers ("ZOOM 1", "ERROR: zoom transfer failed")
+      && answers ("PAN_TILT 1 1", "ERROR: pan/tilt transfer failed")
+      && g_atomic_int_get (&writes) == 0 && ok;
   stop_element (NULL);
   fail_unless (ok, "a rejoined camera was driven from the old one's state");
 }
@@ -581,10 +596,15 @@ GST_START_TEST (test_ptz_rejoin)
 GST_END_TEST;
 
 /* The port reset sends the camera home before anybody reopens it. */
+static gint reset_while_busy;
+static gpointer set_pan (gpointer unused);
+
 static gint
 reset_to_home (GstLibuvcH264Src * self)
 {
   static const Camera home = { {-9000, -9000, 0}, {9000, 9000, 90}, {0, 0, 0} };
+  g_atomic_int_set (&reset_while_busy, g_atomic_int_get (&busy));
+  post (&release);
   g_atomic_pointer_set (&next_camera, (gpointer) &home);
   g_object_set (self, "pan", 1700, NULL);
   mock_uvc_set_frame_mode (MOCK_UVC_FRAME_VALID);
@@ -600,14 +620,20 @@ GST_START_TEST (test_ptz_reset)
   mock_uvc_set_max_frames (3);
   gst_libuvc_h264_src_set_reset_device_hook (reset_to_home);
   gboolean moved = plays () && set_ptz (1000, 2000, 50);
+  g_atomic_int_set (&hold, UVC_SET_CUR);
+  GThread *command = g_thread_new ("command", set_pan, NULL);
+  gboolean reached = wait_for (&held);
   fail_requests (0, 0, 0);
   gboolean back = plays ();
+  g_thread_join (command);
   gint during = g_atomic_int_get (&writes);
   g_object_set (camera, "pan", 1800, NULL);
   gboolean right = camera_at (want);
   g_print ("reset: moved=%d back=%d during=%d right=%d\n", moved, back, during,
       right);
   stop_element (NULL);
+  fail_unless (reached && g_atomic_int_get (&reset_while_busy) == 1,
+      "the port reset waited for the stuck transfer");
   fail_unless (moved && back && during == 0 && right,
       "a reset camera was driven from its old position");
 }
@@ -631,7 +657,8 @@ GST_START_TEST (test_ptz_unknown_position)
     g_object_set (camera, "pan", 500, "tilt", 600, NULL);
     gboolean refused = answers ("PAN_TILT 500 600",
         "ERROR: pan/tilt transfer failed")
-        && answers ("GET_POSITION", "ERROR: ") && !set_ptz (500, 600, at[ZOOM]);
+        && answers ("GET_POSITION", "ERROR: camera did not report its position")
+        && !set_ptz (500, 600, at[ZOOM]);
     gboolean still = camera_at (at) && g_atomic_int_get (&failed) > 0;
     fail_requests (0, 0, 0);
     g_object_set (camera, "pan", 510, NULL);
@@ -670,7 +697,8 @@ GST_START_TEST (test_ptz_empty_position)
         && warned[TILT] == 0 && g_atomic_int_get (&failed) > 0
         && g_atomic_int_get (&misnamed) == 0;
     gboolean refused = answers ("PAN_TILT 500 600",
-        "ERROR: pan/tilt transfer failed") && answers ("GET_POSITION", "ERROR: ")
+        "ERROR: pan/tilt transfer failed")
+        && answers ("GET_POSITION", "ERROR: camera did not report its position")
         && g_atomic_int_get (&writes) == 0;
     g_atomic_int_set (&empty, FALSE);
     fail_requests (0, 0, 0);
@@ -680,8 +708,30 @@ GST_START_TEST (test_ptz_empty_position)
         "recovered=%d\n", ranged, back, pan, tilt, still, refused, recovered);
     ok = ok && back && still && refused && recovered;
   }
+  /* An empty limit rules out only the pair. The step is not used for moves. */
+  const gint requests[] = { UVC_GET_MIN, UVC_GET_MAX, UVC_GET_RES };
+  for (guint i = 0; i < G_N_ELEMENTS (requests); i++) {
+    gboolean step = requests[i] == UVC_GET_RES;
+    gboolean back = rejoin ((gpointer) &next) != NULL && plays ();
+    fail_requests (requests[i], 0, 1);
+    g_atomic_int_set (&empty, TRUE);
+    gboolean moved = set_ptz (100, 200, 44);
+    g_atomic_int_set (&empty, FALSE);
+    gboolean caps = answers ("GET_CAPABILITIES", step ?
+        "CAPABILITIES: pan=[-900,900] tilt=[-900,900] zoom=[0,90]" :
+        "CAPABILITIES: zoom=[0,90]");
+    gboolean position = answers ("GET_POSITION", step ?
+        "OK pan=100 tilt=200 zoom=44" : "OK pan=0 tilt=0 zoom=44");
+    g_print ("empty %#x: moved=%d caps=%d position=%d writes=%d\n",
+        requests[i], moved, caps, position, writes);
+    ok = back && moved && caps && position && failed == 1
+        && writes == (step ? 3 : 1) && ok;
+  }
+  static const Camera wide = { {G_MININT32, -900, 0}, {900, 900, 90}, {70, 80, 9} };
+  gboolean wide_ok = rejoin ((gpointer) &wide) != NULL && plays ()
+      && answers ("PAN_TILT 10 20", "OK pan=10 tilt=20");
   stop_element (NULL);
-  fail_unless (ok, "an empty answer was taken for a position");
+  fail_unless (ok && wide_ok, "wrong treatment of an empty answer or range limit");
 }
 
 GST_END_TEST;
@@ -704,6 +754,13 @@ static gpointer
 zoom_by_action (gpointer unused)
 {
   return GINT_TO_POINTER (!set_ptz (500, 600, 44));
+}
+
+static gpointer
+query_by_socket (gpointer unused)
+{
+  return GINT_TO_POINTER (answers ("GET_CAPABILITIES",
+          "ERROR: camera did not report its capabilities"));
 }
 
 /* A command stops at the given request; a closing thread must then wait for it,
@@ -753,7 +810,42 @@ GST_START_TEST (test_ptz_race)
   /* Asking a new camera when that one goes away as well: its answer is not used,
    * neither for the rest of the command nor for the camera after it. */
   gboolean dropped = TRUE;
-  if (!stop) {
+  if (stop) {
+    /* Stop during the first read after rejoin, then during the first write
+     * with known ranges. Only the request already in flight may finish. */
+    dropped = plays () && rejoin ((gpointer) &next) != NULL;
+    fail_requests (0, 0, 0);
+    gboolean asked = close_during (UVC_GET_MIN, zoom_by_action, stop_element, NULL);
+    g_print ("stop at probe: told=%d reads=%d writes=%d\n", asked, reads, writes);
+    dropped = asked && reads == 1 && writes == 0 && dropped;
+    ok = plays () && ok;
+    fail_requests (0, 0, 0);
+    g_atomic_pointer_set (&expected_error, "No such device");
+    memset (warned, 0, sizeof (warned));
+    g_atomic_int_set (&misnamed, 0);
+    gboolean told = close_during (UVC_SET_CUR, zoom_by_action, stop_element, NULL);
+    g_print ("stop at write: told=%d writes=%d warnings=%d/%d/%d\n",
+        told, writes, warned[PAN], warned[TILT], warned[ZOOM]);
+    dropped = told && writes == 1 && warned[TILT] == 1 && warned[ZOOM] == 1
+        && misnamed == 0 && dropped;
+
+    /* A socket command blocks join before Stop even reaches control_mutex.
+     * Observe Stop's eventfd without draining it. */
+    ok = plays () && rejoin ((gpointer) &next) != NULL && ok;
+    struct pollfd wake = { .fd = ((GstLibuvcH264Src *) camera)->control_wake,
+      .events = POLLIN };
+    fail_requests (0, 0, 0);
+    g_atomic_int_set (&hold, UVC_GET_MIN);
+    GThread *query = g_thread_new ("query", query_by_socket, NULL);
+    gboolean started = wait_for (&held);
+    GThread *stopper = g_thread_new ("stop", stop_element, NULL);
+    gboolean signalled = poll (&wake, 1, 10000) == 1 && wake.revents == POLLIN;
+    post (&release);
+    gboolean refused_query = g_thread_join (query) != NULL;
+    g_thread_join (stopper);
+    g_print ("stop at socket: told=%d reads=%d\n", refused_query, reads);
+    dropped = started && signalled && refused_query && reads == 1 && dropped;
+  } else {
     fail_requests (0, 0, 0);
     dropped = close_during (UVC_GET_CUR, set_pan, rejoin, &after)
         && g_atomic_int_get (&writes) == 0;
@@ -792,6 +884,26 @@ GST_END_TEST;
  * Both are flags that only change under their pad's lock, so this is for TSan. */
 GST_START_TEST (test_ptz_shutdown)
 {
+  /* Use the mutex wraps here: the socket executable has none, and TSan
+   * suppresses part of start/stop. Check each side independently. */
+  GstLibuvcH264Src *self = (GstLibuvcH264Src *) camera;
+  watch_object = GST_OBJECT_GET_LOCK (camera);
+  object_locks = 0;
+  g_object_set (camera, "control-socket-path", "", NULL);
+  gboolean locked = object_locks > 0;
+  object_locks = 0;
+  gchar *path = NULL;
+  g_object_get (camera, "control-socket-path", &path, NULL);
+  g_free (path);
+  locked = object_locks > 0 && locked;
+  object_locks = 0;
+  gboolean bound = gst_libuvc_h264_src_control_socket_bind (self, NULL);
+  locked = bound && object_locks > 0 && locked;
+  object_locks = 0;
+  gst_libuvc_h264_src_control_socket_unbind (self);
+  locked = object_locks > 0 && locked;
+  watch_object = NULL;
+  fail_unless (locked, "socket path access missed the object lock");
   gboolean ok = plays ();
   GstPad *pad = gst_element_get_static_pad (camera, "src");
   GstPad *pads[] = { pad, gst_pad_get_peer (pad) };
