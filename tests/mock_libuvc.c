@@ -10,9 +10,9 @@
  *   uvc_get_libusb_handle   (returns NULL so force_usb_release() no-ops)
  *   PTZ: uvc_set/get_pantilt_abs, uvc_set/get_zoom_abs
  *
- * NOTE (Task 4 spike): real libuvc does not deliver a NULL frame on disconnect
- * in callback mode - it just stops invoking the callback. DISCONNECT mode mirrors
- * that by stopping the feeder, never by passing NULL. uvc_get_libusb_handle()
+ * The plugin opts in with UVC_STREAM_NOTIFY_LOSS, so libuvc delivers one NULL
+ * frame when it detects irreversible stream loss. LOST models that notice.
+ * DISCONNECT models silent loss by stopping the feeder. uvc_get_libusb_handle()
  * returns NULL by default so force_usb_release() short-circuits; the USB-teardown
  * test (MOCK_LIBUSB_TEARDOWN) returns a mock handle to exercise the release path.
  *

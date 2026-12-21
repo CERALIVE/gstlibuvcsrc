@@ -8,9 +8,10 @@
  *   test_disconnect_error   With reconnect off (the default), a device that goes
  *                           silent mid-stream must surface as a RESOURCE/READ bus
  *                           error. The mock's DISCONNECT mode delivers one frame
- *                           then stops feeding (real libuvc passes no NULL frame
- *                           on unplug in callback mode), so create() infers the
- *                           disconnect from sustained silence and errors out.
+ *                           then stops feeding, so create() detects sustained
+ *                           silence. The plugin also opts in to libuvc's single
+ *                           NULL frame on irreversible stream loss. The LOST
+ *                           tests cover that notice separately.
  *
  *   test_reconnect_resume   With reconnect=TRUE, the same silent-source scenario
  *                           must NOT error: the element tears the dead handle
