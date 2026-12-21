@@ -172,23 +172,20 @@ has two candidates for one request. `answer` returns another interval that is al
 not listed, not taken downstream, over the camera's 4K limit, or a tick off. `empty`
 returns none. `hint` returns another one only with a payload hint. `reopen` reconnects
 twice with a new answer, and `fallback` gets it on the retry after a failed start.
-`old`, `sixty` and `unfixed` run without the exact-interval call, including fixed and
-unrestricted continuous 60 fps. `upper` and `lower` check both limits of a range.
+`upper` and `lower` check both limits of a range.
 `fraction`, `rounding`, `offstep`, `retry_ticks` and `reopen_ticks` distinguish a
 rounded name from another interval. `alias` and `alias_reopen` keep the 29.97 preset
 on the same interval. `peer`, `peer_reopen` and `peer_retry` refuse the actual
 `ACCEPT_CAPS` query at the sink. `capacity` checks that a mock frame accepts six
-intervals and rejects more. Neither executable depends on the installed API.
-`range25`, `range30`, `old25`, `ceiling` and `quirk` check limits on stepped cameras.
+intervals and rejects more.
+`range25`, `range30`, `ceiling` and `quirk` check limits on stepped cameras.
 `above30` requires interval 333332 when the next longer interval rounds to 30 fps
 and falls below the requested minimum of 30.00001 fps.
-`old60`, `old24`, `old15`, `new60`, `new24`, `new15` and `streams` keep the whole-rate
-call on both builds, including two streams of one size. `narrow` and `narrow_old`
-check a range that offers just one step, with and without the exact call.
-`rounded_` and `legacy_` exercise a range camera that rounds its answer at start,
-on reopen and after a failed start, with and without the exact call. `changed_range`
-returns a different allowed rate. `reachable` names only intervals the whole call
-can request. `limit30` and `limit60` check both ends when only 4K30 remains.
+`new60`, `new24`, `new15` and `streams` keep the whole-rate call, including
+two streams of one size. `narrow` checks a range that offers just one step.
+`rounded_` exercises rounding at start, on reopen and after a failed start.
+`changed_range` returns a different allowed rate. `limit30` and `limit60`
+check both ends when only 4K30 remains.
 `replacement` puts a camera with a lower limit at the same index on reopen.
 `event`, `event_reopen` and `event_retry` accept that query but refuse the caps event.
 A refused reopen goes back to the caps before it. `event_linked` has a new peer take the

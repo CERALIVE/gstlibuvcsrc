@@ -2,8 +2,7 @@
 
 ## ANTI-PATTERNS
 
-- Do NOT link against system libuvc if it exists; the pinned fork/upstream copy is intentional for version pinning.
-- Update only the selected dependency's pin in `scripts/build-libuvc.sh`, with its provenance and validation; the fork and upstream fallback pins are independent.
+- Use the pinned CeraLive libuvc fork, not system libuvc. Update the pin in `scripts/build-libuvc.sh` and the fork ADR together with provenance and validation.
 - Do NOT hardcode `aarch64-linux-gnu` in build paths — use `$(gcc -print-multiarch)`.
 - Do NOT reintroduce a fixed, device-measured settle constant between the port reset and the reopen. It was measured on one DJI Osmo Pocket 3 and shipped as `RESET_SETTLE_MS` (4 s); it both over-waited on fast devices and burned the single reopen on slow ones. The replacement polls re-enumeration and requires a delivered frame, bounded by `reset-settle-max-ms`.
 - Do NOT treat a successful `uvc_start_streaming()` as proof the device recovered — it returns OK on a still-wedged device. Only a delivered frame proves it.

@@ -11,12 +11,12 @@ of the same implementation. The package is **`gstreamer1.0-libuvcsrc`**, with
 versioned `Provides`, `Replaces` and `Conflicts` for `gstreamer1.0-libuvch264src`.
 Production packages target Debian 13 Trixie; Bookworm source-build CI is retained.
 The single plugin binary and libuvc SONAMEs do not change.
-The default fork supports exact frame intervals. Run `bash scripts/check-libuvc-fork.sh`
+Builds require the pinned CeraLive libuvc fork. Run `bash scripts/check-libuvc-fork.sh`
 to verify the [build pin](libuvch264src/docs/notes/libuvc-fork-adr.md) and its capabilities.
 
 Feeds raw H.264/H.265 bitstream into the cerastream pipeline. HDMI capture paths bypass this element entirely.
 
-> **Security:** CVE-2026-1991 (null-deref in scan-streaming path) is fixed in the CeraLive fork at commit `eae7f49` (first shipped in tag `ceralive-v0.0.7.2`, carried forward in `ceralive-v0.0.7.9`, SHA `ada082b5009e38a89eb7cd6176683b508cd99ff5`) and also carried as `patches/cve-2026-1991-scan-streaming-nullguard.patch` for the upstream fallback path. Upstream libuvc is effectively dead (last commit 2024); the CeraLive fork at `https://github.com/CeraLive/libuvc.git` is the canonical dependency.
+> **Security:** The required CeraLive libuvc fork includes the CVE-2026-1991 descriptor checks from `eae7f49`.
 
 [![CI](https://github.com/CERALIVE/gstlibuvcsrc/actions/workflows/build-check.yml/badge.svg)](https://github.com/CERALIVE/gstlibuvcsrc/actions/workflows/build-check.yml)
 [![Release](https://github.com/CERALIVE/gstlibuvcsrc/actions/workflows/publish-release.yml/badge.svg)](https://github.com/CERALIVE/gstlibuvcsrc/actions/workflows/publish-release.yml)
@@ -442,7 +442,7 @@ This element stamps PTS as pipeline running-time. Residual A/V drift with a Blue
 | `control-socket-path` | string | `null` | Explicit socket path; auto-selects `$XDG_RUNTIME_DIR/libuvch264src-<pid>-<seq>.sock` when null |
 | `reconnect` | bool | `false` | Auto-reconnect on mid-stream disconnect with exponential backoff (default off) |
 | `max-payload` | uint | `0` | USB payload transfer size hint in bytes (`dwMaxPayloadTransferSize`); `0` = device default; nonzero clamped to `[512, 4194304]` with read-back |
-| `transfer-buffers` | uint | `0` | USB transfer buffer count hint; `0` = library default (no device write); nonzero clamped to `[2, 100]`, applied right before streaming starts (CeraLive fork only; no-op with a warning on upstream libuvc) |
+| `transfer-buffers` | uint | `0` | USB transfer buffer count hint; `0` = library default (no device write); nonzero clamped to `[2, 100]`, applied right before streaming starts |
 | `reset-settle-max-ms` | uint | `8000` | Budget (ms) for the element's own readiness loop after a port reset: re-enumeration polling + reopen retries + wait for the first real frame. A budget, not a delay. Does **not** bound the synchronous libuvc teardown, which can push the total past it |
 | `reset-rearm-frames` | uint | `30` | Pictures the device must deliver after a recovery before the one-shot port reset re-arms for a later wedge |
 | `auto-port-reset` | bool | `true` | Issue the silence-triggered USB port reset; set `false` to skip `USBDEVFS_RESET` and use normal disconnect handling |
@@ -472,11 +472,8 @@ sudo apt install build-essential cmake git meson pkg-config
 sudo apt install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 sudo apt install libusb-1.0-0 libusb-1.0-0-dev
 
-# 1. Build libuvc (CeraLive fork, default) — no patch step needed
+# 1. Build the pinned CeraLive libuvc fork
 scripts/build-libuvc.sh
-
-# To use upstream v0.0.7 + patches fallback instead:
-# LIBUVC_USE_FORK=OFF scripts/build-libuvc.sh
 
 # 2. Build the plugin
 meson setup build libuvch264src/

@@ -114,8 +114,6 @@ fi
 # 1e. Single-source guard: CMakeLists.txt and Dockerfile must NOT carry a second
 #     hardcoded FORK SHA — they delegate to scripts/build-libuvc.sh. A stray fork
 #     SHA in either file is a drift vector even if build-libuvc.sh is correct.
-#     (The upstream base SHA 68d07a0... is allowed only as the documented
-#     rollback/provenance pin, so we look specifically for the FORK SHA.)
 if [ -n "${BUILD_SHA}" ]; then
 	if grep -q "${BUILD_SHA}" "${CMAKELISTS}"; then
 		bad "CMakeLists.txt hardcodes the fork SHA — must delegate to build-libuvc.sh"
@@ -196,8 +194,7 @@ else
 	bad "MISSING capability: LIBUVC_AUTO_DETACH_KERNEL_DRIVER not found in fork CMakeLists.txt"
 fi
 
-# 2d. Both builds also support older libraries, so a successful build alone
-# cannot tell us that the selected fork still offers exact frame intervals.
+# 2d. Check the pinned source independently of the host libuvc.
 interval='^[[:space:]]*uvc_error_t[[:space:]]+uvc_get_stream_ctrl_format_size_interval[[:space:]]*\('
 if grep -Eq "$interval" "${WORK}/include/libuvc/libuvc.h" &&
    grep -Eq "$interval" "${WORK}/src/stream.c"; then

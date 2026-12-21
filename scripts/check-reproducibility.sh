@@ -20,11 +20,9 @@
 # genuine toolchain non-determinism rather than a changed working path.
 #
 # Usage:
-#   scripts/check-reproducibility.sh [--build-dir=<dir>] [--use-fork|--no-fork]
+#   scripts/check-reproducibility.sh [--build-dir=<dir>]
 #
 #     --build-dir=<dir>  Build directory (default: build-repro under repo root).
-#     --use-fork         Configure with -DLIBUVC_USE_FORK=ON  (default).
-#     --no-fork          Configure with -DLIBUVC_USE_FORK=OFF (upstream+patches).
 #
 # Exit codes:
 #   0  raw hashes match (fully deterministic) OR normalized hashes match
@@ -38,7 +36,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 BUILD_DIR="${REPO_ROOT}/build-repro"
-USE_FORK="ON"
 SO_NAME="libgstlibuvch264src.so"
 
 log()  { printf '[check-repro] %s\n' "$*"; }
@@ -47,9 +44,7 @@ die()  { printf '[check-repro] ERROR: %s\n' "$*" >&2; exit 2; }
 for arg in "$@"; do
 	case "$arg" in
 		--build-dir=*) BUILD_DIR="${arg#*=}" ;;
-		--use-fork)    USE_FORK="ON" ;;
-		--no-fork)     USE_FORK="OFF" ;;
-		-h|--help)     sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help)     sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) die "unknown argument: '${arg}' (try --help)" ;;
 	esac
 done
@@ -63,12 +58,10 @@ command -v sha256sum >/dev/null 2>&1 || die "sha256sum not found on PATH"
 CMAKE_COMPAT="-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
 
 log "build dir   = ${BUILD_DIR}"
-log "LIBUVC_USE_FORK = ${USE_FORK}"
 
 # --- Configure once ---------------------------------------------------------
 log "=== configure ==="
 cmake -B "${BUILD_DIR}" -S "${REPO_ROOT}" \
-	-DLIBUVC_USE_FORK="${USE_FORK}" \
 	${CMAKE_COMPAT} >/dev/null || die "cmake configure failed"
 
 SO_PATH="${BUILD_DIR}/gstreamer-1.0/${SO_NAME}"

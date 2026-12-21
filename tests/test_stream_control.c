@@ -6,12 +6,6 @@
 #include "gstlibuvch264src_internal.h"
 #include "mock_libuvc.h"
 
-#if defined(HAVE_UVC_TRANSFER_BUFFERS) && !defined(LIBUVCH264SRC_NO_TRANSFER_BUFFERS_API)
-#define COUNT_API 1
-#else
-#define COUNT_API 0
-#endif
-
 #define CAMERA MOCK_DEVICE_DEFAULT_PAYLOAD
 #define HINT 32768u
 #define EDIT 65536u
@@ -196,7 +190,7 @@ GST_START_TEST (test_stream_control_normal)
   picture (HINT);
   g_object_set (self, "max-payload", EDIT, "transfer-buffers", 8u, NULL);
   fail_unless_equals_int (reads ("max-payload"), HINT);
-  fail_unless_equals_int (reads ("transfer-buffers"), COUNT_API ? 4 : 8);
+  fail_unless_equals_int (reads ("transfer-buffers"), 4);
   fail_unless_equals_int (starts, 1);
   klass->stop (src);
 
@@ -329,7 +323,7 @@ GST_START_TEST (test_stream_control_count_refused)
   count_error = UVC_ERROR_BUSY;
   fail_unless (gst_libuvc_h264_src_reconnect (self));
   picture (CAMERA);
-  fail_unless_equals_int (mock_uvc_transfer_buffers_call_count (), COUNT_API ? 2 : 0);
+  fail_unless_equals_int (mock_uvc_transfer_buffers_call_count (), 2);
   fail_unless_equals_int (reads ("transfer-buffers"), 8);
 }
 GST_END_TEST;
@@ -515,7 +509,7 @@ sink_takes (GstHarness *h, const gchar *caps)
     gst_buffer_unref (gst_harness_pull (h));
   fail_unless_equals_int (self->negotiated_width, 1920);
   fail_unless_equals_int (reads ("max-payload"), HINT);
-  fail_unless_equals_int (reads ("transfer-buffers"), COUNT_API ? 4 : self->transfer_buffers);
+  fail_unless_equals_int (reads ("transfer-buffers"), 4);
   fail_unless_equals_int (mock_uvc_last_started_payload (), HINT);
   fail_unless (starts == 1 && caps_calls == 1 && mock_uvc_close_count () == 0);
   return accepted;

@@ -21,7 +21,7 @@ find_package(PkgConfig REQUIRED)
 # Version floors. GStreamer 1.14 is the oldest series the plugin's pad/caps API
 # usage compiles against (Ubuntu 18.04 baseline); no known incompatibility on
 # the 1.x line, so no upper bound is imposed. libusb 1.0.20 is the floor for the
-# auto-detach-kernel-driver call the libuvc patches rely on.
+# auto-detach-kernel-driver call the libuvc fork relies on.
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0>=1.14)
 pkg_check_modules(GST_BASE REQUIRED IMPORTED_TARGET gstreamer-base-1.0>=1.14)
 pkg_check_modules(GST_CHECK REQUIRED IMPORTED_TARGET gstreamer-check-1.0>=1.14)
@@ -30,26 +30,7 @@ pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0>=1.0.20)
 # -----------------------------------------------------------------------------
 # libuvc dependency.
 #
-# Prefer a system/pkg-config libuvc; otherwise vendor it at build time by
-# invoking scripts/build-libuvc.sh — the SAME script the Dockerfile runs, so the
-# pinned SHAs, the CMake options, and the fallback patch steps live in exactly
-# ONE place (no SHA/URL/patch duplication between this file and the Dockerfile).
-# LIBUVC_RUNTIME_DIR is exported to the test so the vendored shared object is
-# resolvable at dlopen() time.
-#
-# Two vendoring modes, selected by LIBUVC_USE_FORK and forwarded to the script as
-# --mode (see libuvch264src/docs/notes/libuvc-fork-adr.md):
-#
-#   ON  (default): fork mode — the CeraLive/libuvc fork at a pinned SHA. The
-#                  UVC 1.5, H.265, and configurable auto-detach changes live as
-#                  commits on the fork, so NO build-time patching is needed.
-#   OFF (rollback): upstream mode — upstream libuvc v0.0.7 at its pinned SHA with
-#                  the UVC 1.5 + H.265 patches applied at build time (the pre-fork
-#                  path). The patches/ directory is retained as the rollback
-#                  artifact.
-# -----------------------------------------------------------------------------
-option(LIBUVC_USE_FORK "Use CeraLive/libuvc fork instead of upstream+patches" ON)
-
+# Use a prebuilt fork or install the pinned fork into the build tree.
 pkg_check_modules(LIBUVC IMPORTED_TARGET libuvc)
 
 if(LIBUVC_FOUND)
@@ -57,20 +38,7 @@ if(LIBUVC_FOUND)
   set(LIBUVC_EXTRA_INCLUDES "")
   set(LIBUVC_RUNTIME_DIR "")
 else()
-  # Vendor libuvc through the single-source build script
-  # (scripts/build-libuvc.sh) shared verbatim with the Dockerfile, so the pinned
-  # SHAs, the CMake options, and the fallback patch steps live in exactly ONE
-  # place. The script clones (and, on the LIBUVC_USE_FORK=OFF rollback, patches)
-  # libuvc and installs it into a build-local prefix. LIBUVC_USE_FORK selects
-  # fork vs upstream+patches and is forwarded as --mode.
-  if(LIBUVC_USE_FORK)
-    set(_libuvc_mode "fork")
-    message(STATUS "libuvc not found via pkg-config; vendoring CeraLive/libuvc fork via scripts/build-libuvc.sh (no build-time patches)")
-  else()
-    set(_libuvc_mode "upstream")
-    message(STATUS "libuvc not found via pkg-config; vendoring upstream v0.0.7 + patches via scripts/build-libuvc.sh (LIBUVC_USE_FORK=OFF rollback)")
-  endif()
-
+  message(STATUS "Building the pinned CeraLive libuvc fork via scripts/build-libuvc.sh")
   set(_libuvc_prefix "${CMAKE_BINARY_DIR}/libuvc-install")
   set(_libuvc_srcdir "${CMAKE_BINARY_DIR}/libuvc-src")
 
@@ -82,13 +50,12 @@ else()
   if(NOT EXISTS "${_libuvc_prefix}/lib/libuvc.so")
     execute_process(
       COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/build-libuvc.sh
-              --mode=${_libuvc_mode}
               --prefix=${_libuvc_prefix}
               --src-dir=${_libuvc_srcdir}
       RESULT_VARIABLE _libuvc_rc
     )
     if(NOT _libuvc_rc EQUAL 0)
-      message(FATAL_ERROR "scripts/build-libuvc.sh failed (mode=${_libuvc_mode}, rc=${_libuvc_rc})")
+      message(FATAL_ERROR "scripts/build-libuvc.sh failed (rc=${_libuvc_rc})")
     endif()
   endif()
 
@@ -100,15 +67,6 @@ else()
 endif()
 
 # -----------------------------------------------------------------------------
-# Feature guard: the CeraLive fork exports uvc_set_transfer_buffers() (A2 API);
-# raw upstream libuvc (LIBUVC_USE_FORK=OFF) does not. Probe the SELECTED libuvc
-# target with its include dir - a bare check_function_exists() ignores that
-# context and is unreliable - and, when present, propagate HAVE_UVC_TRANSFER_
-# BUFFERS to the plugin AND every test target: add_compile_definitions() here
-# (top-level dir scope) cascades into add_subdirectory(tests). The element's
-# opt-in transfer-buffers property then compiles its real apply path against the
-# fork and a benign warn-and-no-op path against upstream.
-# -----------------------------------------------------------------------------
 include(CheckSymbolExists)
 set(CMAKE_REQUIRED_LIBRARIES ${LIBUVC_LINK_TARGET})
 set(CMAKE_REQUIRED_INCLUDES ${LIBUVC_EXTRA_INCLUDES} ${LIBUVC_INCLUDE_DIRS})
@@ -119,11 +77,8 @@ check_symbol_exists(uvc_get_stream_ctrl_format_size_interval "libuvc/libuvc.h"
   HAVE_UVC_STREAM_CTRL_INTERVAL)
 unset(CMAKE_REQUIRED_LIBRARIES)
 unset(CMAKE_REQUIRED_INCLUDES)
-if(HAVE_UVC_TRANSFER_BUFFERS)
-  add_compile_definitions(HAVE_UVC_TRANSFER_BUFFERS)
-endif()
-if(HAVE_UVC_STREAM_CTRL_INTERVAL)
-  add_compile_definitions(HAVE_UVC_STREAM_CTRL_INTERVAL)
+if(NOT HAVE_UVC_TRANSFER_BUFFERS OR NOT HAVE_UVC_STREAM_CTRL_INTERVAL)
+  message(FATAL_ERROR "CeraLive libuvc with uvc_set_transfer_buffers and uvc_get_stream_ctrl_format_size_interval is required")
 endif()
 
 # -----------------------------------------------------------------------------

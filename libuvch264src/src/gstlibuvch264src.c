@@ -97,25 +97,6 @@ enum {
 #define TRANSFER_BUFFERS_MAX 100u
 #define TRANSFER_BUFFERS_SPEC_MAX 255u
 
-/* The fork exports uvc_set_transfer_buffers(); raw upstream libuvc does not. The
- * build's feature guard (HAVE_UVC_TRANSFER_BUFFERS) is set by meson.build /
- * CMakeLists.txt after probing the selected libuvc. When it is absent the
- * property stays registered but a nonzero value warns and no-ops so the
- * upstream-fallback build stays green. */
-#if defined(HAVE_UVC_TRANSFER_BUFFERS) && !defined(LIBUVCH264SRC_NO_TRANSFER_BUFFERS_API)
-#define TRANSFER_BUFFERS_API_AVAILABLE 1
-#else
-#define TRANSFER_BUFFERS_API_AVAILABLE 0
-#endif
-
-/* The same for uvc_get_stream_ctrl_format_size_interval(). Without it only the
- * intervals that a whole rate finds can be asked for. */
-#if defined(HAVE_UVC_STREAM_CTRL_INTERVAL) && !defined(LIBUVCH264SRC_NO_STREAM_CTRL_INTERVAL_API)
-#define EXACT_INTERVAL_API_AVAILABLE 1
-#else
-#define EXACT_INTERVAL_API_AVAILABLE 0
-#endif
-
 /* UVC counts frame intervals in ticks of 100 ns. */
 #define TICKS_PER_SECOND 10000000u
 
@@ -306,8 +287,7 @@ static void gst_libuvc_h264_src_class_init(GstLibuvcH264SrcClass *klass) {
                       "nonzero value is clamped to [2, 100] and applied via the "
                       "fork's uvc_set_transfer_buffers() right before streaming "
                       "starts; a read-back reports the effective value. Requires "
-                      "the CeraLive libuvc fork; ignored (with a warning) on "
-                      "upstream libuvc.",
+                      "the CeraLive libuvc fork.",
                       0, TRANSFER_BUFFERS_SPEC_MAX, TRANSFER_BUFFERS_DEFAULT,
                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
@@ -642,52 +622,18 @@ static const uvc_frame_desc_t *find_frame(uvc_device_handle_t *devh,
   return NULL;
 }
 
-static gboolean can_request(uvc_device_handle_t *devh, enum uvc_frame_format format,
-                            gint width, gint height, guint32 interval) {
-  if (interval < 2 || interval > TICKS_PER_SECOND)
-    return FALSE;
-  return EXACT_INTERVAL_API_AVAILABLE ||
-         whole_rate_interval(devh, format, width, height,
-                             (gint) (TICKS_PER_SECOND / interval)) == interval;
-}
-
-/* Name discrete rates among the intervals the installed API can select.
- * Otherwise an unreachable neighbor can take the only reachable 60 fps
- * entry's name. The caller owns a local descriptor, not libuvc's list. */
-static guint32 *keep_requestable(uvc_device_handle_t *devh, enum uvc_frame_format format,
-                                 uvc_frame_desc_t *frame) {
-  if (EXACT_INTERVAL_API_AVAILABLE || !frame->intervals)
-    return NULL;
-
-  const guint32 *listed = frame->intervals;
-  gsize count = 0;
-  while (listed[count])
-    count++;
-  guint32 *kept = g_new(guint32, count + 1);
-  gsize used = 0;
-  for (gsize i = 0; i < count; i++) {
-    if (can_request(devh, format, frame->wWidth, frame->wHeight, listed[i]))
-      kept[used++] = listed[i];
-  }
-  kept[used] = 0;
-  frame->intervals = kept;
-  return kept;
-}
-
 /* Ask for one interval. The whole-rate call stays in use wherever it finds that one: it
  * takes the first of several like streams, where the exact call refuses to choose. An
  * answer without an interval leaves the rate open, so the request stands. */
 static uvc_error_t request_interval(uvc_device_handle_t *devh, uvc_stream_ctrl_t *ctrl,
                                     enum uvc_frame_format format, gint width, gint height,
                                     gint framerate, guint32 interval) {
-  uvc_error_t res = UVC_ERROR_INVALID_MODE;
+  uvc_error_t res;
 
   if (whole_rate_interval(devh, format, width, height, framerate) == interval)
     res = uvc_get_stream_ctrl_format_size(devh, ctrl, format, width, height, framerate);
-#if EXACT_INTERVAL_API_AVAILABLE
   else
     res = uvc_get_stream_ctrl_format_size_interval(devh, ctrl, format, width, height, interval);
-#endif
 
   if (res == UVC_SUCCESS && ctrl->dwFrameInterval == 0)
     ctrl->dwFrameInterval = interval;
@@ -854,8 +800,7 @@ static void gst_libuvc_h264_src_close_handle(GstLibuvcH264Src *self) {
  * writes). A nonzero request is clamped to [TRANSFER_BUFFERS_MIN,
  * TRANSFER_BUFFERS_MAX] and pushed via uvc_set_transfer_buffers(); the committed
  * (clamped) value is recorded for read-back. A device that refuses it keeps
- * libuvc's default (graceful; the stream never fails because of the hint). When
- * the fork symbol is absent a nonzero request emits ONE warning and no-ops. */
+ * libuvc's default (graceful; the stream never fails because of the hint). */
 static void gst_libuvc_h264_src_apply_transfer_buffers(GstLibuvcH264Src *self) {
   GST_OBJECT_LOCK(self);
   guint requested = self->transfer_buffers;
@@ -864,7 +809,6 @@ static void gst_libuvc_h264_src_apply_transfer_buffers(GstLibuvcH264Src *self) {
   if (requested == 0)
     return;
 
-#if TRANSFER_BUFFERS_API_AVAILABLE
   guint clamped = requested;
   if (clamped < TRANSFER_BUFFERS_MIN)
     clamped = TRANSFER_BUFFERS_MIN;
@@ -888,12 +832,6 @@ static void gst_libuvc_h264_src_apply_transfer_buffers(GstLibuvcH264Src *self) {
   GST_OBJECT_LOCK(self);
   self->transfer_buffers_effective = clamped;
   GST_OBJECT_UNLOCK(self);
-#else
-  GST_WARNING_OBJECT(self,
-      "transfer-buffers %u requested but this libuvc lacks "
-      "uvc_set_transfer_buffers (built without the CeraLive fork API); ignoring",
-      requested);
-#endif
 }
 
 /* Log a full inventory of every format/frame descriptor the device advertises.
@@ -933,8 +871,8 @@ static void append_rate(GValue *rates, gint num, gint den) {
 
 /* One mode of the camera as caps, with the rates of these intervals, or of all that its
  * range has without a list. NULL if none of them can be asked for. */
-static GstCaps *gst_libuvc_h264_src_mode_caps(GstLibuvcH264Src *self,
-        enum uvc_frame_format format, const uvc_frame_desc_t *frame,
+static GstCaps *gst_libuvc_h264_src_mode_caps(enum uvc_frame_format format,
+        const uvc_frame_desc_t *frame,
         const uint32_t *intervals) {
   const uint32_t shortest[] = { frame->dwMinFrameInterval, 0 };
   guint32 longest = MIN(frame->dwMaxFrameInterval, TICKS_PER_SECOND);
@@ -954,8 +892,7 @@ static GstCaps *gst_libuvc_h264_src_mode_caps(GstLibuvcH264Src *self,
   } else {
     g_value_init(&rates, GST_TYPE_LIST);
     for (const uint32_t *i = intervals ? intervals : shortest; *i; i++) {
-      if (frame_offers(frame, *i) &&
-          can_request(self->uvc_devh, format, frame->wWidth, frame->wHeight, *i)) {
+      if (frame_offers(frame, *i)) {
         interval_to_rate(frame, *i, &num, &den);
         append_rate(&rates, num, den);
       }
@@ -1072,8 +1009,7 @@ static GstCaps *gst_libuvc_h264_src_choose_rate(GstLibuvcH264Src *self,
             whole_rate_interval(self->uvc_devh, format, frame->wWidth, frame->wHeight, num) == whole)
           candidate = whole;
       }
-      if (candidate == 0 || (best != NULL && candidate >= *interval) ||
-          !can_request(self->uvc_devh, format, frame->wWidth, frame->wHeight, candidate))
+      if (candidate == 0 || (best != NULL && candidate >= *interval))
         continue;
       *interval = candidate;
       gst_caps_take(&best, gst_caps_copy_nth(allowed, i));
@@ -1162,16 +1098,14 @@ static gboolean gst_libuvc_h264_src_accept_answer(GstLibuvcH264Src *self,
   }
   if (!frame)
     return FALSE;
-  uvc_frame_desc_t available = *frame;
-  g_autofree guint32 *kept = keep_requestable(self->uvc_devh, format, &available);
-  GstCaps *mode = gst_libuvc_h264_src_mode_caps(self, format, &available, answer);
+  GstCaps *mode = gst_libuvc_h264_src_mode_caps(format, frame, answer);
   GstCaps *chosen = NULL;
   if (mode != NULL) {
     uvc_quirk_limits_t limits;
     gst_libuvc_h264_src_quirk_limits(self, &limits);
     GstCaps *deliverable = uvc_quirks_filter_caps(&limits, mode);
     GstCaps *downstream = gst_libuvc_h264_src_downstream_caps(self);
-    chosen = gst_libuvc_h264_src_choose_rate(self, format, &available, deliverable, downstream,
+    chosen = gst_libuvc_h264_src_choose_rate(self, format, frame, deliverable, downstream,
                                              interval, FALSE);
     gst_caps_unref(downstream);
     gst_caps_unref(deliverable);
@@ -1384,10 +1318,8 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
         {
             guint64 area = (guint64) frame_desc->wWidth * frame_desc->wHeight;
 
-            uvc_frame_desc_t available = *frame_desc;
-            g_autofree guint32 *kept = keep_requestable(self->uvc_devh, codec, &available);
-            GstCaps *mode = gst_libuvc_h264_src_mode_caps(self, codec, &available,
-                                                          available.intervals);
+            GstCaps *mode = gst_libuvc_h264_src_mode_caps(codec, frame_desc,
+                                                          frame_desc->intervals);
             if (mode == NULL) {
                 GST_WARNING_OBJECT(self, "Skipping %ux%u: no usable frame interval in [%u..%u]",
                     frame_desc->wWidth, frame_desc->wHeight,
@@ -1409,7 +1341,7 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
 
             // Modes of one size compete by the rate each would really run at here.
             guint32 candidate = 0;
-            GstCaps *chosen = gst_libuvc_h264_src_choose_rate(self, codec, &available,
+            GstCaps *chosen = gst_libuvc_h264_src_choose_rate(self, codec, frame_desc,
                                                               deliverable, caps, &candidate, TRUE);
             gst_caps_unref(deliverable);
             if (chosen == NULL)

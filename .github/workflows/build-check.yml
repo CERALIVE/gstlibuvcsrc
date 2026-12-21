@@ -115,7 +115,6 @@ jobs:
             build-essential \
             cmake \
             git \
-            patch \
             pkg-config \
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
@@ -164,7 +163,6 @@ jobs:
             build-essential \
             cmake \
             git \
-            patch \
             pkg-config \
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
@@ -255,14 +253,13 @@ jobs:
               if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
                   "GST_CHECKS=test_" + name in p["value"] for p in tests[0]["properties"]):
                   sys.exit("Missing recovery budget case: " + name)
-          for case in ("order whole broadcast range ambiguous answer empty hint reopen fallback old "
-                       "upper lower sixty unfixed fraction rounding offstep retry_ticks reopen_ticks "
+          for case in ("order whole broadcast range ambiguous answer empty hint reopen fallback "
+                       "upper lower fraction rounding offstep retry_ticks reopen_ticks "
                        "alias alias_reopen peer peer_reopen peer_retry capacity "
-                       "range25 range30 above30 old25 ceiling quirk old60 old24 old15 "
-                       "streams new60 new24 new15 narrow narrow_old "
-                       "limit30 limit60 reachable replacement changed_range "
+                       "range25 range30 above30 ceiling quirk "
+                       "streams new60 new24 new15 narrow "
+                       "limit30 limit60 replacement changed_range "
                        "rounded_60 rounded_24 rounded_15 rounded_30 rounded_step rounded_reopen rounded_retry "
-                       "legacy_60 legacy_24 legacy_15 legacy_30 legacy_step legacy_reopen legacy_retry "
                        "event event_reopen event_retry event_linked event_flushing area offset").split():
               name = "frame_rate_" + case
               tests = [t for t in inventory if t["name"] == name]

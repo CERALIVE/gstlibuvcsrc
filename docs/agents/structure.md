@@ -54,7 +54,7 @@ gstlibuvcsrc/
 │   ├── test_compat.c        # API compatibility: property existence + type assertions
 │   ├── test_cve_2026_1991.c # CVE-2026-1991 regression: null-deref guard in scan-streaming path
 │   ├── test_cache_race.c    # SPS/PPS cache concurrent read/write race (TSan)
-│   ├── test_transfer_buffers.c # transfer-buffers property: sentinel/clamp/reconnect re-arm, fork-only gated
+│   ├── test_transfer_buffers.c # transfer-buffers property: sentinel/clamp/reconnect re-arm
 │   ├── test_stream_control.c # Refused payload hints, buffer counts, starts and caps; read-back per handle
 │   ├── test_recovery_budget.c # Reset deadline and reconnect attempts on a counted clock; only pictures count
 │   ├── test_frame_rate.c    # Rate choice, exact intervals and the camera's answer, across reopen and fallback
@@ -67,26 +67,18 @@ gstlibuvcsrc/
 │   ├── fuzz_nal.c           # NAL parser fuzz harness (libFuzzer entry point)
 │   ├── tsan.suppressions    # TSan suppressions for third-party + baselined GMutex blind spots
 │   └── tsan_pts.suppressions# TSan suppressions for PTS/clock GMutex (permanent blind spot)
-├── patches/                 # libuvc patches for the upstream fallback path (LIBUVC_USE_FORK=OFF)
-│   ├── cve-2026-1991-scan-streaming-nullguard.patch  # CVE-2026-1991 null-deref fix (upstream fallback)
-│   ├── uvc15-support.patch  # UVC 1.5 support
-│   ├── libuvc-h265-support.patch  # H.265 stream format support
-│   └── README.md
 ├── CMakeLists.txt           # TEST-ONLY build: compiles plugin + full ctest suite
 ├── Dockerfile               # Production: pinned Debian Trixie + libuvc SHA; Bookworm source-build CI retained
 └── README.md
 ```
 
-> `libuvc/` is no longer vendored in-tree. By default (`LIBUVC_USE_FORK=ON`),
+> `libuvc/` is not vendored in-tree.
 > `scripts/build-libuvc.sh` clones the CeraLive fork at the hardened SHA
 > (`6143e9b` on `main`, PR #17). It retains exact frame intervals, event thread
 > restart on reopen and the `f3eda76` teardown fix.
 > This pin also includes libuvc PRs #8, #9 and #10, so by default libuvc starts
 > a small helper process that returns the camera to the kernel driver if the capture process is killed.
-> With `LIBUVC_USE_FORK=OFF`, it falls back to upstream v0.0.7
-> (`68d07a00e11d1944e27b7295ee69673239c00b4b`) and applies the patches from
-> `patches/` (including the CVE-2026-1991 null-guard). The Dockerfile and the
-> top-level `CMakeLists.txt` both delegate to this script.
+> Docker and CMake use the same build script.
 
 ---
 

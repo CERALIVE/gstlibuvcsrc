@@ -22,7 +22,6 @@ RUN apt-get update && apt-get install -y \
 	git \
 	meson \
 	ninja-build \
-	patch \
 	pkg-config \
 	libgstreamer1.0-dev \
 	libgstreamer-plugins-base1.0-dev \
@@ -30,32 +29,8 @@ RUN apt-get update && apt-get install -y \
 	libusb-1.0-0 \
 	libusb-1.0-0-dev
 
-# Copy plugin sources and patches into the image
 COPY . /app
-
-# Build and install libuvc via the single-source build script
-# (scripts/build-libuvc.sh) so the pinned SHAs, the CMake options, and the
-# fallback patch steps live in exactly ONE place, shared verbatim with the test
-# build in CMakeLists.txt. The plugin needs UVC_FRAME_FORMAT_H265 (absent from
-# stock libuvc), UVC 1.5 header parsing, and the libusb auto-detach call needed
-# to claim devices bound to the uvcvideo kernel driver — all carried by the fork.
-#
-# Source selected by the LIBUVC_USE_FORK build arg (see the ADR at
-# libuvch264src/docs/notes/libuvc-fork-adr.md):
-#
-#   1 (default): CeraLive/libuvc fork at the SHA in scripts/build-libuvc.sh. The
-#                three changes are commits on the fork, so NO patch(1) step runs.
-#   0 (rollback): upstream v0.0.7 at its pinned SHA + the UVC 1.5 / H.265 patches
-#                from patches/ (the pre-fork path). Build with
-#                `docker build --build-arg LIBUVC_USE_FORK=0 ...` to use it.
-#
-# The script owns the SHAs, the git-init/fetch/checkout idiom, the patch steps,
-# and the CMake options; here it installs into /usr/local and runs ldconfig.
-WORKDIR /app
-ARG LIBUVC_USE_FORK=1
-RUN if [ "${LIBUVC_USE_FORK}" = "1" ]; then _mode=fork; else _mode=upstream; fi && \
-	bash scripts/build-libuvc.sh \
-		--mode="${_mode}" \
+RUN bash scripts/build-libuvc.sh \
 		--prefix=/usr/local \
 		--src-dir=/app/libuvc-build \
 		--ldconfig

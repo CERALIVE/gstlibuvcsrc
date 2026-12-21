@@ -167,10 +167,6 @@ void mock_uvc_set_camera(const char *modes, uint32_t answer, uint32_t hint_answe
 extern char mock_uvc_journal[512]; /* requests and starts in order; tests add and clear */
 void mock_uvc_note(const char *format, ...);
 
-/* Only the fork has this call, so the installed header may not declare it. */
-uvc_error_t uvc_get_stream_ctrl_format_size_interval(uvc_device_handle_t *devh,
-    uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format, int width, int height, uint32_t interval);
-
 /* Number of devices the next uvc_find_devices()/uvc_open() will expose.
  * 0 makes uvc_find_devices() report UVC_ERROR_NO_DEVICE. */
 void mock_uvc_set_device_count(int count);

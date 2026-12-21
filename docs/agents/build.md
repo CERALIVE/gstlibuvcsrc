@@ -5,11 +5,8 @@
 ### Production build (Meson, canonical)
 
 ```bash
-# 1. Build libuvc (CeraLive fork, default) — no patch step needed
+# 1. Build the pinned CeraLive libuvc fork
 scripts/build-libuvc.sh
-
-# To use upstream v0.0.7 + patches fallback instead:
-# LIBUVC_USE_FORK=OFF scripts/build-libuvc.sh
 
 # 2. Build plugin
 meson setup build libuvch264src/
@@ -47,10 +44,9 @@ The `Dockerfile` pins both the base image and the libuvc source:
 debian:trixie-slim@sha256:d7e12182ce18b85b93007c1dedf31f2d29e01ccf3182cc4017c709b6259bc132
 ```
 
-`scripts/build-libuvc.sh` defaults to fork commit `6143e9b` on `main`.
-The fork guard checks the exact-interval declaration and implementation.
-Verify `HAVE_UVC_STREAM_CTRL_INTERVAL` in both builds and the loaded library:
-an older library can still build through the compatibility path.
+`scripts/build-libuvc.sh` pins fork commit `6143e9b` on `main`.
+CMake and Meson require both `uvc_set_transfer_buffers` and
+`uvc_get_stream_ctrl_format_size_interval`. Check the loaded library as well.
 The arch matrix rejects unknown `TARGETARCH` values.
 
 **Two stages: pinned Debian 13 Trixie `build`, then `FROM scratch` `runtime`.**

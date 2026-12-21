@@ -11,13 +11,6 @@
  * the applied value is re-armed on a successful reconnect and reported by a
  * read-back.
  *
- * The suite is built in two shapes selected by a compile-time macro:
- *   - the normal target compiles the real fork apply path (HAVE_UVC_TRANSFER_
- *     BUFFERS) and runs the ON cases;
- *   - test_transfer_buffers_off defines LIBUVCH264SRC_NO_TRANSFER_BUFFERS_API to
- *     simulate a libuvc WITHOUT the symbol (LIBUVC_USE_FORK=OFF) and runs the OFF
- *     case, which asserts the one-GST_WARNING no-op instead of a setter call.
- *
  * GST_CHECKS selects a single test per ctest invocation (see tests/CMakeLists.txt).
  */
 
@@ -27,12 +20,6 @@
 
 #include "gstlibuvch264src.h"
 #include "mock_libuvc.h"
-
-#if defined(HAVE_UVC_TRANSFER_BUFFERS) && !defined(LIBUVCH264SRC_NO_TRANSFER_BUFFERS_API)
-#define TB_API_AVAILABLE 1
-#else
-#define TB_API_AVAILABLE 0
-#endif
 
 static void
 load_core_elements (void)
@@ -193,7 +180,6 @@ GST_START_TEST (test_transfer_buffers_applied_before_start)
   gst_object_unref (pipeline);
 
   fail_unless (got, "stream must start with an in-range transfer-buffers value");
-#if TB_API_AVAILABLE
   fail_unless (calls >= 1,
       "a nonzero transfer-buffers must call uvc_set_transfer_buffers; got %d",
       calls);
@@ -202,17 +188,6 @@ GST_START_TEST (test_transfer_buffers_applied_before_start)
       started);
   fail_unless (effective == 4u,
       "read-back must report the applied transfer-buffers (4); got %u", effective);
-#else
-  /* LIBUVC_USE_FORK=OFF: fork API absent -> warn-and-no-op (setter never called,
-   * library default kept); the one-warning no-op is covered by _off_noop. */
-  fail_unless (calls == 0,
-      "with the fork API absent, transfer-buffers must NOT call the setter; "
-      "got %d call(s)", calls);
-  fail_unless (started == 0,
-      "with the fork API absent, the library default must be left in place; "
-      "got %u", started);
-  (void) effective;
-#endif
 }
 
 GST_END_TEST;
@@ -255,21 +230,12 @@ GST_START_TEST (test_transfer_buffers_clamped)
   fail_unless (got, "stream must start with an out-of-band transfer-buffers value");
   fail_unless (g_atomic_int_get (&saw_transfer_warning),
       "an out-of-range transfer-buffers must log a warning");
-#if TB_API_AVAILABLE
   fail_unless (started == 100,
       "transfer-buffers 200 must clamp to 100 before streaming start; got %u",
       started);
   fail_unless (effective == 100u,
       "read-back must report the clamped transfer-buffers (100); got %u",
       effective);
-#else
-  /* LIBUVC_USE_FORK=OFF: the no-op path warns (message carries "transfer-buffers",
-   * asserted above) and never pushes a count to the device. */
-  fail_unless (started == 0,
-      "with the fork API absent, no transfer-buffers count must reach the "
-      "device; got %u", started);
-  (void) effective;
-#endif
 }
 
 GST_END_TEST;
@@ -352,24 +318,12 @@ GST_START_TEST (test_transfer_buffers_reconnect_reapply)
       "errored out");
   fail_unless (resumed && open_count >= 2,
       "stream did not reopen+resume after reconnect (open count %d)", open_count);
-#if TB_API_AVAILABLE
   fail_unless (tb_calls >= 2,
       "transfer-buffers must be re-applied on the successful reconnect "
       "(>= 2 setter calls: initial + reconnect); got %d", tb_calls);
   fail_unless (started_tb == 4,
       "the resumed stream must start on the re-applied transfer-buffers (4); "
       "got %u", started_tb);
-#else
-  /* LIBUVC_USE_FORK=OFF: transfer-buffers no-ops (fork API absent), so no setter
-   * call fires on either the initial start or the reconnect re-arm; max-payload
-   * is NOT fork-gated and still re-arms (asserted below). */
-  fail_unless (tb_calls == 0,
-      "with the fork API absent, transfer-buffers must NOT call the setter "
-      "across reconnect; got %d", tb_calls);
-  fail_unless (started_tb == 0,
-      "with the fork API absent, the library default must be left in place; "
-      "got %u", started_tb);
-#endif
   fail_unless (started_payload == 32768u,
       "the resumed stream must start on the re-applied max-payload (32768); "
       "got %u", started_payload);
@@ -431,51 +385,6 @@ GST_START_TEST (test_transfer_buffers_start_streaming_io_error)
 
 GST_END_TEST;
 
-/* ------------------------------------------------------------------------- */
-/* test_transfer_buffers_off_noop (LIBUVC_USE_FORK=OFF simulation)           */
-/*                                                                           */
-/* When the fork symbol is absent the property stays registered, but a        */
-/* nonzero value emits ONE GST_WARNING and no-ops: no uvc_set_transfer_buffers */
-/* call is made. Registered only for the OFF target (see tests/CMakeLists.txt). */
-/* ------------------------------------------------------------------------- */
-
-GST_START_TEST (test_transfer_buffers_off_noop)
-{
-  load_core_elements ();
-  register_element ();
-  mock_uvc_reset ();
-
-  g_atomic_int_set (&buffers_seen, 0);
-  g_atomic_int_set (&saw_transfer_warning, 0);
-  gst_debug_set_active (TRUE);
-  gst_debug_set_threshold_for_name ("libuvch264src", GST_LEVEL_WARNING);
-  gst_debug_add_log_function (transfer_warning_log_func, NULL, NULL);
-
-  GstElement *src = NULL;
-  GstElement *pipeline = build_pipeline (&src);
-  g_object_set (src, "transfer-buffers", 4u, NULL);
-
-  gboolean got = play_until_buffer (pipeline);
-
-  gint calls = mock_uvc_transfer_buffers_call_count ();
-  gboolean warned = g_atomic_int_get (&saw_transfer_warning);
-
-  gst_element_set_state (pipeline, GST_STATE_NULL);
-  gst_debug_remove_log_function (transfer_warning_log_func);
-  gst_object_unref (pipeline);
-
-  fail_unless (got,
-      "the media path must still stream when the fork API is absent");
-  fail_unless (calls == 0,
-      "with the fork API absent, transfer-buffers must NOT call the setter; "
-      "got %d call(s)", calls);
-  fail_unless (warned,
-      "with the fork API absent, a nonzero transfer-buffers must log ONE "
-      "warning");
-}
-
-GST_END_TEST;
-
 static Suite *
 transfer_buffers_suite (void)
 {
@@ -490,7 +399,6 @@ transfer_buffers_suite (void)
   tcase_add_test (tc, test_transfer_buffers_clamped);
   tcase_add_test (tc, test_transfer_buffers_reconnect_reapply);
   tcase_add_test (tc, test_transfer_buffers_start_streaming_io_error);
-  tcase_add_test (tc, test_transfer_buffers_off_noop);
 
   return s;
 }

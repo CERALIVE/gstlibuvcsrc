@@ -1514,13 +1514,7 @@ endif()
 #
 # Same single-executable, statically-registered shape as test_reconnect so the
 # mock's uvc_set_transfer_buffers() call counter and the count latched at
-# uvc_start_streaming() are observable in-process. The normal target inherits
-# HAVE_UVC_TRANSFER_BUFFERS from the top-level dir scope (see the feature guard in
-# the root CMakeLists.txt), so it compiles the real fork apply path and runs the
-# ON cases. A dedicated test_transfer_buffers_off target defines
-# LIBUVCH264SRC_NO_TRANSFER_BUFFERS_API to simulate a libuvc WITHOUT the symbol
-# (the LIBUVC_USE_FORK=OFF path) without a second build, and runs the OFF case
-# that asserts the one-GST_WARNING no-op instead of a setter call.
+# uvc_start_streaming() are observable in-process.
 # -----------------------------------------------------------------------------
 add_static_gstcheck_exe(test_transfer_buffers)
 
@@ -1535,37 +1529,6 @@ set(_transfer_buffers_cases
 # these must not run concurrently (RESOURCE_LOCK, applied by helper).
 add_gstcheck_multicase_test(test_transfer_buffers "transfer-buffers"
   "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_cases}")
-
-# OFF-path simulation target: force the fork API absent via a compile-time
-# override so the element takes the warn-and-no-op branch, without a second
-# LIBUVC_USE_FORK=OFF build.
-add_executable(test_transfer_buffers_off
-  test_transfer_buffers.c
-  ${_element_srcs}
-  mock_libuvc.c
-)
-target_compile_definitions(test_transfer_buffers_off PRIVATE
-  LIBUVCH264SRC_NO_TRANSFER_BUFFERS_API)
-target_include_directories(test_transfer_buffers_off PRIVATE
-  ${CMAKE_SOURCE_DIR}/libuvch264src/src
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${LIBUVC_EXTRA_INCLUDES}
-  ${LIBUVC_INCLUDE_DIRS}
-)
-target_link_libraries(test_transfer_buffers_off PRIVATE
-  PkgConfig::GST
-  PkgConfig::GST_BASE
-  PkgConfig::GST_CHECK
-  PkgConfig::LIBUSB
-  Threads::Threads
-)
-apply_sanitizer_flags(test_transfer_buffers_off "${STATIC_SUITE_SANITIZER}")
-
-set(_transfer_buffers_off_cases
-  "transfer_buffers_off_noop:test_transfer_buffers_off_noop"
-)
-add_gstcheck_multicase_test(test_transfer_buffers_off "transfer-buffers-off"
-  "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_off_cases}")
 
 # Refused payload hints, buffer counts, starts and caps.
 add_static_gstcheck_exe(test_stream_control WRAP uvc_get_stream_ctrl_format_size
@@ -1589,25 +1552,15 @@ set(_stream_control_cases
 add_gstcheck_multicase_test(test_stream_control "stream-control"
   "${STATIC_SUITE_SANITIZER}" "${_stream_control_cases}" NO_RESOURCE_LOCK)
 
-# Rate choice and the camera's answer to it, with the fork's exact-interval call and
-# without it. Both builds say so themselves, whatever the installed libuvc has.
+# Rate choice and the camera's answer to it.
 add_static_gstcheck_exe(test_frame_rate)
-target_compile_options(test_frame_rate PRIVATE -DHAVE_UVC_STREAM_CTRL_INTERVAL
-  "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/mock_libuvc.h")
-add_static_gstcheck_exe(test_frame_rate_old SOURCE test_frame_rate.c)
-target_compile_definitions(test_frame_rate_old PRIVATE LIBUVCH264SRC_NO_STREAM_CTRL_INTERVAL_API)
-foreach(_case order whole broadcast range ambiguous answer empty hint reopen fallback old
-    upper lower sixty unfixed fraction rounding offstep retry_ticks reopen_ticks alias alias_reopen
-    peer peer_reopen peer_retry capacity range25 range30 above30 old25 ceiling quirk old60 old24 old15
-    streams new60 new24 new15 narrow narrow_old limit30 limit60 reachable replacement changed_range
+foreach(_case order whole broadcast range ambiguous answer empty hint reopen fallback
+    upper lower fraction rounding offstep retry_ticks reopen_ticks alias alias_reopen
+    peer peer_reopen peer_retry capacity range25 range30 above30 ceiling quirk
+    streams new60 new24 new15 narrow limit30 limit60 replacement changed_range
     rounded_60 rounded_24 rounded_15 rounded_30 rounded_step rounded_reopen rounded_retry
-    legacy_60 legacy_24 legacy_15 legacy_30 legacy_step legacy_reopen legacy_retry
     event event_reopen event_retry event_linked event_flushing area offset)
-  set(_exe test_frame_rate)
-  if(_case MATCHES "^(old|sixty|unfixed|old25|old60|old24|old15|narrow_old|reachable|legacy_.*)$")
-    set(_exe test_frame_rate_old)
-  endif()
-  add_gstcheck_multicase_test(${_exe} "frame-rate" "${STATIC_SUITE_SANITIZER}"
+  add_gstcheck_multicase_test(test_frame_rate "frame-rate" "${STATIC_SUITE_SANITIZER}"
     "frame_rate_${_case}:test_frame_rate:RATE_CASE=${_case}" NO_RESOURCE_LOCK)
 endforeach()
 

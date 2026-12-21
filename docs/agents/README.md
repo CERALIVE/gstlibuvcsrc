@@ -4,9 +4,9 @@ Original manifest blocks are preserved here; read the relevant contract before e
 
 | File | Original heading | Governed paths / scope |
 |---|---|---|
-| [overview.md](overview.md) | Overview | `patches/cve-2026-1991-scan-streaming-nullguard.patch`, `https://github.com/CeraLive/libuvc.git` |
+| [overview.md](overview.md) | Overview | `https://github.com/CeraLive/libuvc.git` |
 | [role-in-the-group.md](role-in-the-group.md) | ROLE IN THE GROUP | ROLE IN THE GROUP |
-| [structure.md](structure.md) | STRUCTURE | ` / port `, `libuvc/`, `scripts/build-libuvc.sh`, `/`, `patches/` |
+| [structure.md](structure.md) | STRUCTURE | ` / port `, `libuvc/`, `scripts/build-libuvc.sh`, `/` |
 | [where-to-look.md](where-to-look.md) | WHERE TO LOOK | `libuvch264src/src/gstlibuvch264src.c`, `libuvch264src/src/frame_pipeline.c`, `libuvch264src/src/ptz_control.c`, `libuvch264src/src/usb_port_recovery.c`, `libuvch264src/src/spspps_cache.c`, `libuvch264src/src/gstlibuvch264src_error.c`, `libuvch264src/src/quirks.c` |
 | [properties.md](properties.md) | PROPERTIES | ` / `, ` selectors survive a device replug (bus/address can change); `, `/tmp/libuvc_control`, `, applied via UVC probe/commit with read-back, and falls back to the device-negotiated value if the device refuses it. Read-back reports the effective committed value. See `, `libuvch264src/docs/notes/camera-compat.md`, `RESOURCE/READ`, `/`, `, 3/3 cycles at a 10 s hold. Turning it on by default would spend a second budget and root-only sysfs writes on every wedge with no evidence behind it. Flipping the default requires a separate commit with a real ×3 recovery. See ` |
 | [ptz-control-surface.md](ptz-control-surface.md) | PTZ CONTROL SURFACE | `ptz_set_pan/tilt/zoom` |
