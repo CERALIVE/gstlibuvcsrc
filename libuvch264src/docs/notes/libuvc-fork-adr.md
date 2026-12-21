@@ -54,28 +54,33 @@ Do not use upstream `main` or re-tag from a later upstream commit. The fork base
 ## Fork URL (filled by Task 11)
 
 > **CURRENT PIN (authoritative):** the build pins the fork at `main` commit
-> `ee71eb0` (libuvc PRs #15 and #16). `scripts/check-libuvc-fork.sh` checks
+> `6143e9b` (libuvc PR #17). `scripts/check-libuvc-fork.sh` checks
 > the two full commit IDs below against the build script.
 
 - **Current release tag:** None used. The build fetches the commit, not a tag or branch.
-- **Tag/HEAD commit SHA:** `ee71eb082e942a0b89282f112494d312aa2aa194`
+- **Tag/HEAD commit SHA:** `6143e9b3c593bc42e7420ca8a684aac45f68de1f`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b` — confirmed ancestor of HEAD.
-- **Supersedes:** `f3eda761b69acdfa6c0ffc02119b2bda172b9d46` (PR #7), an ancestor.
+- **Supersedes:** `ee71eb082e942a0b89282f112494d312aa2aa194` (PR #16), its first parent.
 
-**Why this pin moved.** Whole frames per second cannot distinguish 30000/1001
+**Why this pin moved.** PR #17 notifies polling callers when a running stream
+loses its last transfer. The plugin uses callbacks rather than polling.
+
+**Earlier fixes retained.** Whole frames per second cannot distinguish 30000/1001
 from 30 reliably. `uvc_get_stream_ctrl_format_size_interval()` lets the plugin
 request the advertised interval and check the reply. The fork also clears the
 previous event thread's stop flag before restarting it on a reused context.
 It retains PR #7's status transfer cleanup and interface release on close.
+This pin also includes libuvc PRs #8, #9 and #10, so by default libuvc starts
+a small helper process that returns the camera to the kernel driver if the capture process is killed.
 
 **Pin downstream builds by SHA** (the value `FORK_SHA` carries at `scripts/build-libuvc.sh:39`):
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        ee71eb082e942a0b89282f112494d312aa2aa194
+GIT_TAG        6143e9b3c593bc42e7420ca8a684aac45f68de1f
 ```
 
-### Previous pin — `ceralive-v0.0.7.9`
+### Historical pin: `ceralive-v0.0.7.9`
 
 - **Release tag:** `ceralive-v0.0.7.9` (descriptor scanner length bounds on top of the UAF/lifetime hotfix rounds)
 - **Tag/HEAD commit SHA:** `ada082b5009e38a89eb7cd6176683b508cd99ff5`

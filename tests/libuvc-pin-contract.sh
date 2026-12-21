@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The last pin has the other three capabilities but cannot request an exact interval.
+# This older fork has the other three capabilities but cannot request an exact interval.
 old=f3eda761b69acdfa6c0ffc02119b2bda172b9d46
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT

@@ -36,7 +36,7 @@ set -euo pipefail
 
 # --- Pinned coordinates — the ONLY place these SHAs/URLs live ----------------
 FORK_URL="https://github.com/CeraLive/libuvc.git"
-FORK_SHA="ee71eb082e942a0b89282f112494d312aa2aa194"      # main: exact frame intervals and event handling after reopen
+FORK_SHA="6143e9b3c593bc42e7420ca8a684aac45f68de1f"      # main: notify polling callers when the last transfer ends
 UPSTREAM_URL="https://github.com/libuvc/libuvc.git"
 UPSTREAM_SHA="68d07a00e11d1944e27b7295ee69673239c00b4b"  # v0.0.7 base
 

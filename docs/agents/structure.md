@@ -79,9 +79,11 @@ gstlibuvcsrc/
 
 > `libuvc/` is no longer vendored in-tree. By default (`LIBUVC_USE_FORK=ON`),
 > `scripts/build-libuvc.sh` clones the CeraLive fork at the hardened SHA
-> (`ee71eb0` on `main`, PRs #15 and #16, exact frame intervals and event thread
-> restart on reopen). It includes the previous `f3eda76` teardown fix. With
-> `LIBUVC_USE_FORK=OFF`, it falls back to upstream v0.0.7
+> (`6143e9b` on `main`, PR #17). It retains exact frame intervals, event thread
+> restart on reopen and the `f3eda76` teardown fix.
+> This pin also includes libuvc PRs #8, #9 and #10, so by default libuvc starts
+> a small helper process that returns the camera to the kernel driver if the capture process is killed.
+> With `LIBUVC_USE_FORK=OFF`, it falls back to upstream v0.0.7
 > (`68d07a00e11d1944e27b7295ee69673239c00b4b`) and applies the patches from
 > `patches/` (including the CVE-2026-1991 null-guard). The Dockerfile and the
 > top-level `CMakeLists.txt` both delegate to this script.

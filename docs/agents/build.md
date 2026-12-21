@@ -47,7 +47,7 @@ The `Dockerfile` pins both the base image and the libuvc source:
 debian:trixie-slim@sha256:d7e12182ce18b85b93007c1dedf31f2d29e01ccf3182cc4017c709b6259bc132
 ```
 
-`scripts/build-libuvc.sh` defaults to fork commit `ee71eb0` on `main`.
+`scripts/build-libuvc.sh` defaults to fork commit `6143e9b` on `main`.
 The fork guard checks the exact-interval declaration and implementation.
 Verify `HAVE_UVC_STREAM_CTRL_INTERVAL` in both builds and the loaded library:
 an older library can still build through the compatibility path.
