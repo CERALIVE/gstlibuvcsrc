@@ -1141,7 +1141,8 @@ target_compile_definitions(test_cache_session PRIVATE
   POCKET3_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/corpus/pocket3")
 set(_session_cases "")
 foreach(scenario avc hevc codec selector geometry reopen restart reload setter bus pending
-                 builtin_2160 builtin_1080 builtin_unmatched builtin_other builtin_live)
+                 builtin_2160 builtin_1080 builtin_unmatched builtin_other builtin_live
+                 builtin_nocache)
   list(APPEND _session_cases "cache_session_${scenario}:test_session_${scenario}")
 endforeach()
 add_gstcheck_multicase_test(test_cache_session "cache-session"

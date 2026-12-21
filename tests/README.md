@@ -50,7 +50,7 @@ the last possible start of a pair.
 ## Cache sessions
 
 Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.
-The sixteen cases use mock opens and real negotiation and callback code.
+The seventeen cases use mock opens and real negotiation and callback code.
 `avc`, `hevc` and `codec` check startup bytes and codec changes. `selector`
 and `geometry` change keys with a missing file or just a VPS. `geometry` then goes
 back to both sizes, and each must get the whole file saved for it. `reopen` and
@@ -70,6 +70,9 @@ camera, never the header choice. `builtin_1080` checks that
 `builtin_unmatched` (a Pocket 3 at 1280x720) and `builtin_other` (another camera at
 3840x2160, and at 1920x1200 and 1440x1080, which share only one dimension with 1080p)
 get nothing in front and one warning per start, none for a reopen.
+`builtin_nocache` runs with `HOME` unset, as the engine does, so no file is read or
+written: the table's 4K sets go in front until the camera sends its own, and then the
+camera's win after a reopen and a restart, from memory alone.
 `builtin_live` checks that sets the camera sent, and the file saved from them, win over
 the table.
 

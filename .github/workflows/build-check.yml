@@ -220,7 +220,8 @@ jobs:
                   "CACHE_CASE=" + case in p["value"] for p in tests[0]["properties"]):
                   sys.exit("Missing cache publication case: " + name)
           for case in ("avc hevc codec selector geometry reopen restart reload setter bus pending "
-                       "builtin_2160 builtin_1080 builtin_unmatched builtin_other builtin_live").split():
+                       "builtin_2160 builtin_1080 builtin_unmatched builtin_other builtin_live "
+                       "builtin_nocache").split():
               name = "cache_session_" + case
               tests = [t for t in inventory if t["name"] == name]
               if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and

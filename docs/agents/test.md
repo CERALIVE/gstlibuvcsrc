@@ -43,7 +43,7 @@ See [scans](../../tests/README.md#scans).
 `test_cache_publish` wraps file creation and replacement. Keep its twenty-one `cache_publish_`
 registrations and `CACHE_CASE` values aligned with the CI inventory check.
 See [cache publication](../../tests/README.md#cache-publication).
-Keep the sixteen `cache_session_` registrations and `GST_CHECKS` filters
+Keep the seventeen `cache_session_` registrations and `GST_CHECKS` filters
 aligned with CI. See [cache sessions](../../tests/README.md#cache-sessions)
 for first-picture and cache destination checks across mock opens.
 Keep the five `cache_load_` cases and their `LOAD_CASE` values aligned with CI.

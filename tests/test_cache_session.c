@@ -290,6 +290,17 @@ check_front (GBytes * in, GBytes * front)
 
 #define CHECK_FRONT(in, front) g_bytes_unref (check_front (in, front))
 
+/* A whole update from the camera: its sets, then the picture. */
+static GBytes *
+after_sets (GBytes * sets, GBytes * picture)
+{
+  GByteArray *both = g_byte_array_new ();
+  g_byte_array_append (both, g_bytes_get_data (sets, NULL), (guint) g_bytes_get_size (sets));
+  g_byte_array_append (both, g_bytes_get_data (picture, NULL),
+      (guint) g_bytes_get_size (picture));
+  return g_byte_array_free_to_bytes (both);
+}
+
 GST_START_TEST (test_session_avc)
 {
   start (AVC);
@@ -559,10 +570,7 @@ GST_START_TEST (test_session_builtin_live)
 {
   g_autoptr (GBytes) sets = g_bytes_new_static (AVC_SETS, sizeof AVC_SETS - 1);
   g_autoptr (GBytes) idr = fixture (IDR_2160);
-  g_autoptr (GByteArray) both = g_byte_array_new ();
-  g_byte_array_append (both, (const guint8 *) AVC_SETS, sizeof AVC_SETS - 1);
-  g_byte_array_append (both, g_bytes_get_data (idr, NULL), (guint) g_bytes_get_size (idr));
-  g_autoptr (GBytes) update = g_bytes_new (both->data, both->len);
+  g_autoptr (GBytes) update = after_sets (sets, idr);
   char path_2160[4096];
   fail_unless (spspps_build_path (path_2160, sizeof path_2160, home, A, 0, 3840, 2160) > 0);
   pocket3 (3840, 2160);
@@ -580,6 +588,31 @@ GST_START_TEST (test_session_builtin_live)
   CHECK_FRONT (idr, sets);
   fail_unless (warnings == 0);
   fail_unless (unlink (path_2160) == 0);
+}
+GST_END_TEST;
+
+/* As the engine runs: no usable HOME, so no saved file. The table's sets go in front until the
+ * camera sends its own; then those win after a reopen and a restart, from memory alone. */
+GST_START_TEST (test_session_builtin_nocache)
+{
+  g_autoptr (GBytes) table = fixture (SETS_2160);
+  g_autoptr (GBytes) sets = g_bytes_new_static (AVC_SETS, sizeof AVC_SETS - 1);
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  g_autoptr (GBytes) update = after_sets (sets, idr);
+  char path_2160[4096];
+  fail_unless (spspps_build_path (path_2160, sizeof path_2160, home, A, 0, 3840, 2160) > 0);
+  g_unsetenv ("HOME");
+  pocket3 (3840, 2160);
+  start (AVC);
+  CHECK_FRONT (idr, table);
+  CHECK_FRONT (update, NULL);
+  CHECK_FRONT (idr, NULL);
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  CHECK_FRONT (idr, sets);
+  klass->stop (src);
+  start (AVC);
+  CHECK_FRONT (idr, sets);
+  fail_unless (access (path_2160, F_OK) != 0, "the sets went to a file");
 }
 GST_END_TEST;
 
@@ -605,6 +638,7 @@ cache_session_suite (void)
   tcase_add_test (tc, test_session_builtin_unmatched);
   tcase_add_test (tc, test_session_builtin_other);
   tcase_add_test (tc, test_session_builtin_live);
+  tcase_add_test (tc, test_session_builtin_nocache);
   suite_add_tcase (suite, tc);
   return suite;
 }
