@@ -68,7 +68,8 @@ a reopen, and counts descriptor reads: only enumeration and negotiation read the
 camera, never the header choice. `builtin_1080` checks that
 1080p is unchanged and that the camera's own 1080p sets equal the built-in ones.
 `builtin_unmatched` (a Pocket 3 at 1280x720) and `builtin_other` (another camera at
-3840x2160) get nothing in front and one warning per start, none for a reopen.
+3840x2160, and at 1920x1200 and 1440x1080, which share only one dimension with 1080p)
+get nothing in front and one warning per start, none for a reopen.
 `builtin_live` checks that sets the camera sent, and the file saved from them, win over
 the table.
 

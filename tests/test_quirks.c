@@ -1308,6 +1308,15 @@ GST_START_TEST (test_quirks_builtin_header_lookup)
   fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080) == every);
   fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 640, 480) == NULL);
 
+  /* Sharing only the width or only the height with an entry is another size. */
+  static const gint near[][2] = { {1920, 1200}, {1440, 1080}, {640, 360}, {800, 480} };
+  for (gsize i = 0; i < G_N_ELEMENTS (near); i++) {
+    fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+            near[i][0], near[i][1]) == NULL, "row entry at %dx%d", near[i][0], near[i][1]);
+    fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001,
+            near[i][0], near[i][1]) == NULL, "shared entry at %dx%d", near[i][0], near[i][1]);
+  }
+
   /* The shipped table: the Pocket 3 has its own 4K entry and shares 1080p, nothing else. */
   const uvc_quirk_header_t *osmo = uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 3840, 2160);
   fail_unless (osmo != NULL && osmo != every && osmo->width == 3840 &&
@@ -1316,6 +1325,17 @@ GST_START_TEST (test_quirks_builtin_header_lookup)
   fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 1280, 720) == NULL);
   fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 720, 1280) == NULL);
   fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 3840, 2160) == NULL);
+  /* One dimension of an entry, or an entry turned on its side. */
+  static const gint shipped[][4] = {
+    { OSMO_VID, OSMO_PID, 3840, 1600 }, { OSMO_VID, OSMO_PID, 4096, 2160 },
+    { OSMO_VID, OSMO_PID, 2160, 3840 }, { OSMO_VID, OSMO_PID, 1080, 1920 },
+    { OSMO_VID, OSMO_PID, 1920, 1200 }, { 0x9999, 0x0001, 1920, 1200 },
+    { 0x9999, 0x0001, 1440, 1080 }, { 0x9999, 0x0001, 1080, 1920 },
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS (shipped); i++)
+    fail_unless (uvc_quirks_builtin_header ((guint16) shipped[i][0], (guint16) shipped[i][1],
+            shipped[i][2], shipped[i][3]) == NULL, "%04x:%04x at %dx%d", shipped[i][0],
+        shipped[i][1], shipped[i][2], shipped[i][3]);
 }
 
 GST_END_TEST;

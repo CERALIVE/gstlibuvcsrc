@@ -534,14 +534,23 @@ GST_START_TEST (test_session_builtin_unmatched)
 }
 GST_END_TEST;
 
-/* A camera without a row never gets the 1080p sets at another size. */
+/* A camera without a row never gets the 1080p sets at another size, also not at one that
+ * shares only the width or only the height with 1920x1080. */
 GST_START_TEST (test_session_builtin_other)
 {
+  static const gint sizes[][2] = { {3840, 2160}, {1920, 1200}, {1440, 1080} };
   g_autoptr (GBytes) idr = fixture (IDR_2160);
-  geometry (3840, 2160);
-  start (AVC);
-  CHECK_FRONT (idr, NULL);
-  fail_unless (warnings == 1, "%u warnings", warnings);
+  geometry (sizes[0][0], sizes[0][1]);
+  for (guint i = 0; i < G_N_ELEMENTS (sizes); i++) {
+    if (i) {
+      klass->stop (src);
+      mock_uvc_set_geometry (sizes[i][0], sizes[i][1], 333333);
+    }
+    start (AVC);
+    g_print ("%dx%d\n", sizes[i][0], sizes[i][1]);
+    CHECK_FRONT (idr, NULL);
+    fail_unless (warnings == i + 1, "%u warnings at %dx%d", warnings, sizes[i][0], sizes[i][1]);
+  }
 }
 GST_END_TEST;
 
