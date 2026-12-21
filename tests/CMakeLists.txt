@@ -1532,7 +1532,7 @@ add_gstcheck_multicase_test(test_transfer_buffers "transfer-buffers"
   "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_cases}")
 
 # Refused payload hints, buffer counts, starts and caps.
-add_static_gstcheck_exe(test_stream_control WRAP uvc_get_stream_ctrl_format_size
+add_static_gstcheck_exe(test_stream_control WRAP uvc_init uvc_get_stream_ctrl_format_size
   uvc_probe_stream_ctrl uvc_set_transfer_buffers uvc_start_streaming)
 set(_stream_control_cases
   "stream_control_normal:test_stream_control_normal"

@@ -112,6 +112,8 @@ fault returns the short count that GStreamer gives. It does not break a real map
 Run `ctest --test-dir build/qa -R '^stream_control_' --output-on-failure --no-tests=error`.
 `normal` checks an accepted hint, an accepted hint the camera cannot start
 with, and a refused hint. `restart` sets both hints back to 0 between sessions.
+`start_refused` first forces `uvc_init` to fail and checks that the source posts
+the initialization error on the bus with the library detail.
 `start_refused` and `reopen_refused` fail the negotiation that follows a refused
 hint, at start and on the first reopened handle. `fallback` fails the start on
 an accepted hint, then fails the retry's negotiation as well. `unrelated` fails

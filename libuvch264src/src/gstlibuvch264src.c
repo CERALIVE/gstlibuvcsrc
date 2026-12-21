@@ -1996,7 +1996,7 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   // Initialize libuvc context
   res = uvc_init(&self->uvc_ctx, NULL);
   if (res < 0) {
-    GST_ERROR_OBJECT(self, "Failed to initialize libuvc: %s", uvc_strerror(res));
+    gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res, "Failed to initialize libuvc");
     return FALSE;
   }
   

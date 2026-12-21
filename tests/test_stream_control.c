@@ -22,8 +22,16 @@ static guint32 leftover;        /* payload already in a block to negotiate */
 static gint starts, caps_calls;
 static gboolean refuse_caps;
 static gboolean no_maximum;     /* the camera does not answer GET_MAX */
+static gboolean refuse_init;
 static gint64 caps_interval;
 static guint between[2];        /* max-payload read before each reopen */
+
+uvc_error_t __real_uvc_init (uvc_context_t **, struct libusb_context *);
+uvc_error_t
+__wrap_uvc_init (uvc_context_t **ctx, struct libusb_context *usb)
+{
+  return refuse_init ? UVC_ERROR_OTHER : __real_uvc_init (ctx, usb);
+}
 
 uvc_error_t __real_uvc_get_stream_ctrl_format_size (uvc_device_handle_t *,
     uvc_stream_ctrl_t *, enum uvc_frame_format, int, int, int);
@@ -235,6 +243,22 @@ GST_END_TEST;
 
 GST_START_TEST (test_stream_control_start_refused)
 {
+  g_autoptr (GstBus) bus = gst_bus_new ();
+  gst_element_set_bus (GST_ELEMENT (self), bus);
+  refuse_init = TRUE;
+  fail_if (klass->start (src));
+  refuse_init = FALSE;
+  g_autoptr (GstMessage) msg = gst_bus_pop_filtered (bus, GST_MESSAGE_ERROR);
+  fail_unless (msg && GST_MESSAGE_SRC (msg) == GST_OBJECT (self),
+      "libuvc initialization failed without a source error");
+  g_autoptr (GError) error = NULL;
+  g_autofree gchar *debug = NULL;
+  gst_message_parse_error (msg, &error, &debug);
+  fail_unless (g_error_matches (error, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_FAILED));
+  fail_unless_equals_string (error->message, "Failed to initialize libuvc: UVC operation failed");
+  fail_unless (debug && strstr (debug, uvc_strerror (UVC_ERROR_OTHER)));
+  gst_element_set_bus (GST_ELEMENT (self), NULL);
+
   g_object_set (self, "max-payload", HINT, NULL);
   mock_uvc_set_payload_mode (MOCK_UVC_PAYLOAD_REJECT);
   clean_error = UVC_ERROR_PIPE;
