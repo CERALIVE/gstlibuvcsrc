@@ -465,7 +465,7 @@ frame rate exactly:
 | Any | 1920x1080 | 30 fps | The DJI Osmo Action 4's. The Pocket 3 sends the same bytes. |
 | DJI Osmo Pocket 3 (`2ca3:0023`) | 1280x720, 720x1280 | 30, 25 fps | The camera's own |
 | DJI Osmo Pocket 3 (`2ca3:0023`) | 1920x1080, 1080x1920, 3840x2160 | 30, 25, 24 fps | The camera's own |
-| Any | Any other | Any other | None |
+| Any other combination | | | None |
 
 The Pocket 3 entries cover the 13 H.264 modes the source opens on that camera; 4K at
 60, 50 and 48 fps is removed by its pixel-rate cap. They were captured on 2026-12-21
@@ -473,7 +473,12 @@ from firmware 01.06.10.04. At one resolution they differ only in the frame rate 
 timing information states.
 
 Without an entry nothing goes in front of the pictures, and each start logs one
-warning: `No built-in or saved H.264 header for <vid:pid> at <width>x<height>, <rate> fps`.
+warning, with the rate as a fraction. For a Pocket 3 at 1280x720 and 24 fps it reads:
+
+```text
+No built-in or saved H.264 header for 2ca3:0023 at 1280x720, 24/1 fps: no SPS/PPS goes in front of the pictures until the camera sends its own
+```
+
 A saved header file for that resolution still applies. Earlier releases put the 1080p
 30 fps header in front of every resolution and rate: at another resolution that decodes
 as a striped or green picture, and at another rate the picture decodes but the header
