@@ -173,6 +173,8 @@ not listed, not taken downstream, over the camera's 4K limit, or a tick off. `em
 returns none. `hint` returns another one only with a payload hint. `reopen` reconnects
 twice with a new answer, and `fallback` gets it on the retry after a failed start.
 `upper` and `lower` check both limits of a range.
+`unfixed` checks that when downstream accepts any rate, a continuous range ending
+at 166667 ticks uses the whole-rate call for 60 fps (166666 ticks).
 `fraction`, `rounding`, `offstep`, `retry_ticks` and `reopen_ticks` distinguish a
 rounded name from another interval. `alias` and `alias_reopen` keep the 29.97 preset
 on the same interval. `peer`, `peer_reopen` and `peer_retry` refuse the actual

@@ -54,7 +54,7 @@ Keep the fourteen `stream_control_` cases and their `GST_CHECKS` filters aligned
 See [stream control](../../tests/README.md#stream-control).
 Keep the twenty-two `recovery_budget_` cases and their `GST_CHECKS` filters aligned with CI.
 See [recovery budget](../../tests/README.md#recovery-budget).
-Keep the fifty-one `frame_rate_` cases and their `RATE_CASE` values aligned with CI.
+Keep the fifty-two `frame_rate_` cases and their `RATE_CASE` values aligned with CI.
 See [frame rate](../../tests/README.md#frame-rate).
 `test_socket` (plain, ASan and TSan builds) wraps five calls to hold or fail the
 control socket. Keep its fifteen ownership registrations, `GST_CHECKS` filters and

@@ -370,6 +370,7 @@ state and finalized in the fork's `CHANGELOG.ceralive.md`. Each backlog ID
 | `94a7c21` | Bumped `FORK_SHA` in `scripts/build-libuvc.sh` to `6210f2f...` (ceralive-v0.0.7.3) and fixed stale `v0.0.7.1`-era prose comments. |
 | `c46daee` | Added the opt-in `transfer-buffers` property (consumes fork A2's `uvc_set_transfer_buffers()`). |
 | `3d5003e` | Added the negotiation-failure descriptor-inventory diagnostics (§2 above) and the `QUIRK_DOUBLE_PROBE` quirk seam (A14). The quirk flag was later retired on 2026-08-27 when its behaviour became the universal probe default; the diagnostics are unchanged. |
+| `3cbab94` | Limited transfer-buffer tests to builds with the fork API. The plugin now requires that API in every build. |
 
 For the full 8-commit-plus-changelog fork history, see
 `libuvc-fork-adr.md`'s v0.0.7.3 addendum and the fork's own

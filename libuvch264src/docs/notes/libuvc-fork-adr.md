@@ -38,7 +38,7 @@ Do not use upstream `main` or re-tag from a later upstream commit. The fork base
 
 ---
 
-## Fork URL (filled by Task 11)
+## Fork URL
 
 > **CURRENT PIN (authoritative):** the build pins the fork at `main` commit
 > `6143e9b` (libuvc PR #17). `scripts/check-libuvc-fork.sh` checks
@@ -250,14 +250,14 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 1. **SHA pinning:** The fork's default branch HEAD must be pinned in build files by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
 3. **Required API:** The pin guard must reject a matching pin without exact intervals.
-4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. Task 23 must confirm the clone succeeds without authentication.
+4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.
 5. **Test suite green:** All existing ctest targets must pass against the fork-sourced libuvc, including sanitizer variants.
 
 ---
 
 ## Reproducibility Requirements
 
-- The fork's commit history is append-only after Task 11 creates it. No force-pushes to the branch used by build files.
+- The fork's commit history is append-only. No force-pushes to the branch used by build files.
 - Docker and CMake share the single pin in `scripts/build-libuvc.sh`. Keep it consistent with this ADR.
 
 ---

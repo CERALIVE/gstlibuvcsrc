@@ -95,6 +95,7 @@ static const struct row {
   {"narrow", HD "399999-400000/10", ANY, "exact 399999; " AT_25 "run 399999; "},
   {"upper", STEP, RATES("[26/1,29/1]"), ""},
   {"lower", RANGE, RATES("[25/1,30/1]"), "fps 25; " RUN_25},
+  {"unfixed", HD "100000-166667/1", ANY, AT_60},
   {"fraction", ODD, ODD_RATE, "fps 28; ", 350001},
   {"fraction", ODD, ANY, "fps 28; 1920 10000000/350001 35000100; run 350001; ", 350001},
   {"rounding", HD "333333", RATES("30/1"), "fps 30; ", 333332},

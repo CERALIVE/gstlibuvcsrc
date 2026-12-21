@@ -1555,7 +1555,7 @@ add_gstcheck_multicase_test(test_stream_control "stream-control"
 # Rate choice and the camera's answer to it.
 add_static_gstcheck_exe(test_frame_rate)
 foreach(_case order whole broadcast range ambiguous answer empty hint reopen fallback
-    upper lower fraction rounding offstep retry_ticks reopen_ticks alias alias_reopen
+    upper lower unfixed fraction rounding offstep retry_ticks reopen_ticks alias alias_reopen
     peer peer_reopen peer_retry capacity range25 range30 above30 ceiling quirk
     streams new60 new24 new15 narrow limit30 limit60 replacement changed_range
     rounded_60 rounded_24 rounded_15 rounded_30 rounded_step rounded_reopen rounded_retry
