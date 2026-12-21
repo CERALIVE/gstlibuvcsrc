@@ -244,7 +244,10 @@ writer finish, then checks both complete replacements at a 255-byte filename.
 `short`, `close`, `rename` and `denied` inject I/O failures. `selector` and
 `component` distinguish snapshot truncation from escape expansion. `empty` and
 `unset` cover missing home directories. `relative` checks both `.` and `rel/dir`
-without changing the working directory. These mock tests check advancing frame
+without changing the working directory. `root` checks `/`, repeated slashes and
+dot components that resolve to root. It intercepts filesystem calls before they
+can reach root and expects one warning per source across reads and saves.
+These mock tests check advancing frame
 offsets, warning counts and cleanup without a camera or elevated privileges.
 
 ## Generate independent inputs

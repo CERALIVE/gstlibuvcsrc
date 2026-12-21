@@ -395,8 +395,9 @@ that sends exactly the built-in H.264 headers leaves the unusable file in place.
 checksum, so a damaged file that still looks well formed is used until the camera sends new
 headers.
 
-A missing file is normal. Unset, empty or relative `HOME`, a truncated selector or
-an overlong filename disables disk access for that key. Check the
+A missing file is normal. The cache skips disk access if `HOME` is unset, empty,
+relative or names root after folding slashes, `.` and `..` (for example `//./`).
+A truncated selector or an overlong filename also disables disk access for that key. Check the
 `libuvch264src` GStreamer warning log for cache failures. Each source logs
 each reason once, as `SPS/PPS cache`. Rejected sets are logged as `Stream headers`,
 each reason once per stream. Atomic replacement does not guarantee recovery after

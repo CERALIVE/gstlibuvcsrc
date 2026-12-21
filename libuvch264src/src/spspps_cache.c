@@ -47,11 +47,30 @@ void spspps_key_snapshot(GstLibuvcH264Src *self, spspps_key_t *key) {
     GST_OBJECT_UNLOCK(self);
 }
 
+/* Check lexical depth only. Never probe the filesystem or rewrite a valid HOME. */
+static gboolean usable_home(const char *home) {
+    if (!home || home[0] != '/') return FALSE;
+
+    size_t depth = 0;
+    const char *p = home;
+    while (*p) {
+        p += strspn(p, "/");
+        size_t len = strcspn(p, "/");
+        if (len == 2 && p[0] == '.' && p[1] == '.') {
+            if (depth) depth--;
+        } else if (len && !(len == 1 && p[0] == '.')) {
+            depth++;
+        }
+        p += len;
+    }
+    return depth != 0;
+}
+
 static gboolean cache_path(GstLibuvcH264Src *self, const spspps_key_t *key,
                            char path[DIRBUFLEN]) {
     const char *home = getenv("HOME");
-    if (!home || home[0] != '/') {
-        warn_once(self, NO_HOME, "HOME must be an absolute path", 0);
+    if (!usable_home(home)) {
+        warn_once(self, NO_HOME, "HOME must be an absolute path other than root", 0);
         return FALSE;
     }
     if (!key->have_index) {

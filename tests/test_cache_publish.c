@@ -59,7 +59,7 @@ __wrap_fopen (const char *name, const char *mode)
 {
   if (active) {
     accesses++;
-    if (!strncmp (name, "/.spspps/", 9)) {
+    if (testing ("root") || !strncmp (name, "/.spspps/", 9)) {
       errno = EACCES;
       return NULL;
     }
@@ -78,7 +78,7 @@ __wrap_mkdir (const char *dir, mode_t mode)
 {
   if (active)
     accesses++;
-  if (!strcmp (dir, "/.spspps")) {
+  if (testing ("root") || !strcmp (dir, "/.spspps")) {
     errno = EACCES;
     return -1;
   }
@@ -91,7 +91,7 @@ __wrap_stat (const char *name, struct stat *st)
 {
   if (active)
     accesses++;
-  if (!strcmp (name, "/.spspps")) {
+  if (testing ("root") || !strcmp (name, "/.spspps")) {
     errno = EACCES;
     return -1;
   }
@@ -104,7 +104,7 @@ __wrap_g_mkstemp_full (char *name, int flags, int mode)
 {
   if (active)
     accesses++;
-  if (testing ("denied") || !strncmp (name, "/.spspps/", 9)) {
+  if (testing ("root") || testing ("denied") || !strncmp (name, "/.spspps/", 9)) {
     faults++;
     errno = EACCES;
     return -1;
@@ -159,7 +159,7 @@ int __real_rename (const char *, const char *);
 int
 __wrap_rename (const char *from, const char *to)
 {
-  if (testing ("rename")) {
+  if (testing ("root") || testing ("rename")) {
     faults++;
     errno = EIO;
     return -1;
@@ -204,10 +204,10 @@ check_frames (GstLibuvcH264Src *self, guint count)
   gst_object_unref (self);
 }
 
-GST_START_TEST (test_cache_publish)
+static void
+check_publish (const char *root_home)
 {
-  scenario = getenv ("CACHE_CASE");
-  fail_unless (scenario != NULL);
+  faults = accesses = warnings = 0;
   gboolean atomic = !strcmp (scenario, "atomic");
   /* 240 safe bytes plus "_h264_1920x1080" fills a 255-byte component. */
   char index[241];
@@ -225,7 +225,9 @@ GST_START_TEST (test_cache_publish)
     other = source (index);
 
   gboolean no_io = TRUE;
-  if (!strcmp (scenario, "empty")) {
+  if (root_home) {
+    fail_unless (setenv ("HOME", root_home, 1) == 0);
+  } else if (!strcmp (scenario, "empty")) {
     fail_unless (setenv ("HOME", "", 1) == 0);
   } else if (!strcmp (scenario, "unset")) {
     fail_unless (unsetenv ("HOME") == 0);
@@ -276,7 +278,7 @@ GST_START_TEST (test_cache_publish)
   if (atomic)
     check_frames (other, 1);
   g_print ("%s: faults=%d accesses=%d warnings=%d old=%d competing=%d first=%d\n",
-      scenario, faults, accesses, warnings, saw_old, saw_other, first);
+      root_home ? root_home : scenario, faults, accesses, warnings, saw_old, saw_other, first);
   if (atomic) {
     fail_unless (saw_old, "reader observed incomplete replacement");
     fail_unless (saw_other && first, "overlapping writers mixed or lost headers");
@@ -306,6 +308,25 @@ GST_START_TEST (test_cache_publish)
       "foreign file removed or temporary leaked");
   g_free (dir);
   g_free (foreign);
+}
+
+GST_START_TEST (test_cache_publish)
+{
+  scenario = getenv ("CACHE_CASE");
+  fail_unless (scenario != NULL);
+  if (!strcmp (scenario, "root")) {
+    const char *homes[] = { "//", "/", "///", "/.", "//./", "/../", "/a/./b/../.." };
+    gchar *saved = g_strdup (getenv ("HOME"));
+    for (guint i = 0; i < G_N_ELEMENTS (homes); i++) {
+      /* Seed and inspect only the private fixture. During the invalid HOME
+       * probe the wrappers refuse all paths, regardless of their spelling. */
+      check_publish (homes[i]);
+      fail_unless (setenv ("HOME", saved, 1) == 0);
+    }
+    g_free (saved);
+  } else {
+    check_publish (NULL);
+  }
 }
 GST_END_TEST;
 

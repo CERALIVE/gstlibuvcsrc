@@ -1126,7 +1126,7 @@ foreach(call fopen mkdir stat g_mkstemp_full fwrite fclose rename)
   target_link_options(test_cache_publish PRIVATE "LINKER:--wrap=${call}")
 endforeach()
 set(_publish_cases "")
-foreach(scenario atomic short close rename denied selector component empty unset relative)
+foreach(scenario atomic short close rename denied selector component empty unset relative root)
   list(APPEND _publish_cases
     "cache_publish_${scenario}:test_cache_publish:CACHE_CASE=${scenario}")
 endforeach()
