@@ -89,7 +89,10 @@ above.
 The source keeps loaded or live sets across same-key restarts. Defaults alone do
 not prevent another read. The built-in sets come from the quirk table by camera, exact
 negotiated size and the frame rate the caps publish (`uvc_quirks_builtin_header()`), never
-for another size or rate. The camera is the vid:pid that negotiation reads for its quirk
+for another size or with another rate in them. At 1920x1080 every camera has sets: its own
+entry, else the captured shared ones at 30, 25 and 24 fps, else shared ones that state no
+rate. Those last are made by hand from the 30 fps ones, not captured; nothing is edited at
+run time. The camera is the vid:pid that negotiation reads for its quirk
 row; a reopen reuses it and reads no descriptor to choose them. The rate changes with the
 negotiated interval, also when the camera answers another one at a reopen or when a start
 that failed with a `max-payload` hint is retried without it; both choose the sets again

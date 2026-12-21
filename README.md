@@ -420,7 +420,7 @@ element keeps its in-memory headers when it reopens with the same selector,
 codec and resolution. If it had only defaults or no headers, it checks
 the file again. A change to any of the three clears the previous sets
 before loading the new key. H.264 starts with the built-in SPS/PPS for that
-camera at exactly that resolution and frame rate, if there is one (see below); H.265
+camera, resolution and frame rate, if there is one (see below); H.265
 has no built-in headers. An ordinal such as `0` identifies a selection,
 not a particular physical camera.
 
@@ -457,20 +457,30 @@ Some cameras send their SPS and PPS only when their encoder restarts. The DJI Os
 Pocket 3 restarts it on every change of resolution or frame rate, so when it is opened
 again in the mode it already runs it sends no headers at all and a decoder cannot start.
 Until the camera sends its own, the source puts a built-in SPS/PPS in front of the first
-IDR, but only one that matches the camera, the negotiated resolution and the negotiated
-frame rate exactly:
+IDR. It picks the first row that matches the camera, the negotiated resolution and the
+negotiated frame rate exactly:
 
 | Camera | Resolution | Frame rate | Built-in header |
 |---|---|---|---|
-| Any | 1920x1080 | 30 fps | The DJI Osmo Action 4's. The Pocket 3 sends the same bytes. |
 | DJI Osmo Pocket 3 (`2ca3:0023`) | 1280x720, 720x1280 | 30, 25 fps | The camera's own |
 | DJI Osmo Pocket 3 (`2ca3:0023`) | 1920x1080, 1080x1920, 3840x2160 | 30, 25, 24 fps | The camera's own |
+| Any | 1920x1080 | 30 fps | The DJI Osmo Action 4's. The Pocket 3 sends the same bytes. |
+| Any | 1920x1080 | 25, 24 fps | The Pocket 3's |
+| Any, the Pocket 3 included | 1920x1080 | Any other, such as 29.97, 50, 59.94 or 60 fps | One that states no frame rate, made by hand |
 | Any other combination | | | None |
 
 The Pocket 3 entries cover the 13 H.264 modes the source opens on that camera; 4K at
 60, 50 and 48 fps is removed by its pixel-rate cap. They were captured on 2026-12-21
 from firmware 01.06.10.04. At one resolution they differ only in the frame rate their
 timing information states.
+
+The header without a frame rate is the only one that is not a camera's own bytes. It is
+the 1080p 30 fps header with the timing information taken out: the flag that announces it
+is 0, the three fields behind that flag are gone, and every other bit is the same. The
+pictures decode the same way, and a reader takes the rate from the caps or the timestamps.
+With a header that states 30 fps, a tool that re-encodes a 50 or 60 fps stream sent on
+unchanged can drop 40 to 50% of the pictures. No other header is made by hand: there are
+none for 29.97, 50, 59.94 or 60 fps, and the source never edits a header while it runs.
 
 Without an entry nothing goes in front of the pictures, and each start logs one
 warning, with the rate as a fraction. For a Pocket 3 at 1280x720 and 24 fps it reads:
@@ -491,9 +501,12 @@ Limits:
 - The Pocket 3 entries hold for firmware 01.06.10.04 on the one camera measured. A
   firmware that sends other headers still wins after a mode change, but a same-mode
   reopen would get these. H.265 has no built-in headers.
-- A camera without an entry that sends headers only on a restart has none, and shows
-  no picture, after a same-mode reopen until its encoder restarts. That now includes
-  any camera other than the Pocket 3 at 1920x1080 and a rate other than 30 fps.
+- The headers for any camera at 1920x1080 fit one that encodes with the same settings as
+  the DJI cameras they come from. In front of another camera's pictures they give a wrong
+  picture or none until it sends its own headers, and nothing warns about it. A camera
+  that sends its headers with the first IDR never gets them.
+- At any other resolution a camera without an entry that sends headers only on a restart
+  has none, and shows no picture, after a same-mode reopen until its encoder restarts.
 - Saved and live headers stay keyed by resolution, not rate. After a rate change at the
   same resolution, headers the camera sent at the old rate stay in front until it sends
   new ones; the Pocket 3 does on every rate change.
