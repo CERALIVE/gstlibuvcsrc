@@ -124,7 +124,10 @@ a single flag:
   is willing to select, and negotiation drops every advertised rate above it.
 
 The table holds **one** row: the DJI Osmo Pocket 3 (`2ca3:0023`), capped at
-`3840x2160x30` = 248 832 000 px/s.
+`3840x2160x30` = 248 832 000 px/s. The same row carries the camera's own
+3840x2160 H.264 SPS and PPS, captured on the ROCK on 2026-12-21. The source puts
+them in front of the first IDR when the camera sends none, which it does when it is
+opened again in the mode it already runs. See the README's built-in header section.
 
 Stream-control probing is **no longer a quirk**. Since the 2026-08-27 probe-policy
 campaign, every device gets the same bounded retry: one normal probe, and exactly

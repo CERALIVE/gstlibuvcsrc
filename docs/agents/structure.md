@@ -14,7 +14,7 @@ gstlibuvcsrc/
 │   │   ├── spspps_cache.{c,h}          # SPS/PPS/VPS disk cache (path safety, resolution key)
 │   │   ├── spspps_path.h               # Pure path-builder (no GObject dep, unit-testable)
 │   │   ├── ptz_control.{c,h}           # PTZ probe/set helpers + control socket bind/unbind/thread
-│   │   ├── quirks.{c,h}                 # Generic table-driven pixel-rate limits and caps filtering; injectable test rows
+│   │   ├── quirks.{c,h}                 # Generic table-driven pixel-rate limits, caps filtering and per-size built-in H.264 headers; injectable test rows
 │   │   └── usb_port_recovery.{c,h}      # deep USB recovery: device `authorized` / port `disable` rung (no GObject, no libuvc, sysfs-root parameterized)
 │   ├── docs/notes/
 │   │   ├── reconnect-spike.md          # Spike verdict: libuvc dead-handle teardown is SAFE
@@ -47,7 +47,7 @@ gstlibuvcsrc/
 │   ├── test_nal_scan.c      # One scan per delivery, and a delivery lost for want of memory
 │   ├── test_cache.c         # SPS/PPS cache path safety + resolution key
 │   ├── test_cache_publish.c # Atomic replacement and failed writes
-│   ├── test_cache_session.c # Keys across camera, codec and resolution changes
+│   ├── test_cache_session.c # Keys across camera, codec and resolution changes; built-in headers by camera and size
 │   ├── test_cache_load.c    # Saved header files load whole or not at all
 │   ├── test_error_map.c     # uvc_error_t → GST_ELEMENT_ERROR mapping
 │   ├── test_v4l2_probe.c    # V4L2 VIDIOC_TRY_FMT probe (non-fatal)
