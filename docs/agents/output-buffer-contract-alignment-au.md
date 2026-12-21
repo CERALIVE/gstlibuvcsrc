@@ -87,10 +87,11 @@ the camera still encodes with those sets, so what the camera sends follows the t
 above.
 
 The source keeps loaded or live sets across same-key restarts. Defaults alone do
-not prevent another read. The built-in sets come from the quirk table by camera and
-exact negotiated size (`uvc_quirks_builtin_header()`), never for another size. The camera
-is the vid:pid that negotiation reads for its quirk row; a reopen reuses it and reads no
-descriptor to choose them. Without
+not prevent another read. The built-in sets come from the quirk table by camera, exact
+negotiated size and the frame rate the caps publish (`uvc_quirks_builtin_header()`), never
+for another size or rate. The camera is the vid:pid that negotiation reads for its quirk
+row; a reopen reuses it and reads no descriptor to choose them. The rate changes with the
+negotiated interval, also when the camera answers a reopen with another one. Without
 an entry H.264 starts with none, and each start, not each reopen, logs one warning when
 no saved file supplies them either. The writer copies all lengths and bytes under the
 object lock and releases it before file I/O. After a failure, identical complete

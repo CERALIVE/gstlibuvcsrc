@@ -420,8 +420,8 @@ element keeps its in-memory headers when it reopens with the same selector,
 codec and resolution. If it had only defaults or no headers, it checks
 the file again. A change to any of the three clears the previous sets
 before loading the new key. H.264 starts with the built-in SPS/PPS for that
-camera at exactly that resolution, if there is one (see below); H.265 has no
-built-in headers. An ordinal such as `0` identifies a selection,
+camera at exactly that resolution and frame rate, if there is one (see below); H.265
+has no built-in headers. An ordinal such as `0` identifies a selection,
 not a particular physical camera.
 
 Only a whole update is saved: all sets, each in just one version, well formed, before an
@@ -454,35 +454,47 @@ power loss or validate that the headers will decode.
 ### Built-in H.264 headers
 
 Some cameras send their SPS and PPS only when their encoder restarts. The DJI Osmo
-Pocket 3 restarts it on every resolution change, so when it is opened again in the
-mode it already runs it sends no headers at all and a decoder cannot start. Until
-the camera sends its own, the source puts a built-in SPS/PPS in front of the first
-IDR, but only one that matches the camera and the negotiated resolution exactly:
+Pocket 3 restarts it on every change of resolution or frame rate, so when it is opened
+again in the mode it already runs it sends no headers at all and a decoder cannot start.
+Until the camera sends its own, the source puts a built-in SPS/PPS in front of the first
+IDR, but only one that matches the camera, the negotiated resolution and the negotiated
+frame rate exactly:
 
-| Camera | Resolution | Built-in header |
-|---|---|---|
-| Any | 1920x1080 | The DJI Osmo Action 4's. The Pocket 3 sends the same bytes. |
-| DJI Osmo Pocket 3 (`2ca3:0023`) | 3840x2160 | The camera's own, captured 2026-12-21 at 30 fps |
-| Any | Any other | None |
+| Camera | Resolution | Frame rate | Built-in header |
+|---|---|---|---|
+| Any | 1920x1080 | 30 fps | The DJI Osmo Action 4's. The Pocket 3 sends the same bytes. |
+| DJI Osmo Pocket 3 (`2ca3:0023`) | 1280x720, 720x1280 | 30, 25 fps | The camera's own |
+| DJI Osmo Pocket 3 (`2ca3:0023`) | 1920x1080, 1080x1920, 3840x2160 | 30, 25, 24 fps | The camera's own |
+| Any | Any other | Any other | None |
+
+The Pocket 3 entries cover the 13 H.264 modes the source opens on that camera; 4K at
+60, 50 and 48 fps is removed by its pixel-rate cap. They were captured on 2026-12-21
+from firmware 01.06.10.04. At one resolution they differ only in the frame rate their
+timing information states.
 
 Without an entry nothing goes in front of the pictures, and each start logs one
-warning: `No built-in or saved H.264 header for <vid:pid> at <width>x<height>`. A
-saved header file for that key still applies. Earlier releases put the 1080p header
-in front of every resolution, which decodes as a striped or green picture at any
-other size. Headers the camera sends always win: they go out as sent and replace
-the built-in ones for the session and in the saved file.
+warning: `No built-in or saved H.264 header for <vid:pid> at <width>x<height>, <rate> fps`.
+A saved header file for that resolution still applies. Earlier releases put the 1080p
+30 fps header in front of every resolution and rate: at another resolution that decodes
+as a striped or green picture, and at another rate the picture decodes but the header
+states 30 fps to anything that reads it instead of the caps, such as a file replay.
+Headers the camera sends always win: they go out as sent and replace the built-in ones
+for the session and in the saved file.
 
 Limits:
 
-- A Pocket 3 opened again in the same mode at 1280x720, 720x1280 or 1080x1920 has
-  no headers, and shows no picture, until the camera restarts its encoder, for
-  example after a change to another resolution. The same holds for any camera
-  without an entry that sends headers only on a restart.
-- The 4K entry comes from a 30 fps capture and its timing information says 30 fps.
-  The 24 and 25 fps 4K modes get the same header; the camera's own header at those
-  rates has not been captured.
-- A firmware update that changes the camera's header would make the entry wrong
-  for that mode.
+- The Pocket 3 entries hold for firmware 01.06.10.04 on the one camera measured. A
+  firmware that sends other headers still wins after a mode change, but a same-mode
+  reopen would get these. H.265 has no built-in headers.
+- A camera without an entry that sends headers only on a restart has none, and shows
+  no picture, after a same-mode reopen until its encoder restarts. That now includes
+  any camera other than the Pocket 3 at 1920x1080 and a rate other than 30 fps.
+- Saved and live headers stay keyed by resolution, not rate. After a rate change at the
+  same resolution, headers the camera sent at the old rate stay in front until it sends
+  new ones; the Pocket 3 does on every rate change.
+- A header cannot repair pictures the camera itself sends wrong. After a fast same-mode
+  reopen the Pocket 3 can first send a short burst of stale pictures, and after a replug
+  or power cycle data that is not video. Both are separate follow-ups.
 - The camera is the one read at negotiation, and a reopen reuses it without reading
   the camera again. With an ordinal or another non-bus selector, a different camera
   that takes its place during recovery gets the first camera's built-in header until
