@@ -50,7 +50,9 @@ G_BEGIN_DECLS
 
 /* An H.264 SPS and PPS for one picture size and frame rate, each behind a four-byte
  * start code, byte for byte as a camera sends them. The rate is the reduced fraction
- * the source publishes in its caps, such as 25/1 or 30000/1001. */
+ * the source publishes in its caps, such as 25/1 or 30000/1001. rate_num 0 is any rate:
+ * that SPS states none, is made by hand, and stands behind the entries of the same size
+ * that have a rate. */
 typedef struct {
     gint width;
     gint height;
@@ -107,10 +109,10 @@ void uvc_quirks_limits(guint16 vid, guint16 pid, uvc_quirk_limits_t *out);
 
 /* The H.264 header the source holds for (vid, pid) at exactly width x height and
  * rate_num/rate_den, until the camera sends its own: the matched row's entry for
- * that mode, else the entry every camera shares for it, else NULL, and then
- * nothing goes in front of the pictures. A header for another size or rate never
- * applies. Pure over a caller-supplied table (NULL or empty: only the shared
- * entries). */
+ * that mode, else the entry every camera shares for it, else the shared entry of that
+ * size that states no rate, else NULL, and then nothing goes in front of the pictures.
+ * A header for another size, or one that states another rate, never applies. Pure over
+ * a caller-supplied table (NULL or empty: only the shared entries). */
 const uvc_quirk_header_t *quirks_builtin_header_in(const uvc_quirk_entry_t *table,
                                                    gsize n, guint16 vid, guint16 pid,
                                                    gint width, gint height,

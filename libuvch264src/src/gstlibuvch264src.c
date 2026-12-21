@@ -434,8 +434,8 @@ static gboolean gst_libuvc_h264_src_device_ids(GstLibuvcH264Src *self,
 
 /* Run before starting the feeder. Compare the full selector even if it is
  * too long for disk caching. A same-key reopen keeps the latest live sets.
- * Otherwise H.264 holds the built-in header for this camera at exactly this
- * size and rate, then a saved file replaces it. A start without either says so once. */
+ * Otherwise H.264 holds the built-in header for this camera at this size and
+ * rate, then a saved file replaces it. A start without either says so once. */
 static void prepare_headers(GstLibuvcH264Src *self, gboolean starting) {
   const guint16 vid = self->negotiated_vid, pid = self->negotiated_pid;
   const gint num = self->negotiated_rate_num, den = self->negotiated_rate_den;
@@ -464,8 +464,9 @@ static void prepare_headers(GstLibuvcH264Src *self, gboolean starting) {
   hold_builtin_headers(self, builtin);
   GST_OBJECT_UNLOCK(self);
   if (builtin)
-    GST_INFO_OBJECT(self, "Built-in H.264 header for %04x:%04x at %dx%d, %d/%d fps",
-                    vid, pid, builtin->width, builtin->height, num, den);
+    GST_INFO_OBJECT(self, "Built-in H.264 header for %04x:%04x at %dx%d, %d/%d fps%s",
+                    vid, pid, builtin->width, builtin->height, num, den,
+                    builtin->rate_num ? "" : ", which states no frame rate");
 
   spspps_key_t key;
   spspps_key_snapshot(self, &key);

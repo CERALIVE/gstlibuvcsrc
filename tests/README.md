@@ -50,7 +50,7 @@ the last possible start of a pair.
 ## Cache sessions
 
 Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.
-The twenty-two cases use mock opens and real negotiation and callback code.
+The twenty-five cases use mock opens and real negotiation and callback code.
 `avc`, `hevc` and `codec` check startup bytes and codec changes. `selector`
 and `geometry` change keys with a missing file or just a VPS. `geometry` then goes
 back to both sizes, and each must get the whole file saved for it. `reopen` and
@@ -67,11 +67,20 @@ reads the picture size back out of the SPS that comes out. It gets the same sets
 a reopen, and counts descriptor reads: only enumeration and negotiation read the
 camera, never the header choice. `builtin_1080` checks that
 1080p is unchanged and that the camera's own 1080p sets equal the built-in ones.
-`builtin_unmatched` (a Pocket 3 at 1280x720 and 24 fps, then at 1920x1080 and 50 fps:
-sizes with entries, at rates without one) and `builtin_other` (another camera at
-3840x2160, at 1920x1200 and 1440x1080, which share only one dimension with 1080p, at
-1920x1080 and 25, 24, 29.97 and 60 fps, and at two Pocket 3 modes) get nothing in front
-and one warning per start, none for a reopen.
+`builtin_unmatched` (a Pocket 3 at 1280x720 and 24, then 50 fps: a size with entries, at
+rates without one) and `builtin_other` (another camera at 3840x2160, at 1920x1200 and
+1440x1080, which share only one dimension with 1080p, at 1080x1920, and at two Pocket 3
+modes, at whole and broadcast rates) get nothing in front and one warning per start, none
+for a reopen. `builtin_unmatched` then goes to 1920x1080 and 50 fps, which gets the shared
+sets without a rate and no warning.
+`builtin_shared` runs once for each of eight 1920x1080 rates on a camera without a row and
+on a Pocket 3: the captured sets at 30, 25 and 24 fps, and the sets that state no rate at
+29.97 (published as 30000/1001, and as 7013/234, which the engine asks for), 50, 59.94 and
+60 fps, without a warning. The sets without a rate are made by hand, so `builtin_no_rate`
+decodes both SPS the source puts in front and compares them bit by bit: without a rate the
+timing flag is 0, its 65 bits are gone, and nothing else differs, the PPS included.
+`builtin_shared_live` checks at 60 fps that sets the camera sends go out as sent and then
+win after a reopen, a restart and from the saved file.
 `builtin_nocache` runs with `HOME` unset, as the engine does, so no file is read or
 written: the table's 4K sets go in front until the camera sends its own, and then the
 camera's win after a reopen and a restart, from memory alone. `builtin_file` saves a
@@ -90,7 +99,7 @@ it runs at go in front.
 `builtin_retry` fails the first start of a 3840x2160 session at 30 fps that has a
 `max-payload` hint in effect, and the camera answers the retry at 25 fps: the caps say
 25/1 and the 25 fps sets go in front of the first picture `create()` gives out. The same
-retry at 1920x1080 and 50 fps, which has no entry, does not repeat the start's warning.
+retry at 1280x720 and 50 fps, which has no entry, does not repeat the start's warning.
 
 The pictures are real bytes from the Pocket 3, captured through this element on the
 ROCK on 2026-12-21: the first three files in a first session (firmware not read), the

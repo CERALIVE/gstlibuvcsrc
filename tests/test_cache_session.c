@@ -14,6 +14,9 @@
 #define BUS "bus:01:07"
 #define AVC_DEFAULTS "\0\0\0\1\x67\x64\0\x34\xac\x4d\0\xf0\x04\x4f\xcb\x35\x01\x01\x01\x40" \
     "\0\0\xfa\0\0\x3a\x98\x03\xc7\x0c\xa8\0\0\0\1\x68\xee\x3c\xb0"
+/* The same sets without a frame rate, made by hand: test_session_builtin_no_rate. */
+#define AVC_NO_RATE "\0\0\0\1\x67\x64\0\x34\xac\x4d\0\xf0\x04\x4f\xcb\x35\x01\x01\x01\x07" \
+    "\x8e\x19\x50\0\0\0\1\x68\xee\x3c\xb0"
 #define AVC_SETS "\0\0\0\1\x67\xab\0\0\0\1\x68\xcd"
 #define VPS_A "\0\0\0\1\x40\x01\xa1"
 #define VPS_B "\0\0\0\1\x40\x01\xb1"
@@ -33,6 +36,10 @@
 #define INTERVAL_30 333333u
 #define INTERVAL_25 400000u
 #define INTERVAL_24 416666u
+#define INTERVAL_2997 333667u
+#define INTERVAL_50 200000u
+#define INTERVAL_5994 166833u
+#define INTERVAL_60 166666u
 
 /* The camera's first access unit in each of the 13 H.264 modes it opens, from the board
  * captures of 2026-12-21 (firmware 01.06.10.04), cut where its encoder restarted: its SPS and
@@ -227,16 +234,28 @@ read_golomb (Bits * r)
   return (1u << zeros) - 1 + read_bits (r, zeros);
 }
 
-/* The picture size and frame rate the SPS at the head of an access unit describes, read as
- * a decoder reads it (H.264 7.3.2.1.1, E.1.1). Only as much of the syntax as these High
- * profile, 4:2:0, progressive sets without scaling lists use; anything else fails the test. */
+/* What an SPS says, and its payload without emulation prevention, up to the stop bit. */
+typedef struct
+{
+  guint8 rbsp[64];
+  gsize bits;
+  gsize timing_flag;            /* where timing_info_present_flag stands */
+  gboolean timing;
+  guint units, scale;           /* 0 without timing */
+  guint profile, level, refs, width, height, reorder, buffered;
+} Sps;
+
+/* The SPS at the head of an access unit, read to its stop bit as a decoder reads it (H.264
+ * 7.3.2.1.1, E.1.1). Only as much of the syntax as these High profile, 4:2:0, progressive
+ * sets without scaling lists or HRD use; anything else fails the test. */
 static void
-sps_mode (GBytes * au, guint * width, guint * height, guint * fps)
+read_sps (GBytes * au, Sps * sps)
 {
   gsize len = 0;
   const guint8 *p = g_bytes_get_data (au, &len);
   fail_unless (len > 5 && !memcmp (p, "\0\0\0\1\x67", 5), "no SPS in front");
-  guint8 rbsp[64];
+  memset (sps, 0, sizeof *sps);
+  guint8 *rbsp = sps->rbsp;
   gsize n = 0;
   guint zeros = 0;
   for (gsize i = 5; i < len && !(zeros >= 2 && p[i] <= 1); i++) {
@@ -244,13 +263,20 @@ sps_mode (GBytes * au, guint * width, guint * height, guint * fps)
       zeros = 0;                /* emulation prevention byte */
       continue;
     }
-    fail_unless (n < sizeof rbsp);
+    fail_unless (n < sizeof sps->rbsp);
     zeros = p[i] ? 0 : zeros + 1;
     rbsp[n++] = p[i];
   }
+  sps->bits = n * 8;
+  while (sps->bits && !((rbsp[(sps->bits - 1) / 8] >> (7 - (sps->bits - 1) % 8)) & 1))
+    sps->bits--;                /* alignment, and zeros of the next start code */
+  fail_unless (sps->bits > 0, "no stop bit");
+  sps->bits--;
   Bits r = { rbsp, n, 0 };
-  fail_unless (read_bits (&r, 8) == 100);       /* profile_idc */
-  read_bits (&r, 16);           /* constraint flags, level_idc */
+  sps->profile = read_bits (&r, 8);
+  fail_unless (sps->profile == 100);
+  read_bits (&r, 8);            /* constraint flags */
+  sps->level = read_bits (&r, 8);
   read_golomb (&r);             /* seq_parameter_set_id */
   fail_unless (read_golomb (&r) == 1);  /* chroma_format_idc 4:2:0 */
   read_golomb (&r);             /* bit depths */
@@ -259,7 +285,7 @@ sps_mode (GBytes * au, guint * width, guint * height, guint * fps)
   fail_unless (!read_bits (&r, 1));     /* seq_scaling_matrix_present_flag */
   read_golomb (&r);             /* log2_max_frame_num_minus4 */
   fail_unless (read_golomb (&r) == 2);  /* pic_order_cnt_type with no fields */
-  read_golomb (&r);             /* max_num_ref_frames */
+  sps->refs = read_golomb (&r);
   read_bits (&r, 1);            /* gaps_in_frame_num_value_allowed_flag */
   guint mbs_wide = read_golomb (&r) + 1, mbs_high = read_golomb (&r) + 1;
   fail_unless (read_bits (&r, 1));      /* frame_mbs_only_flag */
@@ -268,8 +294,8 @@ sps_mode (GBytes * au, guint * width, guint * height, guint * fps)
   if (read_bits (&r, 1))
     for (guint i = 0; i < 4; i++)
       crop[i] = read_golomb (&r);
-  *width = mbs_wide * 16 - 2 * (crop[0] + crop[1]);
-  *height = mbs_high * 16 - 2 * (crop[2] + crop[3]);
+  sps->width = mbs_wide * 16 - 2 * (crop[0] + crop[1]);
+  sps->height = mbs_high * 16 - 2 * (crop[2] + crop[3]);
   fail_unless (read_bits (&r, 1));      /* vui_parameters_present_flag */
   if (read_bits (&r, 1) && read_bits (&r, 8) == 255)    /* aspect_ratio_info_present_flag */
     read_bits (&r, 32);
@@ -284,11 +310,36 @@ sps_mode (GBytes * au, guint * width, guint * height, guint * fps)
     read_golomb (&r);
     read_golomb (&r);
   }
-  fail_unless (read_bits (&r, 1));      /* timing_info_present_flag */
-  guint units = read_bits (&r, 32), scale = read_bits (&r, 32);
-  fail_unless (units && scale % (2 * units) == 0, "time_scale %u, num_units_in_tick %u",
-      scale, units);
-  *fps = scale / (2 * units);
+  sps->timing_flag = r.bit;
+  sps->timing = read_bits (&r, 1);
+  if (sps->timing) {
+    sps->units = read_bits (&r, 32);
+    sps->scale = read_bits (&r, 32);
+    read_bits (&r, 1);          /* fixed_frame_rate_flag */
+  }
+  fail_unless (!read_bits (&r, 2));     /* no NAL and no VCL HRD */
+  read_bits (&r, 1);            /* pic_struct_present_flag */
+  fail_unless (read_bits (&r, 1));      /* bitstream_restriction_flag */
+  read_bits (&r, 1);            /* motion_vectors_over_pic_boundaries_flag */
+  for (guint i = 0; i < 4; i++)
+    read_golomb (&r);           /* bytes per picture, bits per macroblock, vector lengths */
+  sps->reorder = read_golomb (&r);
+  sps->buffered = read_golomb (&r);
+  fail_unless (r.bit == sps->bits, "SPS read to bit %zu, its stop bit is %zu", r.bit, sps->bits);
+}
+
+/* The picture size and frame rate it describes. */
+static void
+sps_mode (GBytes * au, guint * width, guint * height, guint * fps)
+{
+  Sps sps;
+  read_sps (au, &sps);
+  *width = sps.width;
+  *height = sps.height;
+  fail_unless (sps.timing, "the SPS states no frame rate");
+  fail_unless (sps.units && sps.scale % (2 * sps.units) == 0,
+      "time_scale %u, num_units_in_tick %u", sps.scale, sps.units);
+  *fps = sps.scale / (2 * sps.units);
 }
 
 static void
@@ -665,7 +716,8 @@ GST_START_TEST (test_session_builtin_1080)
 GST_END_TEST;
 
 /* No entry for the size and rate: nothing in front, and one warning per start, not per reopen.
- * The camera's 720p entries are at 30 and 25 fps, its 1080p ones at 30, 25 and 24 fps. */
+ * The camera's 720p entries are at 30 and 25 fps. At 1920x1080 a rate it has no entry for gets
+ * the shared sets that state no rate, and no warning. */
 GST_START_TEST (test_session_builtin_unmatched)
 {
   g_autoptr (GBytes) idr = fixture (IDR_2160);
@@ -682,16 +734,22 @@ GST_START_TEST (test_session_builtin_unmatched)
   CHECK_FRONT (idr, NULL);
   fail_unless (warnings == 2, "%u warnings after the second start", warnings);
   klass->stop (src);
-  mock_uvc_set_geometry (1920, 1080, 200000);
+  mock_uvc_set_geometry (1280, 720, INTERVAL_50);
   start (AVC);
   CHECK_FRONT (idr, NULL);
+  fail_unless (warnings == 3, "%u warnings at 1280x720 and 50 fps", warnings);
+  klass->stop (src);
+  mock_uvc_set_geometry (1920, 1080, INTERVAL_50);
+  start (AVC);
+  g_autoptr (GBytes) no_rate = g_bytes_new_static (AVC_NO_RATE, sizeof AVC_NO_RATE - 1);
+  CHECK_FRONT (idr, no_rate);
   fail_unless (warnings == 3, "%u warnings at 1920x1080 and 50 fps", warnings);
 }
 GST_END_TEST;
 
-/* A camera without a row gets the shared 1080p sets only at 1920x1080 and 30 fps, which
- * test_session_avc pins: never at another size, also not at one that shares only the width or
- * only the height with 1920x1080, never at another rate, and never a Pocket 3 entry. */
+/* A camera without a row gets the shared sets only at 1920x1080: never at another size, also
+ * not at one that shares only the width or only the height with it or is turned on its side, at
+ * no rate, and never a Pocket 3 entry of another size. */
 GST_START_TEST (test_session_builtin_other)
 {
   static const struct
@@ -700,8 +758,8 @@ GST_START_TEST (test_session_builtin_other)
     guint32 interval;
   } modes[] = {
     {3840, 2160, INTERVAL_30}, {1920, 1200, INTERVAL_30}, {1440, 1080, INTERVAL_30},
-    {1920, 1080, INTERVAL_25}, {1920, 1080, INTERVAL_24}, {1920, 1080, 333667},
-    {1920, 1080, 166666}, {1280, 720, INTERVAL_30}, {3840, 2160, INTERVAL_25},
+    {1280, 720, INTERVAL_30}, {3840, 2160, INTERVAL_25}, {1920, 1200, INTERVAL_60},
+    {1440, 1080, INTERVAL_50}, {1080, 1920, INTERVAL_2997},
   };
   g_autoptr (GBytes) idr = fixture (IDR_2160);
   geometry (modes[0].width, modes[0].height, modes[0].interval);
@@ -716,6 +774,132 @@ GST_START_TEST (test_session_builtin_other)
     fail_unless (warnings == i + 1, "%u warnings at %dx%d, frame interval %u", warnings,
         modes[i].width, modes[i].height, modes[i].interval);
   }
+}
+GST_END_TEST;
+
+static GstStaticPadTemplate asks_7013_234 = GST_STATIC_PAD_TEMPLATE ("sink", GST_PAD_SINK,
+    GST_PAD_ALWAYS, GST_STATIC_CAPS ("video/x-h264, framerate=(fraction)7013/234"));
+
+static const struct
+{
+  guint16 vid, pid;
+  guint32 interval;
+  GstStaticPadTemplate *asks;   /* NULL: downstream takes any rate */
+  gint num, den;
+  guint captured;               /* fps of the captured sets, 0: the ones without a rate */
+} shared_modes[] = {
+#define SHARED_RATES(vid, pid) \
+  {vid, pid, INTERVAL_30, NULL, 30, 1, 30}, {vid, pid, INTERVAL_25, NULL, 25, 1, 25}, \
+  {vid, pid, INTERVAL_24, NULL, 24, 1, 24}, {vid, pid, INTERVAL_2997, NULL, 30000, 1001, 0}, \
+  {vid, pid, INTERVAL_2997, &asks_7013_234, 7013, 234, 0}, \
+  {vid, pid, INTERVAL_50, NULL, 50, 1, 0}, {vid, pid, INTERVAL_5994, NULL, 60000, 1001, 0}, \
+  {vid, pid, INTERVAL_60, NULL, 60, 1, 0}
+  SHARED_RATES (1, 2),
+  SHARED_RATES (0x2ca3, 0x0023),
+#undef SHARED_RATES
+};
+
+/* At 1920x1080 every camera gets sets, a Pocket 3 at a rate it has no entry for included: the
+ * captured ones at 30, 25 and 24 fps, and at any other rate the ones that state none. The rate
+ * is the one the caps publish, so 29.97 is there in both spellings: the engine asks for
+ * 7013/234. One camera and rate per loop index, and no start warns. */
+GST_START_TEST (test_session_builtin_shared)
+{
+  const guint captured = shared_modes[__i__].captured;
+  GstStaticPadTemplate *asks = shared_modes[__i__].asks;
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  g_autoptr (GBytes) au = captured ? pocket3_au (1920, 1080, captured) : NULL;
+  g_autoptr (GBytes) sets = au ? sets_of (au) :
+      g_bytes_new_static (AVC_NO_RATE, sizeof AVC_NO_RATE - 1);
+  mock_uvc_set_device_descriptor (0, shared_modes[__i__].vid, shared_modes[__i__].pid, "CAM-A",
+      1, 7);
+  geometry (1920, 1080, shared_modes[__i__].interval);
+  if (asks)
+    gst_pad_set_active (gst_check_setup_sink_pad (GST_ELEMENT (self), asks), TRUE);
+  start (AVC);
+  g_autoptr (GstCaps) caps = gst_pad_get_current_caps (GST_BASE_SRC_PAD (src));
+  if (asks)
+    gst_check_teardown_sink_pad (GST_ELEMENT (self));
+  gint num = 0, den = 0;
+  fail_unless (caps && gst_structure_get_fraction (gst_caps_get_structure (caps, 0),
+          "framerate", &num, &den));
+  g_print ("%04x:%04x at %d/%d fps\n", shared_modes[__i__].vid, shared_modes[__i__].pid, num, den);
+  fail_unless (num == shared_modes[__i__].num && den == shared_modes[__i__].den,
+      "caps say %d/%d fps", num, den);
+  CHECK_FRONT (idr, sets);
+  fail_unless (warnings == 0, "%u warnings", warnings);
+}
+GST_END_TEST;
+
+/* The sets that state no rate are the shared 1080p30 ones minus the rate, both read from what
+ * goes in front of a picture: timing_info_present_flag is 0, the 65 bits it announces
+ * (num_units_in_tick, time_scale and fixed_frame_rate_flag) are gone, and every other bit of
+ * the SPS and the whole PPS are the same. */
+GST_START_TEST (test_session_builtin_no_rate)
+{
+  const gsize timing_bits = 32 + 32 + 1;
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  Sps with, without;
+  geometry (1920, 1080, INTERVAL_30);
+  start (AVC);
+  g_autoptr (GBytes) at_30 = deliver (g_bytes_get_data (idr, NULL), g_bytes_get_size (idr));
+  read_sps (at_30, &with);
+  fail_unless (with.timing && with.units == 1000 && with.scale == 60000,
+      "30 fps states %u/%u", with.scale, with.units);
+  klass->stop (src);
+  mock_uvc_set_geometry (1920, 1080, INTERVAL_60);
+  start (AVC);
+  g_autoptr (GBytes) at_60 = deliver (g_bytes_get_data (idr, NULL), g_bytes_get_size (idr));
+  read_sps (at_60, &without);
+  g_print ("%ux%u, profile %u, level %u, %u reference, %u reordered, %u buffered, timing %d\n",
+      without.width, without.height, without.profile, without.level, without.refs,
+      without.reorder, without.buffered, without.timing);
+  fail_unless (!without.timing, "60 fps states %u/%u", without.scale, without.units);
+  fail_unless (without.width == 1920 && without.height == 1080 && without.profile == 100 &&
+      without.level == 52 && without.refs == 1 && without.reorder == 0 &&
+      without.buffered == 1);
+  fail_unless (without.timing_flag == with.timing_flag &&
+      without.bits + timing_bits == with.bits, "%zu bits, %zu at 30 fps", without.bits,
+      with.bits);
+  for (gsize i = 0; i < without.bits; i++) {
+    Bits here = { without.rbsp, sizeof without.rbsp, i };
+    Bits there = { with.rbsp, sizeof with.rbsp, i > with.timing_flag ? i + timing_bits : i };
+    if (i != with.timing_flag)
+      fail_unless (read_bits (&here, 1) == read_bits (&there, 1), "payload bit %zu differs", i);
+  }
+  /* What follows the SPS: the PPS and the picture. */
+  const gsize sps_30 = sizeof AVC_DEFAULTS - 1 - 8, sps_60 = sizeof AVC_NO_RATE - 1 - 8;
+  g_autoptr (GBytes) rest_30 = g_bytes_new_from_bytes (at_30, sps_30,
+      g_bytes_get_size (at_30) - sps_30);
+  g_autoptr (GBytes) rest_60 = g_bytes_new_from_bytes (at_60, sps_60,
+      g_bytes_get_size (at_60) - sps_60);
+  fail_unless (g_bytes_equal (rest_30, rest_60), "another PPS");
+}
+GST_END_TEST;
+
+/* At a rate that gets the sets without one, those the camera sends go out as sent and win from
+ * then on: after a reopen and a restart, and from the saved file in a new process. */
+GST_START_TEST (test_session_builtin_shared_live)
+{
+  g_autoptr (GBytes) no_rate = g_bytes_new_static (AVC_NO_RATE, sizeof AVC_NO_RATE - 1);
+  g_autoptr (GBytes) sets = g_bytes_new_static (AVC_SETS, sizeof AVC_SETS - 1);
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  g_autoptr (GBytes) update = after_sets (sets, idr);
+  geometry (1920, 1080, INTERVAL_60);
+  start (AVC);
+  CHECK_FRONT (idr, no_rate);
+  CHECK_FRONT (update, NULL);
+  CHECK_FRONT (idr, NULL);
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  CHECK_FRONT (idr, sets);
+  klass->stop (src);
+  start (AVC);
+  CHECK_FRONT (idr, sets);
+  klass->stop (src);
+  g_clear_pointer (&self->header_index, g_free);        /* read the file like a new process */
+  start (AVC);
+  CHECK_FRONT (idr, sets);
+  fail_unless (warnings == 0, "%u warnings", warnings);
 }
 GST_END_TEST;
 
@@ -904,7 +1088,7 @@ GST_START_TEST (test_session_builtin_retry)
   expect_front (first, idr, sets);
   fail_unless (warnings == 1, "%u warnings after the retry", warnings);
   klass->stop (src);
-  mock_uvc_set_camera ("1920x1080@200000", 0, 0);
+  mock_uvc_set_camera ("1280x720@200000", 0, 0);
   start (AVC);
   g_autoptr (GBytes) bare = retried_start (idr);
   expect_front (bare, idr, NULL);
@@ -933,6 +1117,9 @@ cache_session_suite (void)
   tcase_add_test (tc, test_session_builtin_1080);
   tcase_add_test (tc, test_session_builtin_unmatched);
   tcase_add_test (tc, test_session_builtin_other);
+  tcase_add_loop_test (tc, test_session_builtin_shared, 0, G_N_ELEMENTS (shared_modes));
+  tcase_add_test (tc, test_session_builtin_no_rate);
+  tcase_add_test (tc, test_session_builtin_shared_live);
   tcase_add_test (tc, test_session_builtin_live);
   tcase_add_test (tc, test_session_builtin_nocache);
   tcase_add_test (tc, test_session_builtin_file);

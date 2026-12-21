@@ -28,8 +28,9 @@
  *   quirks_limits_pure_lookup        quirks_limits_in() over a test-local table,
  *                                    incl. a rate that is NOT armed by its flag.
  *   quirks_builtin_header_lookup     quirks_builtin_header_in() picks a row's own
- *                                    entry, else every camera's, by exact size and
- *                                    rate; the Pocket 3 row has its 13 modes.
+ *                                    entry by exact size and rate, else every
+ *                                    camera's: one per captured 1080p rate, one for
+ *                                    any other; the Pocket 3 row has its 13 modes.
  *   quirks_ladder_without_quirk_*    red/green pair over the Osmo's REAL H.264
  *   quirks_ladder_with_osmo_quirk_*  ladder: unquirked still picks 3840x2160@60,
  *                                    the quirked Osmo lands on 3840x2160@30.
@@ -1276,7 +1277,8 @@ GST_START_TEST (test_probe_policy_invalid_value_warns_once_and_uses_default)
 GST_END_TEST;
 
 /* A built-in H.264 header is data in the table: the row's own entry for the exact size and
- * rate, else the one every camera shares for them, else none at all. */
+ * rate, else the one every camera shares for them, else the shared one of that size for any
+ * other rate, else none at all. */
 GST_START_TEST (test_quirks_builtin_header_lookup)
 {
   static const guint8 sps[] = { 0, 0, 0, 1, 0x67, 0x01 };
@@ -1300,6 +1302,25 @@ GST_START_TEST (test_quirks_builtin_header_lookup)
       every->rate_num == 30 && every->rate_den == 1 &&
       every->sps_length == 31 && every->pps_length == 8);
   fail_unless (quirks_builtin_header_in (NULL, 0, 0x9999, 0x0001, 3840, 2160, 30, 1) == NULL);
+  const uvc_quirk_header_t *every_25 =
+      quirks_builtin_header_in (NULL, 0, 0x9999, 0x0001, 1920, 1080, 25, 1);
+  const uvc_quirk_header_t *every_24 =
+      quirks_builtin_header_in (NULL, 0, 0x9999, 0x0001, 1920, 1080, 24, 1);
+  fail_unless (every_25 != NULL && every_25->rate_num == 25 && every_25->rate_den == 1);
+  fail_unless (every_24 != NULL && every_24->rate_num == 24 && every_24->rate_den == 1);
+  /* One entry for any other rate, shorter by its timing fields. */
+  const uvc_quirk_header_t *any_rate =
+      quirks_builtin_header_in (NULL, 0, 0x9999, 0x0001, 1920, 1080, 60, 1);
+  fail_unless (any_rate != NULL && any_rate != every && any_rate->rate_num == 0 &&
+      any_rate->width == 1920 && any_rate->height == 1080 && any_rate->sps_length == 23 &&
+      any_rate->pps_length == 8 && !memcmp (any_rate->pps, every->pps, every->pps_length));
+  static const gint others[][2] = {
+    {30000, 1001}, {7013, 234}, {50, 1}, {60000, 1001}, {48, 1}, {15, 1}, {24000, 1001},
+    {30, 7}, {120, 1},
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS (others); i++)
+    fail_unless (quirks_builtin_header_in (NULL, 0, 0x9999, 0x0001, 1920, 1080,
+            others[i][0], others[i][1]) == any_rate, "%d/%d fps", others[i][0], others[i][1]);
 
   fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
           1920, 1080, 30, 1) == &own[0]);
@@ -1309,9 +1330,12 @@ GST_START_TEST (test_quirks_builtin_header_lookup)
           1920, 1080, 25, 1) == &own[2]);
   fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
           1920, 1080, 30000, 1001) == &own[3]);
-  /* A size with entries, at a rate without one: not even the shared 30 fps entry. */
+  /* A size with entries, at a rate without one: the shared entry of that rate or for any
+   * other, which only 1920x1080 has. */
   fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
-          1920, 1080, 24, 1) == NULL);
+          1920, 1080, 24, 1) == every_24);
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          1920, 1080, 60, 1) == any_rate);
   fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
           640, 480, 25, 1) == NULL);
   /* 7.5 fps has the numerator of 15 fps, and is another rate. */
@@ -1324,13 +1348,16 @@ GST_START_TEST (test_quirks_builtin_header_lookup)
   fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
           1080, 1920, 30, 1) == NULL);
   fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 1920, 1080, 30, 1) == every);
-  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 1920, 1080, 25, 1) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 1920, 1080, 25, 1) ==
+      every_25);
   fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222,
-          1920, 1080, 30000, 1001) == NULL);
+          1920, 1080, 30000, 1001) == any_rate);
   fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 640, 480, 30, 1) == NULL);
   fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080, 30, 1) == every);
-  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080, 25, 1) == NULL);
-  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080, 60, 1) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080, 25, 1) ==
+      every_25);
+  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080, 60, 1) ==
+      any_rate);
   fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 640, 480, 30, 1) == NULL);
 
   /* Sharing only the width or only the height with an entry is another size. */
@@ -1342,10 +1369,14 @@ GST_START_TEST (test_quirks_builtin_header_lookup)
     fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001,
             near[i][0], near[i][1], 30, 1) == NULL, "shared entry at %dx%d", near[i][0],
         near[i][1]);
+    fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001,
+            near[i][0], near[i][1], 60, 1) == NULL, "any-rate entry at %dx%d", near[i][0],
+        near[i][1]);
   }
 
   /* The shipped table: the Pocket 3 has its own entry for each of the 13 modes it opens,
-   * every SPS a different one, the 1080p30 SPS and every PPS the shared bytes. */
+   * every SPS a different one, the 1080p30 SPS and every PPS the shared bytes. The shared
+   * entries at 1080p25 and 1080p24 are its captured bytes. */
   static const gint pocket3[][3] = {
     {1280, 720, 30}, {1280, 720, 25}, {1920, 1080, 30}, {1920, 1080, 25}, {1920, 1080, 24},
     {720, 1280, 30}, {720, 1280, 25}, {1080, 1920, 30}, {1080, 1920, 25}, {1080, 1920, 24},
@@ -1365,21 +1396,33 @@ GST_START_TEST (test_quirks_builtin_header_lookup)
     for (gsize k = 0; k < i; k++)
       fail_unless (memcmp (e->sps, found[k]->sps, e->sps_length) != 0,
           "same SPS at %dx%d and %d fps as entry %zu", w, h, fps, k);
+    if (w == 1920 && h == 1080 && fps != 30) {
+      const uvc_quirk_header_t *shared = fps == 25 ? every_25 : every_24;
+      fail_unless (e != shared && e->sps_length == shared->sps_length &&
+          !memcmp (e->sps, shared->sps, e->sps_length) && shared->pps_length == 8 &&
+          !memcmp (e->pps, shared->pps, e->pps_length), "shared entry at %d fps", fps);
+    }
   }
-  /* Rates the camera does not offer at a size, and the 4K rates the pixel-rate cap removes. */
+  /* Rates the camera does not offer: at 1920x1080 it gets the shared entry for any other rate
+   * like every camera, at its other sizes nothing. Nor at the 4K rates the pixel-rate cap
+   * removes. */
+  fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 1920, 1080, 60, 1) == any_rate);
+  fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 1920, 1080, 50, 1) == any_rate);
+  fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 1920, 1080, 30000, 1001) ==
+      any_rate);
   static const gint unmatched[][4] = {
-    {1920, 1080, 60, 1}, {1920, 1080, 50, 1}, {1920, 1080, 30000, 1001}, {1280, 720, 24, 1},
-    {720, 1280, 24, 1}, {3840, 2160, 60, 1}, {3840, 2160, 50, 1}, {3840, 2160, 48, 1},
+    {1280, 720, 24, 1}, {1280, 720, 60, 1}, {720, 1280, 24, 1}, {1080, 1920, 60, 1},
+    {3840, 2160, 60, 1}, {3840, 2160, 50, 1}, {3840, 2160, 48, 1},
   };
   for (gsize i = 0; i < G_N_ELEMENTS (unmatched); i++)
     fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, unmatched[i][0],
             unmatched[i][1], unmatched[i][2], unmatched[i][3]) == NULL,
         "Pocket 3 at %dx%d and %d/%d fps", unmatched[i][0], unmatched[i][1], unmatched[i][2],
         unmatched[i][3]);
-  /* Another camera gets no Pocket 3 entry, and the shared one only at 1080p30. */
+  /* Another camera gets no Pocket 3 entry, and the shared ones only at 1920x1080. */
   fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 3840, 2160, 30, 1) == NULL);
   fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 1280, 720, 30, 1) == NULL);
-  fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 1920, 1080, 25, 1) == NULL);
+  fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 1920, 1080, 25, 1) == every_25);
   fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 1920, 1080, 30, 1) == every);
   /* One dimension of an entry, or an entry turned on its side. */
   static const gint shipped[][4] = {

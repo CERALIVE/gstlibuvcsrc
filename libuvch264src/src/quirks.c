@@ -73,24 +73,20 @@ guint uvc_quirk_max_fps(const uvc_quirk_limits_t *limits,
  * a header for another picture size makes the stream undecodable: a 1080p SPS in
  * front of 4K slices decodes as stripes, green on the board. A header for another
  * frame rate decodes, but its VUI timing tells whatever reads it instead of the caps,
- * such as a file replay, the wrong rate. So every entry is keyed by its exact picture
- * size and frame rate, and nothing applies to another one. Without an entry nothing
- * goes in front of the pictures until the camera sends its own sets.
+ * such as a file replay, the wrong rate. So an entry applies only to its exact picture
+ * size, and only to its exact frame rate unless it states none. Without an entry
+ * nothing goes in front of the pictures until the camera sends its own sets.
  *
- * Every camera at 1920x1080 and 30 fps: the DJI Osmo Action 4's 1080p30 SPS and PPS,
- * the only built-in header since upstream c4be3bb ("Replace the default SPS with the
- * one from an OA4"). High profile, level 5.2, 120x68 macroblocks cropped to 1920x1080,
- * VUI timing for 30 fps. It used to go in front of every size and rate.
+ * The DJI Osmo Action 4's 1080p30 SPS and PPS, taken over from upstream c4be3bb ("Replace
+ * the default SPS with the one from an OA4"). High profile, level 5.2, 120x68 macroblocks
+ * cropped to 1920x1080, VUI timing for 30 fps. As the only built-in header it used to go
+ * in front of every size and rate; g_every_camera_headers says where it goes now.
  * --------------------------------------------------------------------------- */
 static const guint8 dji_sps_1080[] = {
     0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35,
     0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x3A, 0x98, 0x03, 0xC7, 0x0C, 0xA8,
 };
 static const guint8 dji_pps[] = { 0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0xB0 };
-
-static const uvc_quirk_header_t g_every_camera_headers[] = {
-    { 1920, 1080, 30, 1, dji_sps_1080, sizeof dji_sps_1080, dji_pps, sizeof dji_pps },
-};
 
 /* DJI Osmo Pocket 3 (2ca3:0023), firmware 01.06.10.04: the camera's own SPS and PPS for
  * each of the 13 H.264 modes negotiation can open, byte for byte. Raw captures through
@@ -103,7 +99,7 @@ static const uvc_quirk_header_t g_every_camera_headers[] = {
  *   - Each mode has one SPS, the same in both passes, after every transition, a replug
  *     and a power cycle. High profile, level 5.2 in every mode, no HRD. The SPS of one
  *     size differ only in VUI time_scale: 60000, 50000 and 48000 for 30, 25 and 24 fps.
- *     All 13 share the every-camera PPS, and the 1080p30 SPS is the every-camera one.
+ *     All 13 share one PPS, and it and the 1080p30 SPS are the Osmo Action 4's.
  *     An earlier capture (firmware not read) sent the same 4K and 1080p bytes at 30 fps.
  *   - On the ROCK's hardware decoder the 1080p header in front of 4K pictures shows
  *     green; the camera's own 4K header decodes them correctly.
@@ -111,8 +107,8 @@ static const uvc_quirk_header_t g_every_camera_headers[] = {
  * Each entry names the capture and the access unit (zero-based picture, byte offset of
  * the SPS start code) where the camera sent it; tests/corpus/pocket3 holds each set with
  * the first 64 bytes of the IDR behind it. 4K at 60, 50 and 48 fps is removed by the
- * pixel-rate cap below and has no entry, and a size or rate the camera does not offer
- * gets nothing. Another firmware may send other bytes: its own sets after a mode change
+ * pixel-rate cap below and has no entry. A mode the camera does not offer gets what any
+ * camera gets there. Another firmware may send other bytes: its own sets after a mode change
  * still win, but a same-mode reopen would get these. Add an entry only from the camera's
  * own bytes, captured after a mode change. */
 static const guint8 pocket3_sps_1280x720_30[] = {
@@ -172,7 +168,7 @@ static const uvc_quirk_header_t g_pocket3_headers[] = {
     POCKET3_MODE(1280, 720, 30, pocket3_sps_1280x720_30),
     /* m3n-1280x720-25-nohalt-a.h264, AU 1, byte 51465 */
     POCKET3_MODE(1280, 720, 25, pocket3_sps_1280x720_25),
-    /* m2-0720-nohalt-t0.h264, AU 8, byte 2089317: the every-camera SPS */
+    /* m2-0720-nohalt-t0.h264, AU 8, byte 2089317: the Osmo Action 4's SPS */
     POCKET3_MODE(1920, 1080, 30, dji_sps_1080),
     /* m3n-1920x1080-25-nohalt-a.h264, AU 0, byte 0 */
     POCKET3_MODE(1920, 1080, 25, pocket3_sps_1920x1080_25),
@@ -197,6 +193,28 @@ static const uvc_quirk_header_t g_pocket3_headers[] = {
 };
 
 #undef POCKET3_MODE
+
+/* Made by hand, not captured: dji_sps_1080 without its frame rate, for the rates nobody has a
+ * capture of. timing_info_present_flag is 0 and the 65 bits it announced (num_units_in_tick,
+ * time_scale, fixed_frame_rate_flag) are gone; every other bit is the same, so it decodes the
+ * same pictures, and a reader takes the rate from the caps or the timestamps. It is the one
+ * exception to using only a camera's own bytes. Do not add another. */
+static const guint8 no_rate_sps_1080[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35,
+    0x01, 0x01, 0x01, 0x07, 0x8E, 0x19, 0x50,
+};
+
+/* Every camera at 1920x1080 whose own row has no entry for the rate, the Pocket 3 included. The
+ * bytes are DJI's: they fit a camera that encodes with the same settings. The first match
+ * counts, so the entry for any other rate stays last. */
+static const uvc_quirk_header_t g_every_camera_headers[] = {
+    { 1920, 1080, 30, 1, dji_sps_1080, sizeof dji_sps_1080, dji_pps, sizeof dji_pps },
+    { 1920, 1080, 25, 1, pocket3_sps_1920x1080_25, sizeof pocket3_sps_1920x1080_25,
+      dji_pps, sizeof dji_pps },
+    { 1920, 1080, 24, 1, pocket3_sps_1920x1080_24, sizeof pocket3_sps_1920x1080_24,
+      dji_pps, sizeof dji_pps },
+    { 1920, 1080, 0, 0, no_rate_sps_1080, sizeof no_rate_sps_1080, dji_pps, sizeof dji_pps },
+};
 
 /* Production quirk table. One row per device that needs a device-specific limit
  * or built-in header, each citing the device and the evidence. Probe retry policy
@@ -329,13 +347,15 @@ guint32 uvc_quirks_lookup(guint16 vid, guint16 pid) {
     return limits.flags;
 }
 
-/* Both rates are reduced fractions, as caps hold them, so equal terms are equal rates. */
+/* Both rates are reduced fractions, as caps hold them, so equal terms are equal rates. An
+ * entry with rate_num 0 is for any rate. */
 static const uvc_quirk_header_t *headers_find(const uvc_quirk_header_t *headers,
                                               gsize n, gint width, gint height,
                                               gint rate_num, gint rate_den) {
     for (gsize i = 0; i < n; i++) {
         if (headers[i].width == width && headers[i].height == height &&
-            headers[i].rate_num == rate_num && headers[i].rate_den == rate_den) {
+            (headers[i].rate_num == 0 ||
+             (headers[i].rate_num == rate_num && headers[i].rate_den == rate_den))) {
             return &headers[i];
         }
     }
