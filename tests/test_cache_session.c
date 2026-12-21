@@ -877,6 +877,56 @@ GST_START_TEST (test_session_builtin_no_rate)
 }
 GST_END_TEST;
 
+/* A camera that sent no sets yet gets the ones that state no rate again after each reopen. */
+GST_START_TEST (test_session_builtin_no_rate_reopen)
+{
+  g_autoptr (GBytes) no_rate = g_bytes_new_static (AVC_NO_RATE, sizeof AVC_NO_RATE - 1);
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  geometry (1920, 1080, INTERVAL_60);
+  start (AVC);
+  CHECK_FRONT (idr, no_rate);
+  for (guint i = 0; i < 2; i++) {
+    fail_unless (gst_libuvc_h264_src_reconnect (self));
+    CHECK_FRONT (idr, no_rate);
+  }
+  fail_unless (warnings == 0, "%u warnings", warnings);
+}
+GST_END_TEST;
+
+/* The sets that state no rate do not outlive their rate as the camera's own would: at 1920x1080
+ * a reopen that the camera answers with 25 fps, and a restart at 30 fps, get the captured sets. */
+GST_START_TEST (test_session_builtin_no_rate_change)
+{
+  const char *modes = "1920x1080@166666,400000";
+  g_autoptr (GBytes) no_rate = g_bytes_new_static (AVC_NO_RATE, sizeof AVC_NO_RATE - 1);
+  g_autoptr (GBytes) au25 = pocket3_au (1920, 1080, 25);
+  g_autoptr (GBytes) sets25 = sets_of (au25);
+  g_autoptr (GBytes) au30 = pocket3_au (1920, 1080, 30);
+  g_autoptr (GBytes) sets30 = sets_of (au30);
+  g_autoptr (GBytes) idr = fixture (IDR_2160);
+  geometry (1920, 1080, INTERVAL_60);
+  mock_uvc_set_camera (modes, 0, 0);
+  start (AVC);
+  fail_unless (self->negotiated_interval == INTERVAL_60, "the camera runs at %u",
+      self->negotiated_interval);
+  CHECK_FRONT (idr, no_rate);
+  mock_uvc_set_camera (modes, INTERVAL_25, 0);
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  fail_unless (self->negotiated_interval == INTERVAL_25, "the camera runs at %u",
+      self->negotiated_interval);
+  CHECK_FRONT (idr, sets25);
+  klass->stop (src);
+  mock_uvc_set_camera (modes, 0, 0);
+  start (AVC);
+  CHECK_FRONT (idr, no_rate);
+  klass->stop (src);
+  mock_uvc_set_camera ("1920x1080@333333", 0, 0);
+  start (AVC);
+  CHECK_FRONT (idr, sets30);
+  fail_unless (warnings == 0, "%u warnings", warnings);
+}
+GST_END_TEST;
+
 /* At a rate that gets the sets without one, those the camera sends go out as sent and win from
  * then on: after a reopen and a restart, and from the saved file in a new process. */
 GST_START_TEST (test_session_builtin_shared_live)
@@ -1119,6 +1169,8 @@ cache_session_suite (void)
   tcase_add_test (tc, test_session_builtin_other);
   tcase_add_loop_test (tc, test_session_builtin_shared, 0, G_N_ELEMENTS (shared_modes));
   tcase_add_test (tc, test_session_builtin_no_rate);
+  tcase_add_test (tc, test_session_builtin_no_rate_reopen);
+  tcase_add_test (tc, test_session_builtin_no_rate_change);
   tcase_add_test (tc, test_session_builtin_shared_live);
   tcase_add_test (tc, test_session_builtin_live);
   tcase_add_test (tc, test_session_builtin_nocache);

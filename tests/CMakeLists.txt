@@ -1143,7 +1143,8 @@ set(_session_cases "")
 foreach(scenario avc hevc codec selector geometry reopen restart reload setter bus pending
                  builtin_2160 builtin_1080 builtin_unmatched builtin_other builtin_live
                  builtin_nocache builtin_file builtin_modes builtin_rate builtin_answer
-                 builtin_retry builtin_shared builtin_no_rate builtin_shared_live)
+                 builtin_retry builtin_shared builtin_no_rate builtin_shared_live
+                 builtin_no_rate_reopen builtin_no_rate_change)
   list(APPEND _session_cases "cache_session_${scenario}:test_session_${scenario}")
 endforeach()
 add_gstcheck_multicase_test(test_cache_session "cache-session"

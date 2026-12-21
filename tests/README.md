@@ -50,7 +50,7 @@ the last possible start of a pair.
 ## Cache sessions
 
 Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.
-The twenty-five cases use mock opens and real negotiation and callback code.
+The twenty-seven cases use mock opens and real negotiation and callback code.
 `avc`, `hevc` and `codec` check startup bytes and codec changes. `selector`
 and `geometry` change keys with a missing file or just a VPS. `geometry` then goes
 back to both sizes, and each must get the whole file saved for it. `reopen` and
@@ -79,6 +79,9 @@ on a Pocket 3: the captured sets at 30, 25 and 24 fps, and the sets that state n
 60 fps, without a warning. The sets without a rate are made by hand, so `builtin_no_rate`
 decodes both SPS the source puts in front and compares them bit by bit: without a rate the
 timing flag is 0, its 65 bits are gone, and nothing else differs, the PPS included.
+`builtin_no_rate_reopen` gets the sets without a rate again after each of two reopens at
+60 fps. `builtin_no_rate_change` leaves them at the same size: the camera answers a reopen
+with 25 fps, and a later start runs at 30 fps, and each gets the captured sets of its rate.
 `builtin_shared_live` checks at 60 fps that sets the camera sends go out as sent and then
 win after a reopen, a restart and from the saved file.
 `builtin_nocache` runs with `HOME` unset, as the engine does, so no file is read or
