@@ -14,13 +14,14 @@
 #      to delegate to the script (i.e. NOT carry a second, drift-prone SHA).
 #
 #   2. CAPABILITY PRESENCE: the fork at the pinned SHA is MISSING any of the
-#      three CeraLive divergences the plugin requires. The CeraLive/libuvc fork
+#      four CeraLive capabilities checked here. The CeraLive/libuvc fork
 #      is a HARD DIVERGENCE (ADR: upstream-sync NONE), so this is a
 #      capability-PRESENCE check, NOT an upstream-drift check:
 #        a. UVC_FRAME_FORMAT_H265            in include/  (H.265 format enum)
 #        b. 0x0150                           in src/      (UVC 1.5 bcdUVC case)
 #        c. LIBUVC_AUTO_DETACH_KERNEL_DRIVER in CMakeLists.txt (configurable
 #                                                          auto-detach option)
+#        d. uvc_get_stream_ctrl_format_size_interval in public header and source
 #
 # The fork is PUBLIC (ADR: fork-visibility PUBLIC) — the clone uses NO
 # credentials, deploy keys, or tokens. A failure to clone without auth is itself
@@ -142,8 +143,7 @@ PIN_SHA="${BUILD_SHA:-${ADR_GITTAG_SHA:-}}"
 log "=== 2. Capability presence (fork @ ${PIN_SHA}) ==="
 
 WORK="$(mktemp -d)"
-cleanup() { rm -rf "${WORK}"; }
-trap cleanup EXIT
+trap 'rm -rf "$WORK"' EXIT
 
 # SHA-pinned, unauthenticated, shallow fetch (PUBLIC fork — no credentials). The
 # git init + fetch --depth 1 + checkout FETCH_HEAD idiom is required: a bare SHA
@@ -196,9 +196,19 @@ else
 	bad "MISSING capability: LIBUVC_AUTO_DETACH_KERNEL_DRIVER not found in fork CMakeLists.txt"
 fi
 
+# 2d. Both builds also support older libraries, so a successful build alone
+# cannot tell us that the selected fork still offers exact frame intervals.
+interval='^[[:space:]]*uvc_error_t[[:space:]]+uvc_get_stream_ctrl_format_size_interval[[:space:]]*\('
+if grep -Eq "$interval" "${WORK}/include/libuvc/libuvc.h" &&
+   grep -Eq "$interval" "${WORK}/src/stream.c"; then
+	ok "capability: uvc_get_stream_ctrl_format_size_interval in header and source"
+else
+	bad "MISSING capability: uvc_get_stream_ctrl_format_size_interval in header or source"
+fi
+
 # --- Summary ----------------------------------------------------------------
 if [ "${fail_count}" -eq 0 ]; then
-	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 3 capabilities) ==="
+	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 4 capabilities) ==="
 	exit 0
 else
 	log "=== SUMMARY: ${fail_count} CHECK(S) FAILED ==="

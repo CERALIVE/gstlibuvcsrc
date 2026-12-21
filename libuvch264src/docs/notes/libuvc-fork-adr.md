@@ -54,34 +54,25 @@ Do not use upstream `main` or re-tag from a later upstream commit. The fork base
 ## Fork URL (filled by Task 11)
 
 > **CURRENT PIN (authoritative):** the build pins the fork at `main` commit
-> `f3eda76` (libuvc PR #7 — device teardown). The `ceralive-v0.0.7.9` block is
-> retained just below as the previous pin; the v0.0.7.2 block further down is the
-> historical record of how the fork first reached a hardening release, and the
-> v0.0.7.3 and v0.0.7.4→v0.0.7.8 addenda record the subsequent hardening wave and
-> the five emergency UAF/lifetime hotfix rounds. This callout is the pin the CI
-> guard (`scripts/check-libuvc-fork.sh`) reads.
+> `ee71eb0` (libuvc PRs #15 and #16). `scripts/check-libuvc-fork.sh` checks
+> the two full commit IDs below against the build script.
 
-- **Current release tag:** _none — pinned by SHA on `main`._ `f3eda76` is untagged; cut
-  `ceralive-v0.0.7.10` on it when convenient and update this block. Pinning by SHA is
-  already the rule here (tags are mutable), so the absence of a tag does not weaken the pin.
-- **Tag/HEAD commit SHA:** `f3eda761b69acdfa6c0ffc02119b2bda172b9d46`
+- **Current release tag:** None used. The build fetches the commit, not a tag or branch.
+- **Tag/HEAD commit SHA:** `ee71eb082e942a0b89282f112494d312aa2aa194`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b` — confirmed ancestor of HEAD.
-- **Supersedes:** `ada082b5009e38a89eb7cd6176683b508cd99ff5` (`ceralive-v0.0.7.9`), which is an
-  ancestor of this SHA — no work is dropped by moving the pin forward.
+- **Supersedes:** `f3eda761b69acdfa6c0ffc02119b2bda172b9d46` (PR #7), an ancestor.
 
-**Why this pin moved.** `uvc_close()` never stopped the VideoControl status interrupt
-transfer and released only the control interface, so a close could leave the kernel
-`uvcvideo` driver detached and the camera's `/dev/videoN` gone. That is one of the ways a
-UVC device ends up **wedged** — enumerated and answering control transfers while
-delivering nothing on its streaming endpoint (see AGENTS.md → DISCONNECT / RECONNECT
-BEHAVIOR). Until this pin moved, a built `.deb` shipped the unfixed teardown even though
-the fix was merged in the fork.
+**Why this pin moved.** Whole frames per second cannot distinguish 30000/1001
+from 30 reliably. `uvc_get_stream_ctrl_format_size_interval()` lets the plugin
+request the advertised interval and check the reply. The fork also clears the
+previous event thread's stop flag before restarting it on a reused context.
+It retains PR #7's status transfer cleanup and interface release on close.
 
 **Pin downstream builds by SHA** (the value `FORK_SHA` carries at `scripts/build-libuvc.sh:39`):
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        f3eda761b69acdfa6c0ffc02119b2bda172b9d46   # main, untagged (PR #7 device teardown)
+GIT_TAG        ee71eb082e942a0b89282f112494d312aa2aa194
 ```
 
 ### Previous pin — `ceralive-v0.0.7.9`

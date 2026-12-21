@@ -49,6 +49,7 @@ Keep the eleven `ptz_` handle, write and shutdown cases, each with its TSan twin
 bash scripts/check-source-list.sh
 bash tests/build-suite-contract.sh
 bash scripts/check-libuvc-fork.sh
+bash tests/libuvc-pin-contract.sh
 cmake -B build -DENABLE_SANITIZERS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 cmake --build build
 ctest --test-dir build --output-on-failure --no-tests=error

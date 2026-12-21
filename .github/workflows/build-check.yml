@@ -85,13 +85,16 @@ jobs:
       - name: Fork pin integrity + capability presence
         run: bash scripts/check-libuvc-fork.sh
 
+      - name: Reject a fork without exact frame intervals
+        run: bash tests/libuvc-pin-contract.sh
+
       - name: Guard Summary
         if: always()
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           ## 🔒 Fork + source-list guard
 
-          `check-source-list.sh` asserts sources.txt agrees with what CMake/Meson compile; `check-libuvc-fork.sh` asserts the pinned fork SHA matches the ADR and the fork carries UVC_FRAME_FORMAT_H265, the 0x0150 UVC 1.5 case, and the LIBUVC_AUTO_DETACH_KERNEL_DRIVER option (capability-presence, not upstream-drift). The fork clone uses no credentials.
+          `check-source-list.sh` checks CMake and Meson against sources.txt. `check-libuvc-fork.sh` checks the ADR pin, H.265, UVC 1.5, configurable auto-detach and `uvc_get_stream_ctrl_format_size_interval`. The fork fetch uses no credentials.
           EOF
 
   reproducibility:

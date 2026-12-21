@@ -6,7 +6,8 @@ version=$(dpkg-deb -f "$deb" Version)
 test "$(dpkg-deb -f "$deb" Provides)" = "gstreamer1.0-libuvch264src (= $version)"
 test "$(dpkg-deb -f "$deb" Replaces)" = gstreamer1.0-libuvch264src
 test "$(dpkg-deb -f "$deb" Conflicts)" = gstreamer1.0-libuvch264src
-dpkg-deb -f "$deb" Depends | grep -q 'libc6 (>= 2.41)'
+depends='libgstreamer1.0-0 (>= 1.26), libgstreamer-plugins-base1.0-0 (>= 1.26), libusb-1.0-0, libjpeg62-turbo, libc6 (>= 2.41)'
+test "$(dpkg-deb -f "$deb" Depends)" = "$depends" || { echo 'Unexpected Depends' >&2; exit 1; }
 case "$(dpkg-deb -f "$deb" Architecture)" in
   arm64) triplet=aarch64-linux-gnu ;;
   amd64) triplet=x86_64-linux-gnu ;;
@@ -18,5 +19,5 @@ expected=$(printf '%s\n' \
   "./usr/lib/$triplet/libuvc.so" \
   "./usr/lib/$triplet/libuvc.so.0" \
   "./usr/lib/$triplet/libuvc.so.0.0.7" | sort)
-test "$actual" = "$expected"
+test "$actual" = "$expected" || { echo 'Unexpected payload' >&2; exit 1; }
 printf 'PASS: package identity, compatibility, Trixie dependency and exact payload\n'

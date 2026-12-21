@@ -11,6 +11,8 @@ of the same implementation. The package is **`gstreamer1.0-libuvcsrc`**, with
 versioned `Provides`, `Replaces` and `Conflicts` for `gstreamer1.0-libuvch264src`.
 Production packages target Debian 13 Trixie; Bookworm source-build CI is retained.
 The single plugin binary and libuvc SONAMEs do not change.
+The default fork supports exact frame intervals. Run `bash scripts/check-libuvc-fork.sh`
+to verify the [build pin](libuvch264src/docs/notes/libuvc-fork-adr.md) and its capabilities.
 
 Feeds raw H.264/H.265 bitstream into the cerastream pipeline. HDMI capture paths bypass this element entirely.
 
