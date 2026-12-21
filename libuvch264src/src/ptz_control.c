@@ -15,11 +15,6 @@
 #include "gstlibuvch264src_internal.h"
 #include "ptz_control.h"
 
-/* A forced include can load glibc's feature selection before _GNU_SOURCE. */
-#if defined(__GLIBC__) && !defined(__USE_GNU)
-extern int accept4(int, struct sockaddr *, socklen_t *, int);
-#endif
-
 static char* gst_libuvc_h264_src_process_control_command(GstLibuvcH264Src *self, const char *command);
 static void ptz_snapshot(GstLibuvcH264Src *self, GstLibuvcPtzState *ptz);
 static gboolean ptz_query(GstLibuvcH264Src *self, GstLibuvcPtzState *ptz);
