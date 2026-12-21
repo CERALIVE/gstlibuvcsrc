@@ -12,8 +12,9 @@ Both pad templates advertise `alignment=(string)au`, so **every `GstBuffer` the 
 - A device that emits neither an AUD nor a decodable first-slice bit never splits: the whole delivery becomes one access unit. That is the same grouping a single-picture delivery gets, and it is never a mid-picture cut.
 
 For HEVC, types 0 through 9 and 16 through 21 count as slices for both
-grouping and timing. Only 19 and 20 are IDR. A slice needs both header
-bytes and at least one payload byte, excluding trailing zeros and a terminal
+grouping and timing. Only 19 and 20 are IDR. Every HEVC slice and every
+H.264 IDR needs its full header (two bytes for HEVC, one for H.264)
+and at least one payload byte, excluding trailing zeros and a terminal
 start code with no following header. Shorter units retain their original
 byte spans but neither open the gate nor earn a picture timestamp.
 `tests/test_hevc_picture.c` checks these rules with a fixed arrival clock.

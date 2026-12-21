@@ -18,7 +18,7 @@ typedef enum { LIST, OPEN, FORMAT, HINTED, START, NAME, CALLS } Call;
 /* The nth such call since the reset takes 500 ms, then gives this answer. */
 typedef struct { Call call; gint nth; uvc_error_t error; } Slow;
 /* A unit the camera sends count times; a negative count never ends. */
-typedef struct { const gchar *bytes; gsize len; gint64 due, every; gint count; } Feed;
+typedef struct { const gchar *bytes; gsize len; gint64 due, every; gint count; gboolean queued; } Feed;
 
 static GstLibuvcH264Src *self;
 static GstBaseSrc *src;
@@ -88,7 +88,13 @@ gpointer __wrap_g_async_queue_timeout_pop(GAsyncQueue *queue, guint64 timeout) {
     uvc_frame_t frame = {.data = (void *) next->bytes, .data_bytes = next->len};
     next->due += next->every;
     next->count--;
-    frame_callback(&frame, self);
+    if (next->queued) {
+      GstBuffer *buf = gst_buffer_new_allocate(NULL, next->len, NULL);
+      fail_unless(gst_buffer_fill(buf, 0, next->bytes, next->len) == next->len);
+      g_async_queue_push(queue, buf);
+    } else {
+      frame_callback(&frame, self);
+    }
   }
   return item;
 }
@@ -107,7 +113,14 @@ gboolean __wrap_buffer_has_picture(enum uvc_frame_format format, GstBuffer *buff
 
 static void gives(guint slot, const gchar *bytes, gsize len, gint64 after, gint64 every,
                   gint count) {
-  feed[slot] = (Feed) {bytes, len, now + after, every, count};
+  feed[slot] = (Feed) {bytes, len, now + after, every, count, FALSE};
+}
+
+/* Exercise queue ordering and flushes independently of the first-IDR gate,
+ * which now withholds both the empty IDR and any SEI behind it. */
+static void queued_header(guint slot, const gchar *bytes, gsize len, gint64 after) {
+  gives(slot, bytes, len, after, 0, 1);
+  feed[slot].queued = TRUE;
 }
 
 static void shows(gint count) {
@@ -309,6 +322,35 @@ GST_START_TEST(test_recovery_budget_junk) {
 }
 GST_END_TEST;
 
+static void missing_key_picture(void) {
+  gives(0, BYTES("\0\0\1\x65"), 10 * MS, 0, 1);
+  gives(1, BYTES("\0\0\1\x41Q"), 20 * MS, 0, 1);
+}
+
+GST_START_TEST(test_recovery_budget_empty_idr) {
+  play(FALSE, TRUE, missing_key_picture);
+  gives_up();
+  fail_unless_equals_string(delays->str, LADDER);
+  fail_unless_equals_int(starts, 6);
+  fail_unless_equals_string(out->str, "P");
+}
+GST_END_TEST;
+
+static void picture_then_sei(void) {
+  if (starts == 2) {
+    shows(1);
+    gives(1, BYTES(SEI), 20 * MS, 33 * MS, 29);
+  }
+}
+
+GST_START_TEST(test_recovery_budget_sei) {
+  play(FALSE, FALSE, picture_then_sei);
+  gives_up();
+  fail_unless_equals_string(out->str, "PP" "SSSSSSSSSS" "SSSSSSSSSS" "SSSSSSSSS");
+  fail_unless_equals_int(resets, 1);
+}
+GST_END_TEST;
+
 static gchar refused_header[2048];
 
 static void picture_behind_junk(void) {
@@ -318,8 +360,8 @@ static void picture_behind_junk(void) {
   memset(refused_header, 'x', sizeof refused_header);
   memcpy(refused_header, "\0\0\1\x67", 4);
   memcpy(refused_header + sizeof refused_header - 5, "\0\0\1\x65P", 5);
-  gives(0, BYTES("\0\0\1\x65"), 10 * MS, 0, 1);
-  gives(1, BYTES(SEI), 20 * MS, 0, 1);
+  queued_header(0, BYTES("\0\0\1\x65"), 10 * MS);
+  queued_header(1, BYTES(SEI), 20 * MS);
   gives(2, refused_header, sizeof refused_header, 30 * MS, 0, 1);
   gives(3, BYTES("\0\0\1\x41Q"), 63 * MS, 0, 1);
 }
@@ -588,7 +630,7 @@ GST_END_TEST;
 
 static void at_the_last_moment(void) {
   if (kind)
-    gives(0, BYTES("\0\0\1\x65"), 998 * MS, 0, 1);
+    queued_header(0, BYTES("\0\0\1\x65"), 998 * MS);
   gives(1, BYTES("\0\0\1\x65P"), 999 * MS, 0, 1);
 }
 
@@ -688,6 +730,8 @@ static Suite *recovery_budget_suite(void) {
   tcase_add_loop_test(tc, test_recovery_budget_ladder, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_junk, 0, 2 * G_N_ELEMENTS(junk));
   tcase_add_loop_test(tc, test_recovery_budget_order, 0, 2);
+  tcase_add_test(tc, test_recovery_budget_empty_idr);
+  tcase_add_test(tc, test_recovery_budget_sei);
   tcase_add_loop_test(tc, test_recovery_budget_deadline, 0, G_N_ELEMENTS(spent));
   tcase_add_loop_test(tc, test_recovery_budget_default, 0, 2);
   tcase_add_test(tc, test_recovery_budget_zero);

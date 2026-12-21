@@ -225,10 +225,10 @@ static int take_nal_unit(enum uvc_frame_format format, unsigned char *buf, gsize
     unit->len = end - start;
     unit->ptr = &buf[start];
 
-    /* The scanner knows the type from one byte. Only the bounded span
-       tells us whether both HEVC header bytes and a slice bit exist. */
-    if (format == UVC_FRAME_FORMAT_H265 && nal_is_slice(unit->type) &&
-        !unit_has_payload(unit, prefix, 2))
+    /* An empty IDR cannot open the gate. Preserve AVC non-IDR timing. */
+    if ((unit->type == UNIT_FRAME_IDR ||
+         (format == UVC_FRAME_FORMAT_H265 && nal_is_slice(unit->type))) &&
+        !unit_has_payload(unit, prefix, format == UVC_FRAME_FORMAT_H265 ? 2 : 1))
         unit->type = UNIT_INVALID;
 
     return next_type;

@@ -86,6 +86,8 @@ static const struct row {
       .replacement = TRUE},
   {"range25", CONTINUOUS, RATES("[25/1,60/1]"), "fps 25; " RUN_25},
   {"range30", CONTINUOUS, RATES("[30/1,60/1]"), "fps 30; " RUN_30},
+  {"above30", CONTINUOUS, RATES("[3000001/100000,60/1]"),
+      "exact 333332; 1920 2500000/83333 33333200; run 333332; "},
   {"old25", CONTINUOUS, RATES("[25/1,60/1]"), "fps 25; " RUN_25},
   {"ceiling", HD "41666-333667/333333", RATES("[0/1,119/1]"), ""},
   {"quirk", "3840x2160@208333-10000000/333333", RATES("[25/1,50/1]"), ""},

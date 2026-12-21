@@ -131,6 +131,9 @@ silent cameras before one that works, then checks that the next silence gets all
 five attempts again. `junk` sends headers, noise and slices without data, which
 must end both recoveries as silence would. `order` puts such units and a refused
 header ahead of the first picture and expects everything once and in order.
+`empty_idr` follows an empty H.264 IDR with a dependent slice on every reopen
+and expects just one ladder. `sei` checks that one picture and 29 standalone
+SEIs all arrive but do not earn another reset.
 `deadline` spends a 400 ms reset budget in every wait and camera call in turn and
 counts what still starts afterwards. `default` and `zero` check the thirty
 picture re-arm and recovery without a deadline. `stop` interrupts every wait and
@@ -173,6 +176,8 @@ on the same interval. `peer`, `peer_reopen` and `peer_retry` refuse the actual
 `ACCEPT_CAPS` query at the sink. `capacity` checks that a mock frame accepts six
 intervals and rejects more. Neither executable depends on the installed API.
 `range25`, `range30`, `old25`, `ceiling` and `quirk` check limits on stepped cameras.
+`above30` requires interval 333332 when the next longer interval rounds to 30 fps
+and falls below the requested minimum of 30.00001 fps.
 `old60`, `old24`, `old15`, `new60`, `new24`, `new15` and `streams` keep the whole-rate
 call on both builds, including two streams of one size. `narrow` and `narrow_old`
 check a range that offers just one step, with and without the exact call.

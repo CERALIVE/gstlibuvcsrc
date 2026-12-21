@@ -224,8 +224,8 @@ access still requires appropriate permissions. A genuinely unplugged device surf
 
 Nothing here is timed against a particular camera: recovery finishes as soon as
 frames actually flow. `reset-settle-max-ms` (default 8000) budgets the element's
-own readiness loop and `reset-rearm-frames` (default 30) is the delivered-frame
-proof required before the one-shot re-arms, so it can never loop.
+own readiness loop. Only delivered pictures count toward `reset-rearm-frames`
+(default 30). Standalone SEI and headers do not re-arm the reset.
 
 `reset-settle-max-ms` is not a worst-case guarantee: `uvc_stop_streaming()` and
 `uvc_close()` are synchronous with no interruption seam, so a device that is
@@ -415,7 +415,7 @@ A picture's slices are grouped by its Access Unit Delimiter when the camera emit
 and by first-slice-of-picture detection when it does not. Nothing to configure.
 
 For HEVC, each picture gets its own timestamp even when several arrive together.
-Capture still waits for an IDR picture before forwarding video.
+For both codecs, capture waits for an IDR with slice data before forwarding video.
 
 ---
 
@@ -444,7 +444,7 @@ This element stamps PTS as pipeline running-time. Residual A/V drift with a Blue
 | `max-payload` | uint | `0` | USB payload transfer size hint in bytes (`dwMaxPayloadTransferSize`); `0` = device default; nonzero clamped to `[512, 4194304]` with read-back |
 | `transfer-buffers` | uint | `0` | USB transfer buffer count hint; `0` = library default (no device write); nonzero clamped to `[2, 100]`, applied right before streaming starts (CeraLive fork only; no-op with a warning on upstream libuvc) |
 | `reset-settle-max-ms` | uint | `8000` | Budget (ms) for the element's own readiness loop after a port reset: re-enumeration polling + reopen retries + wait for the first real frame. A budget, not a delay. Does **not** bound the synchronous libuvc teardown, which can push the total past it |
-| `reset-rearm-frames` | uint | `30` | Frames the device must deliver after a recovery before the one-shot port reset re-arms for a later wedge |
+| `reset-rearm-frames` | uint | `30` | Pictures the device must deliver after a recovery before the one-shot port reset re-arms for a later wedge |
 | `auto-port-reset` | bool | `true` | Issue the silence-triggered USB port reset; set `false` to skip `USBDEVFS_RESET` and use normal disconnect handling |
 | `deep-port-recovery` | bool | `false` | Escalate once more when the port reset AND its reopens have both failed: a device-level `authorized` re-probe, or a port-level `disable` cycle if the device no longer enumerates. Needs root; never runs on a hub carrying another device. Off by default — proven to fire on hardware, not proven to recover |
 | `deliverable-caps` | GstCaps, read-only | `NULL` | Post-quirk mode ladder; NULL means unknown, not empty |

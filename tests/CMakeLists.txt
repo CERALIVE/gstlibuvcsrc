@@ -1598,7 +1598,7 @@ add_static_gstcheck_exe(test_frame_rate_old SOURCE test_frame_rate.c)
 target_compile_definitions(test_frame_rate_old PRIVATE LIBUVCH264SRC_NO_STREAM_CTRL_INTERVAL_API)
 foreach(_case order whole broadcast range ambiguous answer empty hint reopen fallback old
     upper lower sixty unfixed fraction rounding offstep retry_ticks reopen_ticks alias alias_reopen
-    peer peer_reopen peer_retry capacity range25 range30 old25 ceiling quirk old60 old24 old15
+    peer peer_reopen peer_retry capacity range25 range30 above30 old25 ceiling quirk old60 old24 old15
     streams new60 new24 new15 narrow narrow_old limit30 limit60 reachable replacement changed_range
     rounded_60 rounded_24 rounded_15 rounded_30 rounded_step rounded_reopen rounded_retry
     legacy_60 legacy_24 legacy_15 legacy_30 legacy_step legacy_reopen legacy_retry
@@ -1620,6 +1620,8 @@ set(_recovery_budget_cases
   "recovery_budget_ladder:test_recovery_budget_ladder"
   "recovery_budget_junk:test_recovery_budget_junk"
   "recovery_budget_order:test_recovery_budget_order"
+  "recovery_budget_empty_idr:test_recovery_budget_empty_idr"
+  "recovery_budget_sei:test_recovery_budget_sei"
   "recovery_budget_deadline:test_recovery_budget_deadline"
   "recovery_budget_default:test_recovery_budget_default"
   "recovery_budget_zero:test_recovery_budget_zero"

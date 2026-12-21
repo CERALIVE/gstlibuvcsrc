@@ -989,8 +989,10 @@ static guint32 lowest_rate_interval(const uvc_frame_desc_t *frame, const GValue 
                      : TICKS_PER_SECOND;
   guint64 longest = MIN(period + 1, MIN(frame->dwMaxFrameInterval, TICKS_PER_SECOND));
 
-  /* The rate of the first one can still be a fraction of a tick too low. */
-  for (gint tries = 0; tries < 2 && longest >= frame->dwMinFrameInterval; tries++) {
+  /* A named rate moves the published period by at most one tick. Start
+   * one tick above the floor; by the third grid point even rounding up
+   * cannot put the rate below the minimum. Shorter steps only raise it. */
+  for (gint tries = 0; tries < 3 && longest >= frame->dwMinFrameInterval; tries++) {
     guint32 interval = (guint32) (longest - (longest - frame->dwMinFrameInterval) % step);
     GValue rate = G_VALUE_INIT;
     gint num, den;
@@ -2857,7 +2859,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
     g_autoptr(GAsyncQueue) queue = ref_frame_queue(self);
     gpointer item = silent ? NULL : g_async_queue_timeout_pop(queue, TIMEOUT_DURATION);
     // Look first, then check for a flush: one that comes meanwhile takes the picture.
-    gboolean ends_attempt = self->reconnect_attempts > 0 && item != NULL
+    gboolean picture = (self->reconnect_attempts > 0 || self->reset_recovery_used) && item != NULL
         && item != FLUSH_SENTINEL && buffer_has_picture(self->frame_format, item);
 
     if (queue_flushed(self, queue)) {
@@ -2939,7 +2941,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
     // (without this the recovery would fire at most once per session) but a
     // device that emits one frame and re-wedges cannot reset the port forever.
     self->consecutive_timeouts = 0;
-    if (self->reset_recovery_used) {
+    if (self->reset_recovery_used && picture) {
       guint rearm_frames;
       GST_OBJECT_LOCK(self);
       rearm_frames = self->reset_rearm_frames;
@@ -2948,7 +2950,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
         self->reset_recovery_used = FALSE;
       }
     }
-    if (ends_attempt) {
+    if (self->reconnect_attempts > 0 && picture) {
       GST_INFO_OBJECT(self, "Reconnect succeeded on attempt %d", self->reconnect_attempts);
       // Writing that line can block, and a flush meanwhile takes the picture. So this
       // check comes last: nothing that can wait may stand between it and the return.

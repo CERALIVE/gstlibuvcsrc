@@ -40,8 +40,8 @@ Keep all eleven `cache_session_` cases in both inventories.
 Keep all five `cache_load_` cases in both inventories.
 Keep all forty-six `live_headers_` cases in both inventories.
 Keep all fourteen `stream_control_` cases in both inventories.
-Keep all nineteen `recovery_budget_` cases in both inventories.
-Keep all sixty-six `frame_rate_` cases in both inventories.
+Keep all twenty-one `recovery_budget_` cases in both inventories.
+Keep all sixty-seven `frame_rate_` cases in both inventories.
 Keep the fifteen control socket ownership cases, each with its ASan and TSan twin, in both.
 Keep the eleven `ptz_` handle, write and shutdown cases, each with its TSan twin, in both.
 

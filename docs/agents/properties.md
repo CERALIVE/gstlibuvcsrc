@@ -77,7 +77,7 @@ Budget, in milliseconds, for the element's **own** readiness loop after a port r
 
 ### `reset-rearm-frames` (uint, range 1..100000, default `30`)
 
-Frames the device must deliver after a recovery before the one-shot port reset re-arms for a LATER wedge. The default is ~1 s at 30 fps. Re-arming on the first frame back would let a device that emits one frame and immediately re-wedges reset the port in an endless loop.
+Delivered pictures required after recovery before the one-shot port reset re-arms for a later wedge. The default is about 1 s at 30 fps. A buffer without slice data does not count.
 
 ### `auto-port-reset` (boolean, default `true`)
 
@@ -119,6 +119,8 @@ A UVC camera lists frame intervals in units of 100 ns, and few rates are a whole
 Only entries the installed library can request compete for a rate name. cerastream's 29.97 preset is `7013/234`. It is accepted for the interval of `30000/1001` and stays `7013/234` in the caps. No other spelling is translated.
 
 The largest size that downstream takes wins. Between modes of one size the highest rate wins that is left once the quirk limit and downstream's caps are applied; on a tie, the first one listed does. A camera with a range of intervals instead of a list runs at the lowest rate, unless downstream names the rates it takes. A rate that falls between two steps of the range is refused.
+
+For a requested range, the published rate must fit after rounding. For example, just above 30 fps, interval 333333 would publish as 30/1, so a one-tick grid uses 333332 instead.
 
 The camera is asked with libuvc's whole-rate call where that finds the wanted interval. It takes the first stream if the camera lists a mode twice. Otherwise the fork's `uvc_get_stream_ctrl_format_size_interval()` names the interval exactly. That call refuses to choose between two different streams, and negotiation fails. Both builds test for it. Without it, a range can still supply a whole rate at the interval the whole-rate call uses (166666 for 60 fps), provided that interval is on a step. Rates that need the exact call, such as 29.97 next to 29, cannot be selected.
 
