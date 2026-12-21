@@ -55,13 +55,27 @@ gboolean gst_libuvc_h264_src_control_socket_bind(GstLibuvcH264Src *self,
                                                  const gchar *configured) {
     struct sockaddr_un addr;
     struct stat st;
-    g_autofree gchar *path = g_strdup(configured);
+    g_autofree gchar *path = NULL;
     const gchar *runtime = g_getenv("XDG_RUNTIME_DIR");
 
     if (configured == NULL && (runtime == NULL || !g_path_is_absolute(runtime))) {
         GST_ERROR_OBJECT(self, "XDG_RUNTIME_DIR is unset or not absolute; refusing "
                          "to bind the control socket in an unknown location");
         return FALSE;
+    }
+
+    /* Another thread can change cwd even between bind and the first lstat.
+     * Keep the same absolute spelling through chmod, publication and removal. */
+    if (configured && !g_path_is_absolute(configured)) {
+        char cwd[sizeof(addr.sun_path)];
+        if (!getcwd(cwd, sizeof(cwd))) {
+            GST_WARNING_OBJECT(self, "Cannot resolve control socket %s: %s",
+                               configured, g_strerror(errno));
+            return FALSE;
+        }
+        path = g_build_filename(cwd, configured, NULL);
+    } else {
+        path = g_strdup(configured);
     }
 
     /* Build both fds on LOCALS until they are fully ready, then publish them under

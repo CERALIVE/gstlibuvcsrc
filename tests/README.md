@@ -224,6 +224,8 @@ a `symlink`. The `release_` cases run stop after somebody else took the name,
 either while serving (`replaced`) or after `chmod`, `listen` or `lstat` failed
 behind bind. `replaced` also checks that the listener stays open through the
 ownership check. `configuration` edits the path during start, service and stop.
+It also changes directory immediately after a real bind, before the first
+identity check, and verifies both listeners for absolute and relative names.
 `runtime_dir` covers an unset, empty and relative runtime directory.
 Each case compares the other owner's inode, mode, size and modification time,
 reaches it if it has an open socket, and expects an empty directory at the end.

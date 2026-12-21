@@ -479,6 +479,8 @@ static __thread int accepted_fd = -1;
 static gboolean check_owner, checked_open;
 static sem_t checking, edited;
 static gboolean edit_path;
+static __thread const gchar *change_dir_after_bind;
+static __thread gboolean changed_dir;
 static gboolean wait_for (sem_t * sem);
 static gboolean no_timeouts;    /* only the stop channel may end a wait */
 static const char *fault;       /* the next such call fails, once */
@@ -527,6 +529,19 @@ int
 accept4 (int fd, struct sockaddr *addr, socklen_t * len, int flags)
 {
   return accept_client (fd, addr, len, flags);
+}
+
+/* Change cwd after the kernel has bound the node but before the element can
+ * identify it. Both the binding and subsequent path operations are real. */
+int
+bind (int fd, const struct sockaddr *addr, socklen_t len)
+{
+  int result = syscall (SYS_bind, fd, addr, len);
+  if (result == 0 && change_dir_after_bind) {
+    changed_dir = chdir (change_dir_after_bind) == 0;
+    change_dir_after_bind = NULL;
+  }
+  return result;
 }
 
 int __real_poll (struct pollfd *, nfds_t, int);
@@ -934,10 +949,54 @@ GST_START_TEST (test_socket_release)
 
 GST_END_TEST;
 
+static gboolean
+check_bind_directory (gboolean relative)
+{
+  g_autofree gchar *a = IN_RUNTIME_DIR ("A"), *b = IN_RUNTIME_DIR ("B");
+  g_autofree gchar *ours = g_build_filename (a, "ptz", NULL);
+  g_autofree gchar *other = g_build_filename (b, "ptz", NULL);
+  int saved = open (".", O_DIRECTORY | O_CLOEXEC);
+  fail_unless (saved >= 0 && g_mkdir (a, 0700) == 0 && g_mkdir (b, 0700) == 0);
+  GstElement *peer;
+  GstElement *second = build_pipeline ("peer", &peer);
+  g_object_set (peer, "control-socket", TRUE, "control-socket-path", other, NULL);
+  g_object_set (camera, "control-socket", TRUE, "control-socket-path",
+      relative ? "ptz" : ours, NULL);
+  gboolean ready = pause_element (second) && chmod (other, 0700) == 0
+      && chdir (a) == 0;
+  changed_dir = FALSE;
+  change_dir_after_bind = b;
+  gboolean started = ready && pause_element (bin);
+  change_dir_after_bind = NULL;
+  g_autofree gchar *published = socket_path (camera);
+  struct stat st;
+  gboolean both = started && changed_dir && answers (ours) && answers (other);
+  gboolean private = stat (ours, &st) == 0 && (st.st_mode & 0777) == 0600;
+  gboolean untouched = stat (other, &st) == 0 && (st.st_mode & 0777) == 0700;
+  gst_element_set_state (bin, GST_STATE_NULL);
+  gboolean kept = answers (other);
+  gboolean removed = lstat (ours, &st) < 0 && errno == ENOENT;
+  gst_element_set_state (second, GST_STATE_NULL);
+  gst_object_unref (second);
+  fail_unless (fchdir (saved) == 0);
+  close (saved);
+  g_print ("%s: both=%d private=%d untouched=%d B reachable after A stop=%d "
+      "A removed=%d published=%s\n", relative ? "relative" : "absolute",
+      both, private, untouched, kept, removed, published ? published : "-");
+  if (!removed)
+    g_unlink (ours);
+  gboolean clean = g_rmdir (a) == 0 && g_rmdir (b) == 0;
+  return both && private && untouched && kept && removed && clean
+      && g_strcmp0 (published, ours) == 0;
+}
+
 /* The properties describe the next start. Neither a disabled socket nor an edit
  * while running gives this element a claim on the configured path. */
 GST_START_TEST (test_socket_configuration)
 {
+  gboolean absolute = check_bind_directory (FALSE);
+  gboolean relative = check_bind_directory (TRUE);
+  fail_unless (absolute && relative, "cwd redirected socket ownership");
   g_autofree gchar *bound = IN_RUNTIME_DIR ("bound");
   Owner off = take_path ("file", IN_RUNTIME_DIR ("off"));
   Owner edit = take_path ("file", IN_RUNTIME_DIR ("edit"));

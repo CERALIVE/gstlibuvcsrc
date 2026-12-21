@@ -350,6 +350,8 @@ socket left over from a crash. It logs a warning and keeps streaming without the
 remove a confirmed leftover yourself before starting again. The property still
 returns the configured path after a failed bind. It does not prove who is listening.
 Use a directory only you can modify.
+Relative paths resolve once at start. While listening, the property reports the
+absolute path even if the process changes its working directory.
 
 The socket accepts plain text commands: `PAN_TILT <pan> <tilt>`, `ZOOM <value>`,
 `GET_POSITION`, and `GET_CAPABILITIES`. Send one command per connection, within one second
