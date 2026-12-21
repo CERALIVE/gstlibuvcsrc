@@ -50,7 +50,7 @@ the last possible start of a pair.
 ## Cache sessions
 
 Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.
-The eighteen cases use mock opens and real negotiation and callback code.
+The twenty-one cases use mock opens and real negotiation and callback code.
 `avc`, `hevc` and `codec` check startup bytes and codec changes. `selector`
 and `geometry` change keys with a missing file or just a VPS. `geometry` then goes
 back to both sizes, and each must get the whole file saved for it. `reopen` and
@@ -67,30 +67,72 @@ reads the picture size back out of the SPS that comes out. It gets the same sets
 a reopen, and counts descriptor reads: only enumeration and negotiation read the
 camera, never the header choice. `builtin_1080` checks that
 1080p is unchanged and that the camera's own 1080p sets equal the built-in ones.
-`builtin_unmatched` (a Pocket 3 at 1280x720) and `builtin_other` (another camera at
-3840x2160, and at 1920x1200 and 1440x1080, which share only one dimension with 1080p)
-get nothing in front and one warning per start, none for a reopen.
+`builtin_unmatched` (a Pocket 3 at 1280x720 and 24 fps, then at 1920x1080 and 50 fps:
+sizes with entries, at rates without one) and `builtin_other` (another camera at
+3840x2160, at 1920x1200 and 1440x1080, which share only one dimension with 1080p, at
+1920x1080 and 25, 24, 29.97 and 60 fps, and at two Pocket 3 modes) get nothing in front
+and one warning per start, none for a reopen.
 `builtin_nocache` runs with `HOME` unset, as the engine does, so no file is read or
 written: the table's 4K sets go in front until the camera sends its own, and then the
 camera's win after a reopen and a restart, from memory alone. `builtin_file` saves a
-Pocket 3's sets at 1280x720, which has no entry, and checks that a cold start puts the
-file in front and logs no second warning.
+Pocket 3's sets at 1280x720 and 24 fps, which has no entry, and checks that a cold start
+puts the file in front and logs no second warning.
 `builtin_live` checks that sets the camera sent, and the file saved from them, win over
 the table.
+`builtin_modes` runs once for each of the 13 modes the Pocket 3 opens: the camera's own
+sets for that size and rate go in front of the first IDR, the SPS read back says that size
+and frame rate, and the camera's whole first access unit then goes out as it was sent.
+`builtin_rate` starts the camera at 1920x1080 at 30, 25 and 24 fps in turn and gets the
+sets of each rate, the 30 fps ones equal to the shared 1080p sets; sets the camera then
+sends win after a reopen. `builtin_answer` has the camera answer another rate than the
+one asked for, 25 fps at the start and 24 fps at a reopen: each time the sets of the rate
+it runs at go in front.
 
 The pictures are real bytes from the Pocket 3, captured through this element on the
-ROCK on 2026-12-21. Each case checks the SHA-256 of the file it reads.
+ROCK on 2026-12-21: the first three files in a first session (firmware not read), the
+other thirteen in a second one (firmware 01.06.10.04). Each case checks the SHA-256 of
+the file it reads.
 
 | File in `corpus/pocket3/` | Bytes | Cut from |
 |---|---|---|
 | `pocket3-2160-sets.h264` | 39 | The camera's own SPS and PPS at 3840x2160: bytes 0-38 of the 4K capture after a 1080p one, in front of its restart IDR |
 | `pocket3-2160-idr.h264` | 64 | The first 64 of 445,681 bytes of the first IDR of a 4K reopen in the same mode, which sent no sets |
 | `pocket3-1080-au.h264` | 103 | The first 1080p picture after the switch from 4K: the camera's SPS and PPS, then the first 64 of 150,560 bytes of its IDR |
+| `pocket3-<W>x<H>-<fps>-au.h264` | 103 each | One per mode: where the camera's encoder restarted, its SPS and PPS (39 bytes), then the first 64 bytes of the IDR behind them, cut at the access unit below |
+
+| Mode | Capture | Access unit, byte offset | IDR bytes |
+|---|---|---|---|
+| 1280x720, 30 fps | `m3h-1280x720-30-halt-a.h264` | 1, 276517 | 145,863 |
+| 1280x720, 25 fps | `m3n-1280x720-25-nohalt-a.h264` | 1, 51465 | 31,080 |
+| 1920x1080, 30 fps | `m2-0720-nohalt-t0.h264` | 8, 2089317 | 274,784 |
+| 1920x1080, 25 fps | `m3n-1920x1080-25-nohalt-a.h264` | 0, 0 | 36,292 |
+| 1920x1080, 24 fps | `m3n-1920x1080-24-nohalt-a.h264` | 8, 4092319 | 223,629 |
+| 720x1280, 30 fps | `m3n-720x1280-30-nohalt-a.h264` | 0, 0 | 23,797 |
+| 720x1280, 25 fps | `m3n-720x1280-25-nohalt-a.h264` | 0, 0 | 11,243 |
+| 1080x1920, 30 fps | `m3n-1080x1920-30-nohalt-a.h264` | 0, 0 | 16,279 |
+| 1080x1920, 25 fps | `m3n-1080x1920-25-nohalt-a.h264` | 0, 0 | 54,893 |
+| 1080x1920, 24 fps | `m3n-1080x1920-24-nohalt-a.h264` | 9, 1273532 | 71,359 |
+| 3840x2160, 30 fps | `m3n-3840x2160-30-nohalt-a.h264` | 0, 0 | 35,599 |
+| 3840x2160, 25 fps | `m3n-3840x2160-25-nohalt-a.h264` | 9, 537129 | 262,397 |
+| 3840x2160, 24 fps | `m3n-3840x2160-24-nohalt-a.h264` | 10, 551417 | 248,838 |
 
 ```text
 2a37621424d5be8fe301a178b86ce386c5f3be27cf76abe146fa9ae22bbfa5db  pocket3-2160-sets.h264
 0023b1e2a25a930585adaebe97017159cd3207bac8cd589f48b08e0b1f5048e3  pocket3-2160-idr.h264
 d29b9a5950b431bbeb57e4ab50a24b074f9d7ff126900ce803d0ae2ad6e95da0  pocket3-1080-au.h264
+779fa5d3fc8c4f9a82a87f09d607f74b8bc15bc6a9b8411099e8dfa6c348e618  pocket3-1280x720-30-au.h264
+d66b8c385fbf8921543bb0d11c169acef6d8184a2275be21d813dd850926b01a  pocket3-1280x720-25-au.h264
+bb989a2841897a091b46eb4ebe016b21b019d8202386ff7eb8ac7b9a55699302  pocket3-1920x1080-30-au.h264
+10e68cd80d4cdff159d1bb7bc8e68ab5da39e6bf6b0cb12910ec25a11d3d1321  pocket3-1920x1080-25-au.h264
+11d03322baf2a40e4b3b87070a7ac579f099b4fc2ce5fda5e5c9141b054878f7  pocket3-1920x1080-24-au.h264
+087c104d7c1a0c3bb9a671732266f72c22b68454ca5907d61136b495e8895a6d  pocket3-720x1280-30-au.h264
+31b41ac90f69708d25958db3bd18769b409ee88a1d4f364a0bf1ca8e69a55e15  pocket3-720x1280-25-au.h264
+d578e38a17a2e56d0a319d35216734ff965e577f959df3008992233f91873241  pocket3-1080x1920-30-au.h264
+df4465c468d3d02ed2ed46fd07696c18a0c132de0e72a4ea6e3b0bf251236bcb  pocket3-1080x1920-25-au.h264
+ffaa8d3104b0a90f68fd91231002166133cebb7881814238f047cd85a3eab159  pocket3-1080x1920-24-au.h264
+a6176b5f2d9cbe3e57615edd104e0cf81cff541ab228c17c2e099d367a2e11d3  pocket3-3840x2160-30-au.h264
+6b35fbadf5f25a9153c29a1aad6ae53489beca8264fc8bdf1d9d70b1a9047cb9  pocket3-3840x2160-25-au.h264
+2c4f9b49bf2a53b9aa87b754596af0903bea12813bbee58656f68bba60196822  pocket3-3840x2160-24-au.h264
 ```
 
 ## Saved header files

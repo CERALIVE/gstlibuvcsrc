@@ -71,9 +71,12 @@ struct _GstLibuvcH264Src {
   guint16 negotiated_pid;
   /* The frame interval in force, in 100 ns units, and the whole part of its rate, which
    * is all that libuvc's whole-rate call takes. Kept so that a reopen can ask for the
-   * same mode again. Both change together when the camera answers with another rate. */
+   * same mode again. The rate as the caps publish it picks the built-in header. All
+   * change together when the camera answers with another rate. */
   guint32 negotiated_interval;
   gint negotiated_framerate;
+  gint negotiated_rate_num;
+  gint negotiated_rate_den;
   /* The post-quirk mode ladder negotiate() last selected from, published
    * read-only as "deliverable-caps". Guarded by the GST_OBJECT lock because a
    * consumer reads it from a different thread than negotiate() writes it. */

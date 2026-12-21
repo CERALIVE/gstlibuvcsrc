@@ -28,7 +28,8 @@
  *   quirks_limits_pure_lookup        quirks_limits_in() over a test-local table,
  *                                    incl. a rate that is NOT armed by its flag.
  *   quirks_builtin_header_lookup     quirks_builtin_header_in() picks a row's own
- *                                    entry, else every camera's, by exact size.
+ *                                    entry, else every camera's, by exact size and
+ *                                    rate; the Pocket 3 row has its 13 modes.
  *   quirks_ladder_without_quirk_*    red/green pair over the Osmo's REAL H.264
  *   quirks_ladder_with_osmo_quirk_*  ladder: unquirked still picks 3840x2160@60,
  *                                    the quirked Osmo lands on 3840x2160@30.
@@ -39,6 +40,7 @@
  */
 
 #include <gst/check/gstcheck.h>
+#include <string.h>
 
 #include "gstlibuvch264src.h"
 #include "mock_libuvc.h"
@@ -1273,15 +1275,18 @@ GST_START_TEST (test_probe_policy_invalid_value_warns_once_and_uses_default)
 
 GST_END_TEST;
 
-/* A built-in H.264 header is data in the table: the row's own entry for the exact size,
- * else the one every camera shares at that size, else none at all. */
+/* A built-in H.264 header is data in the table: the row's own entry for the exact size and
+ * rate, else the one every camera shares for them, else none at all. */
 GST_START_TEST (test_quirks_builtin_header_lookup)
 {
   static const guint8 sps[] = { 0, 0, 0, 1, 0x67, 0x01 };
   static const guint8 pps[] = { 0, 0, 0, 1, 0x68, 0x02 };
   static const uvc_quirk_header_t own[] = {
-    { 1920, 1080, sps, sizeof sps, pps, sizeof pps },
-    { 640, 480, sps, sizeof sps, pps, sizeof pps },
+    { 1920, 1080, 30, 1, sps, sizeof sps, pps, sizeof pps },
+    { 640, 480, 30, 1, sps, sizeof sps, pps, sizeof pps },
+    { 1920, 1080, 25, 1, sps, sizeof sps, pps, sizeof pps },
+    { 1920, 1080, 30000, 1001, sps, sizeof sps, pps, sizeof pps },
+    { 640, 480, 15, 1, sps, sizeof sps, pps, sizeof pps },
   };
   const uvc_quirk_entry_t table[] = {
     { QUIRK_TEST_VID, QUIRK_TEST_PID, 0, 0, own, G_N_ELEMENTS (own) },
@@ -1290,51 +1295,102 @@ GST_START_TEST (test_quirks_builtin_header_lookup)
   const gsize n = G_N_ELEMENTS (table);
 
   const uvc_quirk_header_t *every =
-      quirks_builtin_header_in (NULL, 0, QUIRK_TEST_VID, QUIRK_TEST_PID, 1920, 1080);
+      quirks_builtin_header_in (NULL, 0, QUIRK_TEST_VID, QUIRK_TEST_PID, 1920, 1080, 30, 1);
   fail_unless (every != NULL && every->width == 1920 && every->height == 1080 &&
+      every->rate_num == 30 && every->rate_den == 1 &&
       every->sps_length == 31 && every->pps_length == 8);
-  fail_unless (quirks_builtin_header_in (NULL, 0, 0x9999, 0x0001, 3840, 2160) == NULL);
+  fail_unless (quirks_builtin_header_in (NULL, 0, 0x9999, 0x0001, 3840, 2160, 30, 1) == NULL);
 
   fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
-          1920, 1080) == &own[0]);
+          1920, 1080, 30, 1) == &own[0]);
   fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
-          640, 480) == &own[1]);
+          640, 480, 30, 1) == &own[1]);
   fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
-          1280, 720) == NULL);
+          1920, 1080, 25, 1) == &own[2]);
   fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
-          1080, 1920) == NULL);
-  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 1920, 1080) == every);
-  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 640, 480) == NULL);
-  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080) == every);
-  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 640, 480) == NULL);
+          1920, 1080, 30000, 1001) == &own[3]);
+  /* A size with entries, at a rate without one: not even the shared 30 fps entry. */
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          1920, 1080, 24, 1) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          640, 480, 25, 1) == NULL);
+  /* 7.5 fps has the numerator of 15 fps, and is another rate. */
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          640, 480, 15, 1) == &own[4]);
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          640, 480, 15, 2) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          1280, 720, 30, 1) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
+          1080, 1920, 30, 1) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 1920, 1080, 30, 1) == every);
+  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 1920, 1080, 25, 1) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222,
+          1920, 1080, 30000, 1001) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x1111, 0x2222, 640, 480, 30, 1) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080, 30, 1) == every);
+  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080, 25, 1) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 1920, 1080, 60, 1) == NULL);
+  fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001, 640, 480, 30, 1) == NULL);
 
   /* Sharing only the width or only the height with an entry is another size. */
   static const gint near[][2] = { {1920, 1200}, {1440, 1080}, {640, 360}, {800, 480} };
   for (gsize i = 0; i < G_N_ELEMENTS (near); i++) {
     fail_unless (quirks_builtin_header_in (table, n, QUIRK_TEST_VID, QUIRK_TEST_PID,
-            near[i][0], near[i][1]) == NULL, "row entry at %dx%d", near[i][0], near[i][1]);
+            near[i][0], near[i][1], 30, 1) == NULL, "row entry at %dx%d", near[i][0],
+        near[i][1]);
     fail_unless (quirks_builtin_header_in (table, n, 0x9999, 0x0001,
-            near[i][0], near[i][1]) == NULL, "shared entry at %dx%d", near[i][0], near[i][1]);
+            near[i][0], near[i][1], 30, 1) == NULL, "shared entry at %dx%d", near[i][0],
+        near[i][1]);
   }
 
-  /* The shipped table: the Pocket 3 has its own 4K entry and shares 1080p, nothing else. */
-  const uvc_quirk_header_t *osmo = uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 3840, 2160);
-  fail_unless (osmo != NULL && osmo != every && osmo->width == 3840 &&
-      osmo->height == 2160 && osmo->sps_length == 31 && osmo->pps_length == 8);
-  fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 1920, 1080) == every);
-  fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 1280, 720) == NULL);
-  fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, 720, 1280) == NULL);
-  fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 3840, 2160) == NULL);
+  /* The shipped table: the Pocket 3 has its own entry for each of the 13 modes it opens,
+   * every SPS a different one, the 1080p30 SPS and every PPS the shared bytes. */
+  static const gint pocket3[][3] = {
+    {1280, 720, 30}, {1280, 720, 25}, {1920, 1080, 30}, {1920, 1080, 25}, {1920, 1080, 24},
+    {720, 1280, 30}, {720, 1280, 25}, {1080, 1920, 30}, {1080, 1920, 25}, {1080, 1920, 24},
+    {3840, 2160, 30}, {3840, 2160, 25}, {3840, 2160, 24},
+  };
+  const uvc_quirk_header_t *found[G_N_ELEMENTS (pocket3)];
+  for (gsize i = 0; i < G_N_ELEMENTS (pocket3); i++) {
+    const gint w = pocket3[i][0], h = pocket3[i][1], fps = pocket3[i][2];
+    const uvc_quirk_header_t *e = found[i] = uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, w, h,
+        fps, 1);
+    fail_unless (e != NULL && e != every && e->width == w && e->height == h &&
+        e->rate_num == fps && e->rate_den == 1 && e->sps_length == 31 && e->pps_length == 8 &&
+        !memcmp (e->pps, every->pps, every->pps_length), "Pocket 3 at %dx%d and %d fps", w, h,
+        fps);
+    fail_unless ((w == 1920 && h == 1080 && fps == 30) ==
+        !memcmp (e->sps, every->sps, every->sps_length), "SPS at %dx%d and %d fps", w, h, fps);
+    for (gsize k = 0; k < i; k++)
+      fail_unless (memcmp (e->sps, found[k]->sps, e->sps_length) != 0,
+          "same SPS at %dx%d and %d fps as entry %zu", w, h, fps, k);
+  }
+  /* Rates the camera does not offer at a size, and the 4K rates the pixel-rate cap removes. */
+  static const gint unmatched[][4] = {
+    {1920, 1080, 60, 1}, {1920, 1080, 50, 1}, {1920, 1080, 30000, 1001}, {1280, 720, 24, 1},
+    {720, 1280, 24, 1}, {3840, 2160, 60, 1}, {3840, 2160, 50, 1}, {3840, 2160, 48, 1},
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS (unmatched); i++)
+    fail_unless (uvc_quirks_builtin_header (OSMO_VID, OSMO_PID, unmatched[i][0],
+            unmatched[i][1], unmatched[i][2], unmatched[i][3]) == NULL,
+        "Pocket 3 at %dx%d and %d/%d fps", unmatched[i][0], unmatched[i][1], unmatched[i][2],
+        unmatched[i][3]);
+  /* Another camera gets no Pocket 3 entry, and the shared one only at 1080p30. */
+  fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 3840, 2160, 30, 1) == NULL);
+  fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 1280, 720, 30, 1) == NULL);
+  fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 1920, 1080, 25, 1) == NULL);
+  fail_unless (uvc_quirks_builtin_header (0x9999, 0x0001, 1920, 1080, 30, 1) == every);
   /* One dimension of an entry, or an entry turned on its side. */
   static const gint shipped[][4] = {
     { OSMO_VID, OSMO_PID, 3840, 1600 }, { OSMO_VID, OSMO_PID, 4096, 2160 },
-    { OSMO_VID, OSMO_PID, 2160, 3840 }, { OSMO_VID, OSMO_PID, 1080, 1920 },
-    { OSMO_VID, OSMO_PID, 1920, 1200 }, { 0x9999, 0x0001, 1920, 1200 },
-    { 0x9999, 0x0001, 1440, 1080 }, { 0x9999, 0x0001, 1080, 1920 },
+    { OSMO_VID, OSMO_PID, 2160, 3840 }, { OSMO_VID, OSMO_PID, 1920, 1200 },
+    { 0x9999, 0x0001, 1920, 1200 }, { 0x9999, 0x0001, 1440, 1080 },
+    { 0x9999, 0x0001, 1080, 1920 },
   };
   for (gsize i = 0; i < G_N_ELEMENTS (shipped); i++)
     fail_unless (uvc_quirks_builtin_header ((guint16) shipped[i][0], (guint16) shipped[i][1],
-            shipped[i][2], shipped[i][3]) == NULL, "%04x:%04x at %dx%d", shipped[i][0],
+            shipped[i][2], shipped[i][3], 30, 1) == NULL, "%04x:%04x at %dx%d", shipped[i][0],
         shipped[i][1], shipped[i][2], shipped[i][3]);
 }
 

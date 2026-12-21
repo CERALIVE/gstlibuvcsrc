@@ -35,7 +35,7 @@ Keep all thirteen `clock_reset_` cases in CTest and the CI inventory guard.
 Keep all twelve `au_hevc_` cases in CTest and the CI inventory guard.
 Keep all four `nal_scan_` cases in both inventories.
 Keep all twenty-one `cache_publish_` cases in CTest and the CI inventory guard.
-Keep all eighteen `cache_session_` cases in both inventories.
+Keep all twenty-one `cache_session_` cases in both inventories.
 Keep all five `cache_load_` cases in both inventories.
 Keep all forty-six `live_headers_` cases in both inventories.
 Keep all fourteen `stream_control_` cases in both inventories.

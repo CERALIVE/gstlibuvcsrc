@@ -30,6 +30,50 @@
     "0023b1e2a25a930585adaebe97017159cd3207bac8cd589f48b08e0b1f5048e3"
 #define AU_1080 "pocket3-1080-au.h264", \
     "d29b9a5950b431bbeb57e4ab50a24b074f9d7ff126900ce803d0ae2ad6e95da0"
+#define INTERVAL_30 333333u
+#define INTERVAL_25 400000u
+#define INTERVAL_24 416666u
+
+/* The camera's first access unit in each of the 13 H.264 modes it opens, from the board
+ * captures of 2026-12-21 (firmware 01.06.10.04), cut where its encoder restarted: its SPS and
+ * PPS as sent, POCKET3_SETS bytes, then the first 64 bytes of the IDR behind them. */
+#define POCKET3_SETS 39
+typedef struct
+{
+  gint width, height;
+  guint32 interval;
+  guint fps;
+  const char *name, *sha256;
+} Pocket3Mode;
+
+static const Pocket3Mode pocket3_modes[] = {
+  {1280, 720, INTERVAL_30, 30, "pocket3-1280x720-30-au.h264",
+      "779fa5d3fc8c4f9a82a87f09d607f74b8bc15bc6a9b8411099e8dfa6c348e618"},
+  {1280, 720, INTERVAL_25, 25, "pocket3-1280x720-25-au.h264",
+      "d66b8c385fbf8921543bb0d11c169acef6d8184a2275be21d813dd850926b01a"},
+  {1920, 1080, INTERVAL_30, 30, "pocket3-1920x1080-30-au.h264",
+      "bb989a2841897a091b46eb4ebe016b21b019d8202386ff7eb8ac7b9a55699302"},
+  {1920, 1080, INTERVAL_25, 25, "pocket3-1920x1080-25-au.h264",
+      "10e68cd80d4cdff159d1bb7bc8e68ab5da39e6bf6b0cb12910ec25a11d3d1321"},
+  {1920, 1080, INTERVAL_24, 24, "pocket3-1920x1080-24-au.h264",
+      "11d03322baf2a40e4b3b87070a7ac579f099b4fc2ce5fda5e5c9141b054878f7"},
+  {720, 1280, INTERVAL_30, 30, "pocket3-720x1280-30-au.h264",
+      "087c104d7c1a0c3bb9a671732266f72c22b68454ca5907d61136b495e8895a6d"},
+  {720, 1280, INTERVAL_25, 25, "pocket3-720x1280-25-au.h264",
+      "31b41ac90f69708d25958db3bd18769b409ee88a1d4f364a0bf1ca8e69a55e15"},
+  {1080, 1920, INTERVAL_30, 30, "pocket3-1080x1920-30-au.h264",
+      "d578e38a17a2e56d0a319d35216734ff965e577f959df3008992233f91873241"},
+  {1080, 1920, INTERVAL_25, 25, "pocket3-1080x1920-25-au.h264",
+      "df4465c468d3d02ed2ed46fd07696c18a0c132de0e72a4ea6e3b0bf251236bcb"},
+  {1080, 1920, INTERVAL_24, 24, "pocket3-1080x1920-24-au.h264",
+      "ffaa8d3104b0a90f68fd91231002166133cebb7881814238f047cd85a3eab159"},
+  {3840, 2160, INTERVAL_30, 30, "pocket3-3840x2160-30-au.h264",
+      "a6176b5f2d9cbe3e57615edd104e0cf81cff541ab228c17c2e099d367a2e11d3"},
+  {3840, 2160, INTERVAL_25, 25, "pocket3-3840x2160-25-au.h264",
+      "6b35fbadf5f25a9153c29a1aad6ae53489beca8264fc8bdf1d9d70b1a9047cb9"},
+  {3840, 2160, INTERVAL_24, 24, "pocket3-3840x2160-24-au.h264",
+      "2c4f9b49bf2a53b9aa87b754596af0903bea12813bbee58656f68bba60196822"},
+};
 
 static GstLibuvcH264Src *self;
 static GstBaseSrc *src;
@@ -59,6 +103,7 @@ static void
 setup (void)
 {
   mock_uvc_reset ();
+  warnings = 0;
   mock_uvc_set_device_count (2);
   mock_uvc_set_device_descriptor (0, 1, 2, "CAM-A", 1, 7);
   mock_uvc_set_device_descriptor (1, 1, 2, "CAM-B", 1, 8);
@@ -94,22 +139,22 @@ count_warnings (GstDebugCategory * category, GstDebugLevel level,
     warnings++;
 }
 
-/* Device 0 streams width x height at 30 fps from now on, and warnings are counted. */
+/* Device 0 streams width x height at one frame interval from now on, and warnings are counted. */
 static void
-geometry (gint width, gint height)
+geometry (gint width, gint height, guint32 interval)
 {
   mock_uvc_set_format_mode (MOCK_UVC_FORMAT_CUSTOM_GEOMETRY);
-  mock_uvc_set_geometry (width, height, 333333);
+  mock_uvc_set_geometry (width, height, interval);
   gst_debug_set_active (TRUE);
   gst_debug_set_threshold_for_name ("libuvch264src", GST_LEVEL_WARNING);
   gst_debug_add_log_function (count_warnings, self, NULL);
 }
 
 static void
-pocket3 (gint width, gint height)
+pocket3 (gint width, gint height, guint32 interval)
 {
   mock_uvc_set_device_descriptor (0, 0x2ca3, 0x0023, "CAM-A", 1, 7);
-  geometry (width, height);
+  geometry (width, height, interval);
 }
 
 static GBytes *
@@ -123,6 +168,34 @@ fixture (const char *name, const char *sha256)
       (const guchar *) data, len);
   fail_unless (g_str_equal (sum, sha256), "%s is not the sealed fixture: %s", name, sum);
   return g_bytes_new_take (data, len);
+}
+
+static GBytes *
+pocket3_au (gint width, gint height, guint fps)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS (pocket3_modes); i++) {
+    const Pocket3Mode *m = &pocket3_modes[i];
+    if (m->width == width && m->height == height && m->fps == fps)
+      return fixture (m->name, m->sha256);
+  }
+  fail ("no Pocket 3 fixture at %dx%d and %u fps", width, height, fps);
+  return NULL;
+}
+
+/* The camera's SPS and PPS at the head of one of those access units. */
+static GBytes *
+sets_of (GBytes * au)
+{
+  return g_bytes_new_from_bytes (au, 0, POCKET3_SETS);
+}
+
+/* The IDR behind them, alone. */
+static GBytes *
+idr_of (GBytes * au)
+{
+  GBytes *idr = g_bytes_new_from_bytes (au, POCKET3_SETS, g_bytes_get_size (au) - POCKET3_SETS);
+  fail_unless (!memcmp (g_bytes_get_data (idr, NULL), "\0\0\0\1\x65", 5), "no IDR behind the sets");
+  return idr;
 }
 
 typedef struct
@@ -152,11 +225,11 @@ read_golomb (Bits * r)
   return (1u << zeros) - 1 + read_bits (r, zeros);
 }
 
-/* The picture size the SPS at the head of an access unit describes, read as a decoder
- * reads it (H.264 7.3.2.1.1). Only as much of the syntax as these High profile, 4:2:0,
- * progressive sets without scaling lists use; anything else fails the test. */
+/* The picture size and frame rate the SPS at the head of an access unit describes, read as
+ * a decoder reads it (H.264 7.3.2.1.1, E.1.1). Only as much of the syntax as these High
+ * profile, 4:2:0, progressive sets without scaling lists use; anything else fails the test. */
 static void
-sps_size (GBytes * au, guint * width, guint * height)
+sps_mode (GBytes * au, guint * width, guint * height, guint * fps)
 {
   gsize len = 0;
   const guint8 *p = g_bytes_get_data (au, &len);
@@ -195,6 +268,25 @@ sps_size (GBytes * au, guint * width, guint * height)
       crop[i] = read_golomb (&r);
   *width = mbs_wide * 16 - 2 * (crop[0] + crop[1]);
   *height = mbs_high * 16 - 2 * (crop[2] + crop[3]);
+  fail_unless (read_bits (&r, 1));      /* vui_parameters_present_flag */
+  if (read_bits (&r, 1) && read_bits (&r, 8) == 255)    /* aspect_ratio_info_present_flag */
+    read_bits (&r, 32);
+  if (read_bits (&r, 1))        /* overscan_info_present_flag */
+    read_bits (&r, 1);
+  if (read_bits (&r, 1)) {      /* video_signal_type_present_flag */
+    read_bits (&r, 4);
+    if (read_bits (&r, 1))      /* colour_description_present_flag */
+      read_bits (&r, 24);
+  }
+  if (read_bits (&r, 1)) {      /* chroma_loc_info_present_flag */
+    read_golomb (&r);
+    read_golomb (&r);
+  }
+  fail_unless (read_bits (&r, 1));      /* timing_info_present_flag */
+  guint units = read_bits (&r, 32), scale = read_bits (&r, 32);
+  fail_unless (units && scale % (2 * units) == 0, "time_scale %u, num_units_in_tick %u",
+      scale, units);
+  *fps = scale / (2 * units);
 }
 
 static void
@@ -489,15 +581,16 @@ GST_START_TEST (test_session_builtin_2160)
   /* Every open enumerates both cameras, one read each. Only negotiation adds a read. */
   const int cameras = 2;
   g_object_set (self, "index", "0", NULL);
-  pocket3 (3840, 2160);
+  pocket3 (3840, 2160, INTERVAL_30);
   start (AVC);
   fail_unless (mock_uvc_descriptor_open_count () == cameras + 1, "%d descriptor reads to start",
       mock_uvc_descriptor_open_count ());
   g_autoptr (GBytes) au = deliver (g_bytes_get_data (idr, NULL), g_bytes_get_size (idr));
-  guint width = 0, height = 0;
-  sps_size (au, &width, &height);
-  g_print ("SPS describes %ux%u\n", width, height);
-  fail_unless (width == 3840 && height == 2160, "SPS describes %ux%u", width, height);
+  guint width = 0, height = 0, fps = 0;
+  sps_mode (au, &width, &height, &fps);
+  g_print ("SPS describes %ux%u at %u fps\n", width, height, fps);
+  fail_unless (width == 3840 && height == 2160 && fps == 30, "SPS describes %ux%u at %u fps",
+      width, height, fps);
   expect_front (au, idr, sets);
   fail_unless (gst_libuvc_h264_src_reconnect (self));
   CHECK_FRONT (idr, sets);
@@ -515,22 +608,24 @@ GST_START_TEST (test_session_builtin_1080)
   g_autoptr (GBytes) idr = g_bytes_new_from_bytes (au, sizeof AVC_DEFAULTS - 1,
       g_bytes_get_size (au) - (sizeof AVC_DEFAULTS - 1));
   fail_unless (!memcmp (g_bytes_get_data (sets, NULL), AVC_DEFAULTS, sizeof AVC_DEFAULTS - 1));
-  pocket3 (1920, 1080);
+  pocket3 (1920, 1080, INTERVAL_30);
   start (AVC);
   g_autoptr (GBytes) first = check_front (idr, sets);
-  guint width = 0, height = 0;
-  sps_size (first, &width, &height);
-  fail_unless (width == 1920 && height == 1080, "SPS describes %ux%u", width, height);
+  guint width = 0, height = 0, fps = 0;
+  sps_mode (first, &width, &height, &fps);
+  fail_unless (width == 1920 && height == 1080 && fps == 30, "SPS describes %ux%u at %u fps",
+      width, height, fps);
   CHECK_FRONT (au, NULL);
   fail_unless (warnings == 0);
 }
 GST_END_TEST;
 
-/* No entry for the size: nothing in front, and one warning per start, not per reopen. */
+/* No entry for the size and rate: nothing in front, and one warning per start, not per reopen.
+ * The camera's 720p entries are at 30 and 25 fps, its 1080p ones at 30, 25 and 24 fps. */
 GST_START_TEST (test_session_builtin_unmatched)
 {
   g_autoptr (GBytes) idr = fixture (IDR_2160);
-  pocket3 (1280, 720);
+  pocket3 (1280, 720, INTERVAL_24);
   start (AVC);
   fail_unless (warnings == 1, "%u warnings after the start", warnings);
   CHECK_FRONT (idr, NULL);
@@ -542,25 +637,40 @@ GST_START_TEST (test_session_builtin_unmatched)
   start (AVC);
   CHECK_FRONT (idr, NULL);
   fail_unless (warnings == 2, "%u warnings after the second start", warnings);
+  klass->stop (src);
+  mock_uvc_set_geometry (1920, 1080, 200000);
+  start (AVC);
+  CHECK_FRONT (idr, NULL);
+  fail_unless (warnings == 3, "%u warnings at 1920x1080 and 50 fps", warnings);
 }
 GST_END_TEST;
 
-/* A camera without a row never gets the 1080p sets at another size, also not at one that
- * shares only the width or only the height with 1920x1080. */
+/* A camera without a row gets the shared 1080p sets only at 1920x1080 and 30 fps, which
+ * test_session_avc pins: never at another size, also not at one that shares only the width or
+ * only the height with 1920x1080, never at another rate, and never a Pocket 3 entry. */
 GST_START_TEST (test_session_builtin_other)
 {
-  static const gint sizes[][2] = { {3840, 2160}, {1920, 1200}, {1440, 1080} };
+  static const struct
+  {
+    gint width, height;
+    guint32 interval;
+  } modes[] = {
+    {3840, 2160, INTERVAL_30}, {1920, 1200, INTERVAL_30}, {1440, 1080, INTERVAL_30},
+    {1920, 1080, INTERVAL_25}, {1920, 1080, INTERVAL_24}, {1920, 1080, 333667},
+    {1920, 1080, 166666}, {1280, 720, INTERVAL_30}, {3840, 2160, INTERVAL_25},
+  };
   g_autoptr (GBytes) idr = fixture (IDR_2160);
-  geometry (sizes[0][0], sizes[0][1]);
-  for (guint i = 0; i < G_N_ELEMENTS (sizes); i++) {
+  geometry (modes[0].width, modes[0].height, modes[0].interval);
+  for (guint i = 0; i < G_N_ELEMENTS (modes); i++) {
     if (i) {
       klass->stop (src);
-      mock_uvc_set_geometry (sizes[i][0], sizes[i][1], 333333);
+      mock_uvc_set_geometry (modes[i].width, modes[i].height, modes[i].interval);
     }
     start (AVC);
-    g_print ("%dx%d\n", sizes[i][0], sizes[i][1]);
+    g_print ("%dx%d, frame interval %u\n", modes[i].width, modes[i].height, modes[i].interval);
     CHECK_FRONT (idr, NULL);
-    fail_unless (warnings == i + 1, "%u warnings at %dx%d", warnings, sizes[i][0], sizes[i][1]);
+    fail_unless (warnings == i + 1, "%u warnings at %dx%d, frame interval %u", warnings,
+        modes[i].width, modes[i].height, modes[i].interval);
   }
 }
 GST_END_TEST;
@@ -573,7 +683,7 @@ GST_START_TEST (test_session_builtin_live)
   g_autoptr (GBytes) update = after_sets (sets, idr);
   char path_2160[4096];
   fail_unless (spspps_build_path (path_2160, sizeof path_2160, home, A, 0, 3840, 2160) > 0);
-  pocket3 (3840, 2160);
+  pocket3 (3840, 2160, INTERVAL_30);
   start (AVC);
   CHECK_FRONT (update, NULL);
   CHECK_FRONT (idr, NULL);
@@ -602,7 +712,7 @@ GST_START_TEST (test_session_builtin_nocache)
   char path_2160[4096];
   fail_unless (spspps_build_path (path_2160, sizeof path_2160, home, A, 0, 3840, 2160) > 0);
   g_unsetenv ("HOME");
-  pocket3 (3840, 2160);
+  pocket3 (3840, 2160, INTERVAL_30);
   start (AVC);
   CHECK_FRONT (idr, table);
   CHECK_FRONT (update, NULL);
@@ -616,8 +726,8 @@ GST_START_TEST (test_session_builtin_nocache)
 }
 GST_END_TEST;
 
-/* A size without a table entry still gets a saved file in front, and a start that loads one
- * does not warn. No 720p capture exists, so the sets are made up. */
+/* A mode without a table entry still gets a saved file in front, and a start that loads one
+ * does not warn. The camera has no 720p mode at 24 fps, and the sets are made up. */
 GST_START_TEST (test_session_builtin_file)
 {
   g_autoptr (GBytes) sets = g_bytes_new_static (AVC_SETS, sizeof AVC_SETS - 1);
@@ -625,7 +735,7 @@ GST_START_TEST (test_session_builtin_file)
   g_autoptr (GBytes) update = after_sets (sets, idr);
   char path_720[4096];
   fail_unless (spspps_build_path (path_720, sizeof path_720, home, A, 0, 1280, 720) > 0);
-  pocket3 (1280, 720);
+  pocket3 (1280, 720, INTERVAL_24);
   start (AVC);
   fail_unless (warnings == 1, "%u warnings after a start without a file", warnings);
   CHECK_FRONT (update, NULL);
@@ -636,6 +746,87 @@ GST_START_TEST (test_session_builtin_file)
   CHECK_FRONT (idr, sets);
   fail_unless (warnings == 1, "%u warnings after a start with a saved file", warnings);
   fail_unless (unlink (path_720) == 0);
+}
+GST_END_TEST;
+
+/* Each mode the Pocket 3 opens, one per loop index: its own SPS and PPS for that size and rate
+ * go in front of the first IDR, the SPS reads back as that size and rate, and the camera's whole
+ * first access unit, sets included, then goes out as it was sent. */
+GST_START_TEST (test_session_builtin_modes)
+{
+  const Pocket3Mode *m = &pocket3_modes[__i__];
+  g_print ("%dx%d at %u fps\n", m->width, m->height, m->fps);
+  g_autoptr (GBytes) au = fixture (m->name, m->sha256);
+  g_autoptr (GBytes) sets = sets_of (au);
+  g_autoptr (GBytes) idr = idr_of (au);
+  pocket3 (m->width, m->height, m->interval);
+  start (AVC);
+  g_autoptr (GBytes) first = check_front (idr, sets);
+  guint width = 0, height = 0, fps = 0;
+  sps_mode (first, &width, &height, &fps);
+  fail_unless (width == (guint) m->width && height == (guint) m->height && fps == m->fps,
+      "SPS describes %ux%u at %u fps", width, height, fps);
+  CHECK_FRONT (au, NULL);
+  fail_unless (warnings == 0, "%u warnings", warnings);
+}
+GST_END_TEST;
+
+/* One size at its three rates, one start each: every start puts the sets of its own rate in
+ * front, and the 30 fps ones are the shared 1080p sets byte for byte. Sets the camera sends
+ * still win: at 24 fps it sends other ones, and a reopen puts those in front, not the table's. */
+GST_START_TEST (test_session_builtin_rate)
+{
+  static const guint32 intervals[] = { INTERVAL_30, INTERVAL_25, INTERVAL_24 };
+  static const guint rates[] = { 30, 25, 24 };
+  GBytes *aus[G_N_ELEMENTS (rates)];
+  pocket3 (1920, 1080, intervals[0]);
+  for (guint i = 0; i < G_N_ELEMENTS (rates); i++) {
+    aus[i] = pocket3_au (1920, 1080, rates[i]);
+    if (i) {
+      klass->stop (src);
+      mock_uvc_set_geometry (1920, 1080, intervals[i]);
+    }
+    start (AVC);
+    g_print ("1920x1080 at %u fps\n", rates[i]);
+    g_autoptr (GBytes) sets = sets_of (aus[i]);
+    g_autoptr (GBytes) idr = idr_of (aus[i]);
+    CHECK_FRONT (idr, sets);
+  }
+  fail_unless (!memcmp (g_bytes_get_data (aus[0], NULL), AVC_DEFAULTS, POCKET3_SETS));
+  g_autoptr (GBytes) idr = idr_of (aus[2]);
+  g_autoptr (GBytes) sent = sets_of (aus[1]);
+  CHECK_FRONT (aus[1], NULL);
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  CHECK_FRONT (idr, sent);
+  fail_unless (warnings == 0, "%u warnings", warnings);
+  for (guint i = 0; i < G_N_ELEMENTS (rates); i++)
+    g_bytes_unref (aus[i]);
+}
+GST_END_TEST;
+
+/* The camera answers another rate of the size than the one asked for, at the start and again at
+ * a reopen: each time the sets of the rate it then runs at go in front. */
+GST_START_TEST (test_session_builtin_answer)
+{
+  const char *modes = "1920x1080@333333,400000,416666";
+  g_autoptr (GBytes) au25 = pocket3_au (1920, 1080, 25);
+  g_autoptr (GBytes) au24 = pocket3_au (1920, 1080, 24);
+  g_autoptr (GBytes) sets25 = sets_of (au25);
+  g_autoptr (GBytes) idr25 = idr_of (au25);
+  g_autoptr (GBytes) sets24 = sets_of (au24);
+  g_autoptr (GBytes) idr24 = idr_of (au24);
+  pocket3 (1920, 1080, INTERVAL_30);
+  mock_uvc_set_camera (modes, INTERVAL_25, 0);
+  start (AVC);
+  fail_unless (self->negotiated_interval == INTERVAL_25, "the camera runs at %u",
+      self->negotiated_interval);
+  CHECK_FRONT (idr25, sets25);
+  mock_uvc_set_camera (modes, INTERVAL_24, 0);
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  fail_unless (self->negotiated_interval == INTERVAL_24, "the camera runs at %u",
+      self->negotiated_interval);
+  CHECK_FRONT (idr24, sets24);
+  fail_unless (warnings == 0, "%u warnings", warnings);
 }
 GST_END_TEST;
 
@@ -663,6 +854,9 @@ cache_session_suite (void)
   tcase_add_test (tc, test_session_builtin_live);
   tcase_add_test (tc, test_session_builtin_nocache);
   tcase_add_test (tc, test_session_builtin_file);
+  tcase_add_loop_test (tc, test_session_builtin_modes, 0, G_N_ELEMENTS (pocket3_modes));
+  tcase_add_test (tc, test_session_builtin_rate);
+  tcase_add_test (tc, test_session_builtin_answer);
   suite_add_tcase (suite, tc);
   return suite;
 }

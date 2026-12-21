@@ -435,11 +435,13 @@ static gboolean gst_libuvc_h264_src_device_ids(GstLibuvcH264Src *self,
 /* Run before starting the feeder. Compare the full selector even if it is
  * too long for disk caching. A same-key reopen keeps the latest live sets.
  * Otherwise H.264 holds the built-in header for this camera at exactly this
- * size, then a saved file replaces it. A start without either says so once. */
+ * size and rate, then a saved file replaces it. A start without either says so once. */
 static void prepare_headers(GstLibuvcH264Src *self, gboolean starting) {
   const guint16 vid = self->negotiated_vid, pid = self->negotiated_pid;
+  const gint num = self->negotiated_rate_num, den = self->negotiated_rate_den;
   const uvc_quirk_header_t *builtin = self->frame_format == UVC_FRAME_FORMAT_H264
-      ? uvc_quirks_builtin_header(vid, pid, self->negotiated_width, self->negotiated_height)
+      ? uvc_quirks_builtin_header(vid, pid, self->negotiated_width, self->negotiated_height,
+                                  num, den)
       : NULL;
 
   GST_OBJECT_LOCK(self);
@@ -462,8 +464,8 @@ static void prepare_headers(GstLibuvcH264Src *self, gboolean starting) {
   hold_builtin_headers(self, builtin);
   GST_OBJECT_UNLOCK(self);
   if (builtin)
-    GST_INFO_OBJECT(self, "Built-in H.264 header for %04x:%04x at %dx%d",
-                    vid, pid, builtin->width, builtin->height);
+    GST_INFO_OBJECT(self, "Built-in H.264 header for %04x:%04x at %dx%d, %d/%d fps",
+                    vid, pid, builtin->width, builtin->height, num, den);
 
   spspps_key_t key;
   spspps_key_snapshot(self, &key);
@@ -473,9 +475,10 @@ static void prepare_headers(GstLibuvcH264Src *self, gboolean starting) {
   gboolean none = self->frame_format == UVC_FRAME_FORMAT_H264 && self->sps_length == 0;
   GST_OBJECT_UNLOCK(self);
   if (starting && none)
-    GST_WARNING_OBJECT(self, "No built-in or saved H.264 header for %04x:%04x at %dx%d: "
-                       "no SPS/PPS goes in front of the pictures until the camera sends its own",
-                       vid, pid, self->negotiated_width, self->negotiated_height);
+    GST_WARNING_OBJECT(self, "No built-in or saved H.264 header for %04x:%04x at %dx%d, "
+                       "%d/%d fps: no SPS/PPS goes in front of the pictures until the camera "
+                       "sends its own", vid, pid, self->negotiated_width,
+                       self->negotiated_height, num, den);
 }
 
 /* Run before starting the feeder. Only the saved headers outlive the last stream. */
@@ -532,9 +535,9 @@ static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   g_mutex_init(&self->reconnect_lock);
   g_cond_init(&self->reconnect_cond);
 
-  /* No camera is open yet. Hold what every camera gets at 1920x1080, as always;
-   * prepare_headers() picks by camera and size before any stream starts. */
-  hold_builtin_headers(self, uvc_quirks_builtin_header(0, 0, 1920, 1080));
+  /* No camera is open yet. Hold what every camera gets at 1920x1080 and 30 fps, as
+   * always; prepare_headers() picks by camera, size and rate before any stream starts. */
+  hold_builtin_headers(self, uvc_quirks_builtin_header(0, 0, 1920, 1080, 30, 1));
 
   gst_base_src_set_live(GST_BASE_SRC(self), TRUE);
   gst_base_src_set_format(GST_BASE_SRC(self), GST_FORMAT_TIME);
@@ -1239,9 +1242,13 @@ static gboolean gst_libuvc_h264_src_publish_caps(GstLibuvcH264Src *self, GstCaps
   return FALSE;
 }
 
-static void gst_libuvc_h264_src_set_rate(GstLibuvcH264Src *self, guint32 interval) {
+/* `caps` are the published caps of that interval, which have a fixed rate. */
+static void gst_libuvc_h264_src_set_rate(GstLibuvcH264Src *self, guint32 interval,
+                                         GstCaps *caps) {
   self->negotiated_interval = interval;
   self->negotiated_framerate = (gint) (TICKS_PER_SECOND / interval);
+  gst_structure_get_fraction(gst_caps_get_structure(caps, 0), "framerate",
+                             &self->negotiated_rate_num, &self->negotiated_rate_den);
 }
 
 /* Check the answer of a camera that was asked again for the mode in force. A new rate
@@ -1270,11 +1277,11 @@ static gboolean gst_libuvc_h264_src_follow_answer(GstLibuvcH264Src *self,
   }
 
   gboolean accepted = gst_libuvc_h264_src_publish_caps(self, caps);
-  gst_caps_unref(caps);
   if (accepted) {
-    gst_libuvc_h264_src_set_rate(self, interval);
+    gst_libuvc_h264_src_set_rate(self, interval, caps);
     gst_element_post_message(GST_ELEMENT(self), gst_message_new_latency(GST_OBJECT(self)));
   }
+  gst_caps_unref(caps);
   return accepted;
 }
 
@@ -1479,7 +1486,7 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     self->negotiated_height = height;
     self->negotiated_vid = vid;
     self->negotiated_pid = pid;
-    gst_libuvc_h264_src_set_rate(self, interval);
+    gst_libuvc_h264_src_set_rate(self, interval, best_caps);
 
     GST_INFO_OBJECT(basesrc, "Negotiated caps: %" GST_PTR_FORMAT, best_caps);
 

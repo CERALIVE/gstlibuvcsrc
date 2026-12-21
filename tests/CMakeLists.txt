@@ -1142,7 +1142,7 @@ target_compile_definitions(test_cache_session PRIVATE
 set(_session_cases "")
 foreach(scenario avc hevc codec selector geometry reopen restart reload setter bus pending
                  builtin_2160 builtin_1080 builtin_unmatched builtin_other builtin_live
-                 builtin_nocache builtin_file)
+                 builtin_nocache builtin_file builtin_modes builtin_rate builtin_answer)
   list(APPEND _session_cases "cache_session_${scenario}:test_session_${scenario}")
 endforeach()
 add_gstcheck_multicase_test(test_cache_session "cache-session"
