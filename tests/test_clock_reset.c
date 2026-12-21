@@ -340,12 +340,13 @@ GST_END_TEST;
 GST_START_TEST (test_clock_reset_exhausted)
 {
   guint warnings = 0;
-  gst_test_clock_set_time (GST_TEST_CLOCK (original), LAST_START);
+  GstClockTime previous = LAST_START - __i__; /* equality for a pair at LAST_START - 1 */
+  gst_test_clock_set_time (GST_TEST_CLOCK (original), previous);
   SEND (IDR);
-  picture (0, LAST_START, sizeof (IDR) - 1);
+  picture (0, previous, sizeof (IDR) - 1);
   watch_warnings (&warnings);
   SEND (PAIR);
-  gst_test_clock_set_time (GST_TEST_CLOCK (original), LAST_START + 1000);
+  gst_test_clock_set_time (GST_TEST_CLOCK (original), previous + 1000);
   SEND (TRAIL);
   gst_debug_remove_log_function (count_warning);
   picture (1, 0, sizeof (IDR) - 1);
@@ -373,7 +374,7 @@ clock_reset_suite (void)
   tcase_add_test (tc, test_clock_reset_early);
   tcase_add_test (tc, test_clock_reset_range);
   tcase_add_test (tc, test_clock_reset_limit);
-  tcase_add_test (tc, test_clock_reset_exhausted);
+  tcase_add_loop_test (tc, test_clock_reset_exhausted, 0, 2);
   suite_add_tcase (s, tc);
   return s;
 }

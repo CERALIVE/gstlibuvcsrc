@@ -17,7 +17,8 @@ Twelve cases use crafted NAL units and a test clock. `trail` checks three pictur
 in one delivery and `aud` checks delimiter priority and cached header order.
 `gate` checks leading TRAIL_N and CRA pictures. `types` checks the other slice
 families before and after IDR. `short_idr` checks incomplete IDR input and
-`tails` checks that reserved units and short slices do not consume timestamps.
+`tails` checks that reserved units and short HEVC slices do not consume timestamps,
+including `00 00 01 00 00 01`. A short AVC non-IDR still consumes a timestamp.
 `gate3`, `gate4`, `time3` and `time4` cover terminal start codes before and
 after startup. `gate0` and `time0` do the same for trailing zero bytes.
 
@@ -43,7 +44,8 @@ in-flight pictures reach the next delivery after a flush. Only the test
 executable wraps clock reads, buffer allocation and queue pushes.
 `early` starts two nanoseconds before the base. `range` and `limit` check
 three pictures just beyond and exactly at the last usable start time.
-`exhausted` checks the reset when the previous picture leaves no room.
+`exhausted` checks the reset when the previous timestamp equals or exceeds
+the last possible start of a pair.
 
 ## Cache sessions
 
@@ -137,11 +139,15 @@ header ahead of the first picture and expects everything once and in order.
 and expects just one ladder. `sei` checks that one picture and 29 standalone
 SEIs all arrive but do not earn another reset.
 `deadline` spends a 400 ms reset budget in every wait and camera call in turn and
-counts what still starts afterwards. `default` and `zero` check the thirty
+counts what still starts afterwards. On the fork this includes a 500 ms exact
+interval request that succeeds or refuses the mode. At 3840x2160 and 60 fps,
+a slow camera name read must prevent stream start, and a slow accepted payload
+hint must prevent even the name read. `default` and `zero` check the thirty
 picture re-arm and recovery without a deadline. `stop` interrupts every wait and
 plays on: a camera left open gets three seconds for its picture without another
 start, and a closed one gives an error. `flush` starts and ends a flush inside the
-wait for the first picture. `held` does so while a unit without a picture is held
+wait for the first picture and during an ordinary reader wait. `lookup` also
+edits an exact bus selector before a reset. `held` flushes while a unit without a picture is held
 back, which must not turn up afterwards.
 `credit` flushes the picture itself, once found and once ready to hand on, and
 expects the same camera and count to go on. `late` brings it a microsecond before

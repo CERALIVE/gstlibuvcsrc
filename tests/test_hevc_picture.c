@@ -48,7 +48,7 @@ deliver (const char *data, gsize length)
 {
   /* Exact allocation puts the final header against the ASan redzone. */
   uvc_frame_t frame = { .data = g_malloc (length), .data_bytes = length,
-    .frame_format = UVC_FRAME_FORMAT_H265 };
+    .frame_format = src->frame_format };
   memcpy (frame.data, data, length);
   frame_callback (&frame, src);
   g_free (frame.data);
@@ -155,6 +155,12 @@ GST_START_TEST (test_au_hevc_tails)
   EXPECT ("\0\0\0\1\x02\1", 3, GST_CLOCK_TIME_NONE);
   SEND (TRAIL_R);
   EXPECT (TRAIL_R, 4, ARRIVAL + 1);
+  SEND ("\0\0\1\0\0\1");
+  EXPECT ("\0\0\1\0\0\1", 5, GST_CLOCK_TIME_NONE);
+  /* Unlike HEVC, AVC non-IDR units keep their historical timing. */
+  src->frame_format = UVC_FRAME_FORMAT_H264;
+  SEND ("\0\0\1\x41");
+  EXPECT ("\0\0\1\x41", 6, ARRIVAL + 2);
 }
 GST_END_TEST;
 

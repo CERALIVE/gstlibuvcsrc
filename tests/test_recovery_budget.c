@@ -14,7 +14,7 @@
 #define SEI "\0\0\1\6S"
 #define LADDER "1000 2000 4000 8000 16000 "
 
-typedef enum { LIST, OPEN, FORMAT, HINTED, START, NAME, CALLS } Call;
+typedef enum { LIST, OPEN, FORMAT, HINTED, START, NAME, EXACT, CALLS } Call;
 /* The nth such call since the reset takes 500 ms, then gives this answer. */
 typedef struct { Call call; gint nth; uvc_error_t error; } Slow;
 /* A unit the camera sends count times; a negative count never ends. */
@@ -159,6 +159,8 @@ CAMERA_CALL(LIST, uvc_find_devices, (uvc_context_t *c, uvc_device_t ***list, int
 CAMERA_CALL(OPEN, uvc_open, (uvc_device_t *d, uvc_device_handle_t **h), (d, h))
 CAMERA_CALL(FORMAT, uvc_get_stream_ctrl_format_size, (uvc_device_handle_t *h,
     uvc_stream_ctrl_t *c, enum uvc_frame_format f, int x, int y, int r), (h, c, f, x, y, r))
+CAMERA_CALL(EXACT, uvc_get_stream_ctrl_format_size_interval, (uvc_device_handle_t *h,
+    uvc_stream_ctrl_t *c, enum uvc_frame_format f, int x, int y, uint32_t r), (h, c, f, x, y, r))
 CAMERA_CALL(HINTED, uvc_probe_stream_ctrl, (uvc_device_handle_t *h, uvc_stream_ctrl_t *c), (h, c))
 CAMERA_CALL(START, uvc_start_streaming, (uvc_device_handle_t *h, uvc_stream_ctrl_t *c,
     uvc_frame_callback_t *cb, void *user, uint8_t flags), (h, c, cb, user, flags))
@@ -394,7 +396,7 @@ GST_END_TEST;
 #define POLLS "25 50 100 200 25 "
 static const struct {
   Slow slow;
-  gboolean gone, refuses, accepts_hint, wakes_late;
+  gboolean gone, refuses, accepts_hint, wakes_late, check_quirk;
   const gchar *delays;
   gint want[CALLS];
 } spent[] = {
@@ -410,13 +412,29 @@ static const struct {
   {{START, 1, 0}, .delays = "", .want = {1, 1, 2, 1, 1}},
   {.wakes_late = TRUE, .delays = "", .want = {1, 1, 2, 1, 1}},
   {.delays = "", .want = {1, 1, 2, 1, 1}},
+  /* At 4K60 a replacement camera may have a pixel cap. A slow descriptor
+   * read rules out start; a slow accepted hint rules out even that read. */
+  {{NAME, 1, 0}, .check_quirk = TRUE, .delays = "", .want = {1, 1, 1, [NAME] = 1}},
+  {{HINTED, 1, 0}, .check_quirk = TRUE, .accepts_hint = TRUE, .delays = "",
+      .want = {1, 1, 1, 1}},
+#ifdef HAVE_UVC_STREAM_CTRL_INTERVAL
+  {{EXACT, 1, 0}, .delays = "", .want = {1, 1, [EXACT] = 1}},
+  {{EXACT, 1, UVC_ERROR_INVALID_MODE}, .delays = "", .want = {1, 1, [EXACT] = 1}},
+#endif
 };
 
 GST_START_TEST(test_recovery_budget_deadline) {
   g_object_set(self, "reset-settle-max-ms", 400u, NULL);
   kind = spent[__i__].wakes_late;
+  if (spent[__i__].slow.call == EXACT)
+    mock_uvc_set_camera("1920x1080@399999-400000/10", 0, 0);
+  if (spent[__i__].check_quirk) {
+    mock_uvc_set_format_mode(MOCK_UVC_FORMAT_CUSTOM_GEOMETRY);
+    mock_uvc_set_geometry(3840, 2160, 166666);
+  }
   play(FALSE, FALSE, then_silent);
-  g_object_set(self, "max-payload", 32768u, NULL);
+  if (spent[__i__].slow.call != NAME)
+    g_object_set(self, "max-payload", 32768u, NULL);
   if (!spent[__i__].accepts_hint)
     mock_uvc_set_payload_mode(MOCK_UVC_PAYLOAD_REJECT);
   if (spent[__i__].gone)
@@ -425,6 +443,8 @@ GST_START_TEST(test_recovery_budget_deadline) {
     mock_uvc_set_open_fail_after(1);
   slow = spent[__i__].slow;
   lag = spent[__i__].wakes_late ? 490 * MS : 0;
+  if (spent[__i__].check_quirk)
+    g_print("4K60 deadline: slow %s\n", slow.call == NAME ? "quirk name" : "accepted hint");
   gives_up();
   fail_unless_equals_string(delays->str, spent[__i__].delays);
   for (gint i = 0; i < CALLS; i++)
@@ -510,6 +530,17 @@ GST_END_TEST;
 
 /* A flush that starts and ends inside the wait for the first picture. */
 GST_START_TEST(test_recovery_budget_flush) {
+  if (__i__ == 2) {
+    play(FALSE, FALSE, then_silent);
+    resume = TRUE;
+    stop_at = waits + 1;
+    fail_unless_equals_int(capture(1), GST_FLOW_FLUSHING);
+    fail_unless_equals_int(waits, stop_at);
+    gives(0, BYTES("\0\0\1\x65Q"), MS, 0, 1);
+    fail_unless_equals_int(capture(1), GST_FLOW_OK);
+    fail_unless_equals_string(out->str, "PQ");
+    return;
+  }
   kind = 1;
   resume = TRUE;
   play(FALSE, __i__, then_silent);
@@ -572,6 +603,20 @@ GST_END_TEST;
 /* Reading a camera's name opens it. Once the time is up no other name is read, and
  * a match that took too long is not opened. */
 GST_START_TEST(test_recovery_budget_lookup) {
+  if (__i__ == 6) {
+    mock_uvc_set_device_count(2);
+    mock_uvc_set_device_descriptor(0, 1, 2, "first", 1, 7);
+    mock_uvc_set_device_descriptor(1, 1, 2, "second", 1, 8);
+    g_object_set(self, "index", "bus:1:8", NULL);
+    kind = 1;
+    play(FALSE, FALSE, then_silent);
+    g_object_set(self, "index", "bus:1:7", NULL);
+    fail_unless_equals_int(capture(1), GST_FLOW_OK);
+    fail_unless_equals_int(resets, 1);
+    fail_unless_equals_int(mock_uvc_opened_device_index(), 1);
+    fail_unless_equals_string(self->opened_index, "bus:1:8");
+    return;
+  }
   gint names = __i__ / 2;
   mock_uvc_set_device_count(2);
   mock_uvc_set_device_descriptor(0, 0x1234, 1, "first", 1, 1);
@@ -765,11 +810,11 @@ static Suite *recovery_budget_suite(void) {
   tcase_add_loop_test(tc, test_recovery_budget_default, 0, 2);
   tcase_add_test(tc, test_recovery_budget_zero);
   tcase_add_loop_test(tc, test_recovery_budget_stop, 0, 13);
-  tcase_add_loop_test(tc, test_recovery_budget_flush, 0, 2);
+  tcase_add_loop_test(tc, test_recovery_budget_flush, 0, 3);
   tcase_add_loop_test(tc, test_recovery_budget_held, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_credit, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_late, 0, 2);
-  tcase_add_loop_test(tc, test_recovery_budget_lookup, 0, 6);
+  tcase_add_loop_test(tc, test_recovery_budget_lookup, 0, 7);
   tcase_add_loop_test(tc, test_recovery_budget_wait, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_resumed, 0, 2);
   tcase_add_test(tc, test_recovery_budget_reset_noise);
