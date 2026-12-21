@@ -74,8 +74,12 @@ gstlibuvcsrc/
 
 > `libuvc/` is not vendored in-tree.
 > `scripts/build-libuvc.sh` clones the CeraLive fork at the hardened SHA
-> (`6143e9b` on `main`, PR #17). It retains exact frame intervals, event thread
-> restart on reopen and the `f3eda76` teardown fix.
+> (`e6620fa` on `main`, PR #19 on top of PR #18; the library source equals
+> PR #18's merge, and PR #19 only lengthens one test's time limit). It also
+> offers an opt-in lost-stream notice:
+> a stream started with `UVC_STREAM_NOTIFY_LOSS` calls the frame callback once
+> with a NULL frame when the stream is lost. It retains exact frame intervals,
+> event thread restart on reopen and the `f3eda76` teardown fix.
 > This pin also includes libuvc PRs #8, #9 and #10, so by default libuvc starts
 > a small helper process that returns the camera to the kernel driver if the capture process is killed.
 > Docker and CMake use the same build script.

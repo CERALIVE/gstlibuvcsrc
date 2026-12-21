@@ -14,7 +14,7 @@
 #      to delegate to the script (i.e. NOT carry a second, drift-prone SHA).
 #
 #   2. CAPABILITY PRESENCE: the fork at the pinned SHA is MISSING any of the
-#      four CeraLive capabilities checked here. The CeraLive/libuvc fork
+#      five CeraLive capabilities checked here. The CeraLive/libuvc fork
 #      is a HARD DIVERGENCE (ADR: upstream-sync NONE), so this is a
 #      capability-PRESENCE check, NOT an upstream-drift check:
 #        a. UVC_FRAME_FORMAT_H265            in include/  (H.265 format enum)
@@ -22,6 +22,7 @@
 #        c. LIBUVC_AUTO_DETACH_KERNEL_DRIVER in CMakeLists.txt (configurable
 #                                                          auto-detach option)
 #        d. uvc_get_stream_ctrl_format_size_interval in public header and source
+#        e. UVC_STREAM_NOTIFY_LOSS (0x02)    in public header and source
 #
 # The fork is PUBLIC (ADR: fork-visibility PUBLIC) — the clone uses NO
 # credentials, deploy keys, or tokens. A failure to clone without auth is itself
@@ -203,9 +204,18 @@ else
 	bad "MISSING capability: uvc_get_stream_ctrl_format_size_interval in header or source"
 fi
 
+# 2e. The element starts every stream with this flag, so its value is part of the contract.
+notice='^#define[[:space:]]+UVC_STREAM_NOTIFY_LOSS[[:space:]]+0x02([[:space:]]|$)'
+if grep -Eq "$notice" "${WORK}/include/libuvc/libuvc.h" &&
+   grep -q 'UVC_STREAM_NOTIFY_LOSS' "${WORK}/src/stream.c"; then
+	ok "capability: UVC_STREAM_NOTIFY_LOSS (0x02) in header and source"
+else
+	bad "MISSING capability: UVC_STREAM_NOTIFY_LOSS (0x02) in header or source"
+fi
+
 # --- Summary ----------------------------------------------------------------
 if [ "${fail_count}" -eq 0 ]; then
-	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 4 capabilities) ==="
+	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 5 capabilities) ==="
 	exit 0
 else
 	log "=== SUMMARY: ${fail_count} CHECK(S) FAILED ==="

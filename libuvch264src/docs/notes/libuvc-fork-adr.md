@@ -41,18 +41,33 @@ Do not use upstream `main` or re-tag from a later upstream commit. The fork base
 ## Fork URL
 
 > **CURRENT PIN (authoritative):** the build pins the fork at `main` commit
-> `6143e9b` (libuvc PR #17). `scripts/check-libuvc-fork.sh` checks
+> `e6620fa` (libuvc PR #19 on top of PR #18). `scripts/check-libuvc-fork.sh` checks
 > the two full commit IDs below against the build script.
 
 - **Current release tag:** None used. The build fetches the commit, not a tag or branch.
-- **Tag/HEAD commit SHA:** `6143e9b3c593bc42e7420ca8a684aac45f68de1f`
+- **Tag/HEAD commit SHA:** `e6620fa0ba59caa74c21aa180eab0b2b21adaf2b`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b` — confirmed ancestor of HEAD.
-- **Supersedes:** `ee71eb082e942a0b89282f112494d312aa2aa194` (PR #16), its first parent.
+- **Supersedes:** `6143e9b3c593bc42e7420ca8a684aac45f68de1f` (PR #17), an ancestor.
 
-**Why this pin moved.** PR #17 notifies polling callers when a running stream
-loses its last transfer. The plugin uses callbacks rather than polling.
+**Why this pin moved.** PR #18 lets a frame callback learn that its stream is
+lost. A stream started with `UVC_STREAM_NOTIFY_LOSS` (0x02) also calls the
+callback once with a NULL frame, on its usual thread, when a poll would report
+the loss: the byte limit, eight stalled requests in a row or the end of the last
+transfer. Reports not yet delivered can merge into one, and stopping or
+restarting the stream drops them. Flags 0 and 1 still deliver only frames. The
+same PR orders retries and polls with Stop, refuses a negative whole frame rate,
+returns the claim error from `uvc_get_stream_ctrl_format_size()`, reads
+descriptors by interface number and within their length, and refuses unusual
+descriptors instead of crashing. The fork's `CHANGELOG.ceralive.md` has the details.
 
-**Earlier fixes retained.** Whole frames per second cannot distinguish 30000/1001
+**The library source equals PR #18's merge, `c948821`.** PR #19 changes only
+one test's time limit: `libuvc.frame.cost_bulk`, a CPU-bound sweep, reached its
+5 s CTest limit under UndefinedBehaviorSanitizer on `main` at `c948821` (Actions
+run 50807451307), so it now has 60 s. `src/` and `include/` are identical, and
+every CI job passed at `e6620fa` (Actions run 50815277895).
+
+**Earlier fixes retained.** PR #17 notifies polling callers when a running
+stream loses its last transfer. Whole frames per second cannot distinguish 30000/1001
 from 30 reliably. `uvc_get_stream_ctrl_format_size_interval()` lets the plugin
 request the advertised interval and check the reply. The fork also clears the
 previous event thread's stop flag before restarting it on a reused context.
@@ -64,7 +79,7 @@ a small helper process that returns the camera to the kernel driver if the captu
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        6143e9b3c593bc42e7420ca8a684aac45f68de1f
+GIT_TAG        e6620fa0ba59caa74c21aa180eab0b2b21adaf2b
 ```
 
 ### Historical pin: `ceralive-v0.0.7.9`
@@ -249,7 +264,7 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 
 1. **SHA pinning:** The fork's default branch HEAD must be pinned in build files by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
-3. **Required API:** The pin guard must reject a matching pin without exact intervals.
+3. **Required API:** The pin guard must reject a matching pin without exact intervals or the lost-stream notice.
 4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.
 5. **Test suite green:** All existing ctest targets must pass against the fork-sourced libuvc, including sanitizer variants.
 
