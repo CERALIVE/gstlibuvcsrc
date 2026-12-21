@@ -34,6 +34,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <semaphore.h>
+#include <stdlib.h>
 #include <string.h>
 #include <signal.h>
 #include <stdint.h>
@@ -594,7 +595,9 @@ __wrap_listen (int fd, int backlog)
     errno = EIO;
     return -1;
   }
-  listener = fd;
+  /* take_path also listens. Keep the element's fd, not its replacement. */
+  if (listener < 0)
+    listener = fd;
   return __real_listen (fd, backlog);
 }
 
@@ -920,6 +923,7 @@ GST_END_TEST;
 GST_START_TEST (test_socket_release)
 {
   const char *scenario = g_getenv ("SOCKET_CASE");
+  listener = -1;
   gboolean replaced = g_str_equal (scenario, "replaced");
   gboolean unknown = g_str_equal (scenario, "lstat");
   gchar *path = IN_RUNTIME_DIR ("ptz");
@@ -969,6 +973,8 @@ check_bind_directory (gboolean relative)
   gboolean started = ready && pause_element (bin);
   change_dir_after_bind = NULL;
   g_autofree gchar *published = socket_path (camera);
+  /* getcwd resolves symlinks in TMPDIR only for the relative request. */
+  g_autofree gchar *expected = relative ? realpath (ours, NULL) : g_strdup (ours);
   struct stat st;
   gboolean both = started && changed_dir && answers (ours) && answers (other);
   gboolean private = stat (ours, &st) == 0 && (st.st_mode & 0777) == 0600;
@@ -987,7 +993,7 @@ check_bind_directory (gboolean relative)
     g_unlink (ours);
   gboolean clean = g_rmdir (a) == 0 && g_rmdir (b) == 0;
   return both && private && untouched && kept && removed && clean
-      && g_strcmp0 (published, ours) == 0;
+      && expected != NULL && g_strcmp0 (published, expected) == 0;
 }
 
 /* The properties describe the next start. Neither a disabled socket nor an edit

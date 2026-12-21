@@ -222,8 +222,9 @@ after it. The `occupied_` cases give an explicit path that already belongs to a
 `live` or not yet listening (`prelisten`) socket, a `stale` socket, a `file` or
 a `symlink`. The `release_` cases run stop after somebody else took the name,
 either while serving (`replaced`) or after `chmod`, `listen` or `lstat` failed
-behind bind. `replaced` also checks that the listener stays open through the
-ownership check. `configuration` edits the path during start, service and stop.
+behind bind. `replaced` checks that the element's original listener is still
+open when stop inspects the replacement socket's ownership.
+`configuration` edits the path during start, service and stop.
 It also changes directory immediately after a real bind, before the first
 identity check, and verifies both listeners for absolute and relative names.
 `runtime_dir` covers an unset, empty and relative runtime directory.

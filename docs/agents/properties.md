@@ -47,8 +47,9 @@ The `<seq>` counter is per-process-atomic, so two instances in the same process 
 An explicit path is tried once. If anything already exists there, the element logs a warning, leaves it alone and runs without the socket. It never picks another path, and it never clears a leftover at a fixed path. Whoever owns the path must remove it.
 
 A relative path uses the working directory at start. The element binds and reports
-the resulting absolute path until stop. If the directory cannot be read or the
-absolute name is too long, it continues capture without binding.
+the resulting absolute path until stop. If the working directory no longer
+exists or the resulting absolute path exceeds 107 bytes, capture continues
+without binding.
 
 Read this property back after `PAUSED` to discover the resolved path. While the socket is running the property reports the path in use, even if the property has been set again. The new value applies to the next start. When no socket is running it reports the configured value, so reading back an explicit path does not prove that the bind succeeded.
 
