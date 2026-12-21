@@ -616,6 +616,29 @@ GST_START_TEST (test_session_builtin_nocache)
 }
 GST_END_TEST;
 
+/* A size without a table entry still gets a saved file in front, and a start that loads one
+ * does not warn. No 720p capture exists, so the sets are made up. */
+GST_START_TEST (test_session_builtin_file)
+{
+  g_autoptr (GBytes) sets = g_bytes_new_static (AVC_SETS, sizeof AVC_SETS - 1);
+  g_autoptr (GBytes) idr = g_bytes_new_static (AVC_IDR, sizeof AVC_IDR - 1);
+  g_autoptr (GBytes) update = after_sets (sets, idr);
+  char path_720[4096];
+  fail_unless (spspps_build_path (path_720, sizeof path_720, home, A, 0, 1280, 720) > 0);
+  pocket3 (1280, 720);
+  start (AVC);
+  fail_unless (warnings == 1, "%u warnings after a start without a file", warnings);
+  CHECK_FRONT (update, NULL);
+  fail_unless (access (path_720, F_OK) == 0, "the camera's sets were not saved");
+  klass->stop (src);
+  g_clear_pointer (&self->header_index, g_free);        /* read the file like a new process */
+  start (AVC);
+  CHECK_FRONT (idr, sets);
+  fail_unless (warnings == 1, "%u warnings after a start with a saved file", warnings);
+  fail_unless (unlink (path_720) == 0);
+}
+GST_END_TEST;
+
 static Suite *
 cache_session_suite (void)
 {
@@ -639,6 +662,7 @@ cache_session_suite (void)
   tcase_add_test (tc, test_session_builtin_other);
   tcase_add_test (tc, test_session_builtin_live);
   tcase_add_test (tc, test_session_builtin_nocache);
+  tcase_add_test (tc, test_session_builtin_file);
   suite_add_tcase (suite, tc);
   return suite;
 }
