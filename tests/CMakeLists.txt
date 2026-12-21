@@ -1633,6 +1633,7 @@ set(_recovery_budget_cases
   "recovery_budget_lookup:test_recovery_budget_lookup"
   "recovery_budget_wait:test_recovery_budget_wait"
   "recovery_budget_resumed:test_recovery_budget_resumed"
+  "recovery_budget_reset_noise:test_recovery_budget_reset_noise"
   "recovery_budget_delivery:test_recovery_budget_delivery"
   "recovery_budget_edge:test_recovery_budget_edge"
   "recovery_budget_forced:test_recovery_budget_forced"

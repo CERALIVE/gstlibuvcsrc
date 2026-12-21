@@ -146,7 +146,11 @@ expects the same camera and count to go on. `late` brings it a microsecond befor
 the five seconds end and then at the end. `lookup` spends the reset budget while
 searching and expects no further camera to be read or opened. `wait` makes looking
 at the clock take time and expects no wait past the end. `resumed` plays on after a
-pause with a camera that sends units but no picture, or one too late. `delivery`
+pause with a camera that sends units but no picture, or one too late.
+`reset_noise` checks that the same traffic cannot extend either of two
+one-second reopens after a reset. These searches and the empty AVC IDRs in
+`junk` use queued inputs so the IDR gate cannot hide them from recovery.
+`delivery`
 pauses during either look at the first picture. `edge` brings a picture just before a
 reset reopen's second ends and gets to it late. `forced` starts again without a stop
 and without time to poll, and expects one search. `log` lets a log line take the last

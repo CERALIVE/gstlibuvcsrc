@@ -31,6 +31,7 @@ static gint64 each_look;        /* what looking at the clock costs */
 static gint flush_on, looks;    /* interrupt behind a search with this answer, after */
                                 /* that many others */
 static gint waits, stop_at;     /* stop_at interrupts that wait */
+static gint nonpictures;        /* units the recovery search actually rejected */
 static gboolean resume, armed;  /* the interruption is already over; slow applies */
 static gint calls[CALLS], late, resets, starts;
 static Slow slow;
@@ -102,6 +103,8 @@ gpointer __wrap_g_async_queue_timeout_pop(GAsyncQueue *queue, guint64 timeout) {
 gboolean __real_buffer_has_picture(enum uvc_frame_format format, GstBuffer *buffer);
 gboolean __wrap_buffer_has_picture(enum uvc_frame_format format, GstBuffer *buffer) {
   gboolean found = __real_buffer_has_picture(format, buffer);
+  if (!found)
+    nonpictures++;
   if (found == flush_on && looks-- == 0) {
     flush_on = -1;
     klass->unlock(src);
@@ -118,8 +121,8 @@ static void gives(guint slot, const gchar *bytes, gsize len, gint64 after, gint6
 
 /* Exercise queue ordering and flushes independently of the first-IDR gate,
  * which now withholds both the empty IDR and any SEI behind it. */
-static void queued_header(guint slot, const gchar *bytes, gsize len, gint64 after) {
-  gives(slot, bytes, len, after, 0, 1);
+static void queued_header(guint slot, const gchar *bytes, gsize len, gint64 after, gint64 every) {
+  gives(slot, bytes, len, after, every, every ? -1 : 1);
   feed[slot].queued = TRUE;
 }
 
@@ -188,6 +191,7 @@ static void setup(void) {
   now = 1000 * SEC;
   deadline = stopped = each_call = lag = each_look = 0;
   flush_on = -1;
+  nonpictures = 0;
   waits = stop_at = late = resets = starts = kind = looks = 0;
   resume = armed = FALSE;
   slow = (Slow) {0};
@@ -292,19 +296,24 @@ GST_START_TEST(test_recovery_budget_ladder) {
 }
 GST_END_TEST;
 
-static const struct { gboolean hevc; const gchar *bytes; gsize len; } junk[] = {
+static const struct { gboolean hevc; const gchar *bytes; gsize len; gboolean queued; } junk[] = {
   {FALSE, BYTES("\0\0\1\x67\x42\0\0\1\x68\x42")}, /* parameter sets */
   {FALSE, BYTES("\0\0\1\x41X")},                  /* a picture before any key picture */
   {FALSE, BYTES("noise")},
   {FALSE, BYTES("")},
-  {FALSE, BYTES("\0\0\1\x65")},                   /* a key picture without its slice data */
-  {FALSE, BYTES("\0\0\1\x65\0\0\0")},             /* the same, padded */
+  {FALSE, BYTES("\0\0\1\x65"), TRUE},              /* a key picture without its slice data */
+  {FALSE, BYTES("\0\0\1\x65\0\0\0"), TRUE},        /* the same, padded */
   {TRUE, BYTES("\0\0\1\x40\1\xa1\0\0\1\x42\1\xa2\0\0\1\x44\1\xa3")},
   {TRUE, BYTES("\0\0\1\2\1X")},
   {TRUE, BYTES("\0\0\1\x28\1")},
 };
 
 static void only_junk(void) {
+  if (junk[kind].queued) {
+    queued_header(0, junk[kind].bytes, junk[kind].len, 10 * MS, 0);
+    queued_header(1, BYTES(SEI), 20 * MS, 20 * MS);
+    return;
+  }
   gives(0, junk[kind].bytes, junk[kind].len, 10 * MS, 0, 1);
   if (!hevc)
     gives(1, BYTES(SEI), 20 * MS, 20 * MS, -1);
@@ -315,6 +324,8 @@ GST_START_TEST(test_recovery_budget_junk) {
   kind = __i__ / 2;
   play(junk[kind].hevc, reconnect, only_junk);
   gives_up();
+  if (junk[kind].queued)
+    fail_unless(nonpictures >= 2);
   fail_unless_equals_string(delays->str, reconnect ? LADDER : "");
   fail_unless_equals_int(mock_uvc_open_count(), reconnect ? 6 : 9);
   fail_unless_equals_int(resets, !reconnect);
@@ -360,8 +371,8 @@ static void picture_behind_junk(void) {
   memset(refused_header, 'x', sizeof refused_header);
   memcpy(refused_header, "\0\0\1\x67", 4);
   memcpy(refused_header + sizeof refused_header - 5, "\0\0\1\x65P", 5);
-  queued_header(0, BYTES("\0\0\1\x65"), 10 * MS);
-  queued_header(1, BYTES(SEI), 20 * MS);
+  queued_header(0, BYTES("\0\0\1\x65"), 10 * MS, 0);
+  queued_header(1, BYTES(SEI), 20 * MS, 0);
   gives(2, refused_header, sizeof refused_header, 30 * MS, 0, 1);
   gives(3, BYTES("\0\0\1\x41Q"), 63 * MS, 0, 1);
 }
@@ -591,6 +602,23 @@ GST_START_TEST(test_recovery_budget_wait) {
 }
 GST_END_TEST;
 
+static void queued_noise(void) {
+  queued_header(0, BYTES("\0\0\1\x65"), 100 * MS, 500 * MS);
+  queued_header(1, BYTES(SEI), 200 * MS, 500 * MS);
+}
+
+GST_START_TEST(test_recovery_budget_reset_noise) {
+  g_object_set(self, "reset-settle-max-ms", 2000u, NULL);
+  play(FALSE, FALSE, queued_noise);
+  gives_up();
+  fail_unless_equals_int(resets, 1);
+  fail_unless_equals_int(starts, 3); /* initial start and two one-second windows */
+  fail_unless_equals_int(nonpictures, 8);
+  fail_unless_equals_int64(now, deadline);
+  fail_unless_equals_string(out->str, "P");
+}
+GST_END_TEST;
+
 /* Played again after a pause in its first window, a reopened camera owes a picture
  * within five seconds. Other units do not put that off, and one at the end is late. */
 GST_START_TEST(test_recovery_budget_resumed) {
@@ -602,10 +630,11 @@ GST_START_TEST(test_recovery_budget_resumed) {
   if (__i__) {
     gives(0, BYTES("\0\0\1\x65P"), 5 * SEC, 0, 1);
   } else {
-    gives(0, BYTES("\0\0\1\x65"), 100 * MS, 500 * MS, -1);
-    gives(1, BYTES(SEI), 200 * MS, 500 * MS, -1);
+    queued_noise();
   }
   gives_up();
+  if (!__i__)
+    fail_unless_equals_int(nonpictures, 20);
   fail_unless_equals_string(delays->str, LADDER);
   fail_unless_equals_int64(now - began, (5 + 31 + 5 * 5) * SEC);
   fail_unless_equals_string(out->str, "P");
@@ -630,7 +659,7 @@ GST_END_TEST;
 
 static void at_the_last_moment(void) {
   if (kind)
-    queued_header(0, BYTES("\0\0\1\x65"), 998 * MS);
+    queued_header(0, BYTES("\0\0\1\x65"), 998 * MS, 0);
   gives(1, BYTES("\0\0\1\x65P"), 999 * MS, 0, 1);
 }
 
@@ -743,6 +772,7 @@ static Suite *recovery_budget_suite(void) {
   tcase_add_loop_test(tc, test_recovery_budget_lookup, 0, 6);
   tcase_add_loop_test(tc, test_recovery_budget_wait, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_resumed, 0, 2);
+  tcase_add_test(tc, test_recovery_budget_reset_noise);
   tcase_add_loop_test(tc, test_recovery_budget_delivery, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_edge, 0, 2);
   tcase_add_test(tc, test_recovery_budget_forced);

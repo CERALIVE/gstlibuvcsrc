@@ -92,13 +92,12 @@ struct _GstLibuvcH264Src {
    * every control transfer, yet delivering no payload on the streaming endpoint.
    * Close/reopen and a kernel-driver reattach both leave it wedged; only a port
    * reset clears it. Armed in start(), consumed once per silence episode, and
-   * re-armed whenever a real frame arrives (so a later wedge is recoverable too).
+   * re-armed once the configured number of pictures has been delivered.
    * See gst_libuvc_h264_src_reset_silent_device(). */
   gboolean reset_recovery_used;
-  /* Frames delivered since the last port reset. The one-shot above is re-armed
-   * only once the device has PROVEN it recovered (RESET_RECOVERY_REARM_FRAMES),
-   * never on the first frame back: a device that emits one frame and re-wedges
-   * would otherwise re-arm every cycle and reset the port forever. */
+  /* Pictures delivered since the last port reset, counted until re-arm.
+   * The default threshold keeps a device that re-wedges after one picture
+   * from resetting the port forever. */
   guint frames_since_reset;
   /* Interruptible reconnect backoff (Task 7). The backoff between retries parks
    * in g_cond_wait_until() on reconnect_cond; unlock() sets flushing and

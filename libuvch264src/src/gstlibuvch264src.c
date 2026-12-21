@@ -334,12 +334,10 @@ static void gst_libuvc_h264_src_class_init(GstLibuvcH264SrcClass *klass) {
                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
   g_object_class_install_property(gobject_class, PROP_RESET_REARM_FRAMES,
-    g_param_spec_uint("reset-rearm-frames", "Reset re-arm frames",
-                      "Frames the device must deliver after a recovery before "
-                      "the one-shot port reset re-arms for a LATER wedge. "
-                      "Re-arming on the first frame back would let a device "
-                      "that emits one frame and immediately re-wedges reset "
-                      "the port forever.",
+    g_param_spec_uint("reset-rearm-frames", "Reset re-arm pictures",
+                      "Pictures the device must deliver after recovery before "
+                      "the one-shot port reset re-arms for a later wedge. "
+                      "Buffers without slice data do not count.",
                       RESET_REARM_FRAMES_MIN, RESET_REARM_FRAMES_MAX,
                        RESET_REARM_FRAMES_DEFAULT,
                        G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));

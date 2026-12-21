@@ -249,7 +249,7 @@ jobs:
               if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
                   "GST_CHECKS=test_" + name in p["value"] for p in tests[0]["properties"]):
                   sys.exit("Missing stream control case: " + name)
-          for case in "ladder junk order empty_idr sei deadline default zero stop flush held credit late lookup wait resumed delivery edge forced log success".split():
+          for case in "ladder junk order empty_idr sei deadline default zero stop flush held credit late lookup wait resumed reset_noise delivery edge forced log success".split():
               name = "recovery_budget_" + case
               tests = [t for t in inventory if t["name"] == name]
               if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
