@@ -53,6 +53,8 @@ The eleven cases use mock opens and real negotiation and callback code.
 and `geometry` change keys with a missing file or just a VPS. `geometry` then goes
 back to both sizes, and each must get the whole file saved for it. `reopen` and
 `restart` check that live headers survive a missing or replaced disk file.
+`geometry` changes width and height independently. `restart` also checks
+that a file appearing after a miss is used on the next start.
 `reload` switches to a second camera with its own file. `setter`, `bus` and
 `pending` edit the selector before negotiation, before exact-bus recovery
 and during legacy reconnect backoff. They check which file gets written.
@@ -255,6 +257,12 @@ writer finish, then checks both complete replacements at a 255-byte filename.
 without changing the working directory. `root` checks `/`, repeated slashes and
 dot components that resolve to root. It intercepts filesystem calls before they
 can reach root and expects one warning per source across reads and saves.
+`root_link` and `parent` distinguish a symlink to root from a usable path with `..`.
+`limits` checks a 256-byte selector and filename separately. `partial` checks
+that a missing VPS costs no warning. `snapshot` changes the PPS during a write.
+`retry` advances a test clock after a short write. `symlink` protects an existing
+link and `orphan` distinguishes private abandoned files from other files.
+`atomic` also runs cleanup during a write. File wrappers check the object lock.
 These mock tests check advancing frame
 offsets, warning counts and cleanup without a camera or elevated privileges.
 

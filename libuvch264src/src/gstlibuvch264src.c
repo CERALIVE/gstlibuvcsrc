@@ -411,7 +411,7 @@ static void restore_h264_defaults(GstLibuvcH264Src *self) {
  * too long for disk caching. A same-key reopen keeps the latest live sets. */
 static void prepare_headers(GstLibuvcH264Src *self) {
   GST_OBJECT_LOCK(self);
-  if (self->header_format == self->frame_format &&
+  if (self->have_headers && self->header_format == self->frame_format &&
       self->header_width == self->negotiated_width &&
       self->header_height == self->negotiated_height &&
       g_strcmp0(self->header_index, self->opened_index) == 0) {
@@ -421,14 +421,15 @@ static void prepare_headers(GstLibuvcH264Src *self) {
 
   g_free(self->header_index);
   self->header_index = g_strdup(self->opened_index);
-  GST_OBJECT_UNLOCK(self);
-
+  self->have_headers = FALSE;
+  self->retry_save_at = 0;
   self->header_format = self->frame_format;
   self->header_width = self->negotiated_width;
   self->header_height = self->negotiated_height;
   self->vps_length = self->sps_length = self->pps_length = 0;
   if (self->frame_format == UVC_FRAME_FORMAT_H264)
     restore_h264_defaults(self);
+  GST_OBJECT_UNLOCK(self);
 
   spspps_key_t key;
   spspps_key_snapshot(self, &key);

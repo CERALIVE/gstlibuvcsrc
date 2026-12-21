@@ -85,6 +85,13 @@ the unusable file in place. A missing file is normal and not logged. There is no
 a damaged payload that is still well formed is accepted. A good file does not prove that
 the camera still encodes with those sets, so what the camera sends follows the table
 above.
+
+The source keeps loaded or live sets across same-key restarts. Defaults alone do
+not prevent another read. The writer copies all lengths and bytes under the
+object lock and releases it before file I/O. After a failure, identical complete
+updates at an IDR can retry once a second. A changed update is eligible immediately.
+Writers hold shared directory locks through replacement. Cleanup at load needs an
+exclusive lock and skips busy directories. Neither waits for another lock holder.
 `tests/test_cache_load.c` checks these rules.
 
 **PTS convention.** The first picture uses the delivery's arrival running time.

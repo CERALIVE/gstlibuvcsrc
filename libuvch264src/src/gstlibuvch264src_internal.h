@@ -214,6 +214,8 @@ struct _GstLibuvcH264Src {
   gchar *header_index;
   enum uvc_frame_format header_format;
   gint header_width, header_height;
+  gboolean have_headers; /* loaded or confirmed live, not just built-in defaults */
+  gint64 retry_save_at; /* feeder only; zero after successful publication */
 };
 
 /* Caller holds GST_OBJECT_LOCK. Even the same clock can have a new base. */

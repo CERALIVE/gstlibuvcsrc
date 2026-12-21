@@ -584,7 +584,9 @@ static gboolean take_sets(GstLibuvcH264Src *self, const HeaderStage *stage, Sets
     if (action != SETS_REPLACE) return FALSE;
 
     self->saved_outdated = FALSE;
-    if (update_is_saved(self, &stage->update)) return FALSE;
+    self->have_headers = TRUE;
+    if (update_is_saved(self, &stage->update))
+        return self->retry_save_at && g_get_monotonic_time() >= self->retry_save_at;
     for (guint i = 0; i < stage->update.count; i++) {
         const GstLibuvcHeader *set = &stage->update.set[i];
         gint *length;

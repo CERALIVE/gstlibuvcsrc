@@ -371,12 +371,15 @@ The source saves changed H.264 SPS/PPS or H.265 VPS/SPS/PPS under
 `$HOME/.spspps/`, keyed by the escaped camera selector, codec and resolution.
 Readers see the previous file until the replacement has been written and
 closed successfully. A failed save leaves the previous file in place and
-capture continues. An unchanged set does not trigger another write.
+capture continues. After a failed write the source retries when a complete
+update arrives with an IDR at least one second later. Once saved, identical
+sets do not trigger more writes.
 
 The cache uses the selector string that opened the device. Editing `index`
 does not redirect reads or writes until an open uses that value. The same
 element keeps its in-memory headers when it reopens with the same selector,
-codec and resolution. A change to any of the three clears the previous sets
+codec and resolution. If it had only defaults or no headers, it checks
+the file again. A change to any of the three clears the previous sets
 before loading the new key. H.264 starts with its built-in SPS/PPS defaults;
 H.265 has no built-in headers. An ordinal such as `0` identifies a selection,
 not a particular physical camera.
@@ -397,6 +400,10 @@ headers.
 
 A missing file is normal. The cache skips disk access if `HOME` is unset, empty,
 relative or names root after folding slashes, `.` and `..` (for example `//./`).
+It also rejects a home directory that resolves to root through a symbolic link.
+The source leaves symbolic links at the cache filename alone. When loading
+headers it removes abandoned private `.tmp-uvc-` files if no writer is active.
+It leaves older `.tmp-` files alone because their names do not identify the writer.
 A truncated selector or an overlong filename also disables disk access for that key. Check the
 `libuvch264src` GStreamer warning log for cache failures. Each source logs
 each reason once, as `SPS/PPS cache`. Rejected sets are logged as `Stream headers`,

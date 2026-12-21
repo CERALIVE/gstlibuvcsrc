@@ -175,6 +175,14 @@ GST_START_TEST (test_session_geometry)
   CHECK_AU (SETS_A IDR, SETS_A IDR);
   klass->stop (src);
   mock_uvc_set_format_mode (MOCK_UVC_FORMAT_CUSTOM_GEOMETRY);
+  mock_uvc_set_geometry (1280, 1080, 333333);
+  start (HEVC);
+  CHECK_AU (IDR, IDR);
+  klass->stop (src);
+  mock_uvc_set_geometry (1920, 1080, 333333);
+  start (HEVC);
+  CHECK_AU (IDR, SETS_A IDR);
+  klass->stop (src);
   mock_uvc_set_geometry (1920, 720, 333333);
   fail_unless (g_file_set_contents (path_small, VPS_B, sizeof VPS_B - 1, NULL));
   start (HEVC);
@@ -205,6 +213,12 @@ GST_END_TEST;
 GST_START_TEST (test_session_restart)
 {
   start (HEVC);
+  CHECK_AU (IDR, IDR);
+  klass->stop (src);
+  fail_unless (self->opened_index == NULL);
+  fail_unless (g_file_set_contents (path_a, SETS_B, sizeof SETS_B - 1, NULL));
+  start (HEVC);
+  CHECK_AU (IDR, SETS_B IDR);
   CHECK_AU (SETS_A IDR, SETS_A IDR);
   klass->stop (src);
   fail_unless (g_file_set_contents (path_a, SETS_B, sizeof SETS_B - 1, NULL));

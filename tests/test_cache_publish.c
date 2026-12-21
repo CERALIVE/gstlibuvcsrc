@@ -17,6 +17,19 @@ static GstLibuvcH264Src *other;
 static int faults, accesses, warnings;
 static gboolean saw_old, saw_other, private_temp;
 static _Thread_local gboolean active;
+static GstLibuvcH264Src *writer;
+static gint64 now = G_TIME_SPAN_SECOND;
+
+gint64 __wrap_g_get_monotonic_time (void) { return now; }
+
+static void
+check_unlocked (void)
+{
+  if (active) {
+    fail_unless (GST_OBJECT_TRYLOCK (writer), "cache I/O under object lock");
+    GST_OBJECT_UNLOCK (writer);
+  }
+}
 
 static gboolean
 testing (const char *name)
@@ -57,6 +70,7 @@ FILE *__real_fopen (const char *, const char *);
 FILE *
 __wrap_fopen (const char *name, const char *mode)
 {
+  check_unlocked ();
   if (active) {
     accesses++;
     if (testing ("root") || !strncmp (name, "/.spspps/", 9)) {
@@ -76,6 +90,7 @@ int __real_mkdir (const char *, mode_t);
 int
 __wrap_mkdir (const char *dir, mode_t mode)
 {
+  check_unlocked ();
   if (active)
     accesses++;
   if (testing ("root") || !strcmp (dir, "/.spspps")) {
@@ -102,6 +117,7 @@ int __real_g_mkstemp_full (char *, int, int);
 int
 __wrap_g_mkstemp_full (char *name, int flags, int mode)
 {
+  check_unlocked ();
   if (active)
     accesses++;
   if (testing ("root") || testing ("denied") || !strncmp (name, "/.spspps/", 9)) {
@@ -114,6 +130,7 @@ __wrap_g_mkstemp_full (char *name, int flags, int mode)
     struct stat st;
     const char *leaf = strrchr (name, '/');
     private_temp = leaf && leaf - name == strrchr (path, '/') - path
+        && g_str_has_prefix (leaf, "/.tmp-uvc-")
         && !strncmp (name, path, leaf - name) && strlen (leaf + 1) <= 16
         && !fstat (fd, &st) && (st.st_mode & 0777) == 0600;
   }
@@ -124,6 +141,7 @@ size_t __real_fwrite (const void *, size_t, size_t, FILE *);
 size_t
 __wrap_fwrite (const void *p, size_t size, size_t count, FILE *fp)
 {
+  check_unlocked ();
   if (testing ("short") && size == 1 && count > 4 && ((const guint8 *) p)[4] == 0x68) {
     faults++;
     size_t n = __real_fwrite (p, size, count - 1, fp);
@@ -131,11 +149,20 @@ __wrap_fwrite (const void *p, size_t size, size_t count, FILE *fp)
     return n;
   }
   size_t n = __real_fwrite (p, size, count, fp);
+  if (testing ("snapshot") && !faults++) {
+    GST_OBJECT_LOCK (writer);
+    writer->pps[5] = 0x66;
+    GST_OBJECT_UNLOCK (writer);
+  }
   if (testing ("atomic") && !faults) {
     faults++;
     /* Pause after the SPS, force it out of stdio and let a second writer
      * finish before this one writes its PPS. No sleeps or scheduler races. */
     saw_old = !fflush (fp) && matches (0x11);
+    /* Startup cleanup must not remove our half-written file. */
+    spspps_key_t key;
+    spspps_key_snapshot (other, &key);
+    load_spspps (other, &key);
     g_thread_join (g_thread_new ("compete", compete, other));
     saw_other = matches (0x33);
   }
@@ -146,6 +173,7 @@ int __real_fclose (FILE *);
 int
 __wrap_fclose (FILE *fp)
 {
+  check_unlocked ();
   int rc = __real_fclose (fp);
   if (testing ("close")) {
     faults++;
@@ -159,6 +187,7 @@ int __real_rename (const char *, const char *);
 int
 __wrap_rename (const char *from, const char *to)
 {
+  check_unlocked ();
   if (testing ("root") || testing ("rename")) {
     faults++;
     errno = EIO;
@@ -214,6 +243,7 @@ check_publish (const char *root_home)
   memset (index, 'A', sizeof index);
   index[atomic ? 240 : 1] = 0;
   GstLibuvcH264Src *self = source (index);
+  writer = self;
   const char *home = getenv ("HOME");
   gchar *dir = g_build_filename (home, ".spspps", NULL);
   gchar *foreign = g_build_filename (dir, ".tmp-KEEP", NULL);
@@ -294,6 +324,7 @@ check_publish (const char *root_home)
     if (distinct) {
       fail_unless (warnings == 2 && faults == 3, "different failure was suppressed");
       other = source (index);
+      writer = other;
       gst_debug_add_log_function (log_cache, other, NULL);
       active = TRUE;
       feed (other, 0x66);
@@ -310,6 +341,85 @@ check_publish (const char *root_home)
   g_free (foreign);
 }
 
+static void
+check_edges (void)
+{
+  g_autofree gchar *home = g_strdup (g_getenv ("HOME"));
+  g_autofree gchar *dir = g_build_filename (home, ".spspps", NULL);
+  g_autofree gchar *link = g_build_filename (home, "root-link", NULL);
+  g_autofree gchar *up = g_build_filename (dir, "..", NULL);
+  g_autofree gchar *temp = g_build_filename (dir, ".tmp-uvc-AbC123", NULL);
+  fail_unless (g_mkdir_with_parents (dir, 0700) == 0);
+  writer = source ("A");
+  spspps_key_t key;
+  spspps_key_snapshot (writer, &key);
+  fail_unless (spspps_build_path (path, sizeof path, home, "A", 0, 1920, 1080) > 0);
+  guint frames = 0;
+  active = TRUE;
+  if (testing ("root_link")) {
+      scenario = "root"; /* refuse even an attempted access under root */
+      fail_unless (!symlink ("/", link) && !setenv ("HOME", link, 1));
+      load_spspps (writer, &key);
+      feed (writer, 0x22);
+      frames++;
+      fail_unless (accesses == 0 && writer->cache_warnings);
+      fail_unless (!unlink (link));
+  } else if (testing ("parent")) {
+      fail_unless (!setenv ("HOME", up, 1));
+      feed (writer, 0x22);
+      frames++;
+      fail_unless (matches (0x22));
+  } else if (testing ("retry")) {
+      scenario = "short";
+      feed (writer, 0x22);
+      fail_unless (faults == 1 && access (path, F_OK));
+      scenario = "retry";
+      now += 2 * G_TIME_SPAN_SECOND;
+      feed (writer, 0x22);
+      frames += 2;
+      fail_unless (matches (0x22), "identical update never retried");
+  } else if (testing ("orphan")) {
+      g_autofree gchar *foreign = g_build_filename (dir, ".tmp-AbC123", NULL);
+      fail_unless (g_file_set_contents (foreign, "keep", 4, NULL) && !chmod (foreign, 0600));
+      fail_unless (g_file_set_contents (temp, "partial", 7, NULL) && !chmod (temp, 0600));
+      load_spspps (writer, &key);
+      fail_unless (access (temp, F_OK) && errno == ENOENT, "orphan left behind");
+      fail_unless (!unlink (foreign));
+  } else if (testing ("symlink")) {
+      fail_unless (!symlink ("absent", path));
+      feed (writer, 0x22);
+      frames++;
+      fail_unless (g_file_test (path, G_FILE_TEST_IS_SYMLINK));
+  } else if (testing ("partial")) {
+      key.is_h265 = TRUE;
+      store_spspps (writer, &key);
+      fail_unless (!writer->cache_warnings && accesses == 0,
+          "incomplete sets spent the write warning");
+  } else if (testing ("snapshot")) {
+      feed (writer, 0x22);
+      frames++;
+      fail_unless (faults && matches (0x22), "saved sets torn during I/O");
+  } else {
+      fail_unless (testing ("limits"));
+      g_free (writer->index);
+      writer->index = g_strnfill (256, 'A');
+      spspps_key_snapshot (writer, &key);
+      fail_unless (!key.have_index && !key.index[0]);
+      writer->index[241] = 0; /* 241 + 15 = 256 */
+      spspps_key_snapshot (writer, &key);
+      fail_unless (key.have_index);
+      load_spspps (writer, &key);
+      feed (writer, 0x22);
+      frames++;
+      fail_unless (!accesses && writer->cache_warnings);
+  }
+  active = FALSE;
+  fail_unless (!setenv ("HOME", home, 1));
+  check_frames (writer, frames);
+  unlink (path);
+  fail_unless (!rmdir (dir));
+}
+
 GST_START_TEST (test_cache_publish)
 {
   scenario = getenv ("CACHE_CASE");
@@ -324,6 +434,9 @@ GST_START_TEST (test_cache_publish)
       fail_unless (setenv ("HOME", saved, 1) == 0);
     }
     g_free (saved);
+  } else if (g_strv_contains ((const gchar *[]) { "root_link", "parent", "retry",
+          "orphan", "symlink", "partial", "snapshot", "limits", NULL }, scenario)) {
+    check_edges ();
   } else {
     check_publish (NULL);
   }
