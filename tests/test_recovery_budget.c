@@ -417,10 +417,8 @@ static const struct {
   {{NAME, 1, 0}, .check_quirk = TRUE, .delays = "", .want = {1, 1, 1, [NAME] = 1}},
   {{HINTED, 1, 0}, .check_quirk = TRUE, .accepts_hint = TRUE, .delays = "",
       .want = {1, 1, 1, 1}},
-#ifdef HAVE_UVC_STREAM_CTRL_INTERVAL
   {{EXACT, 1, 0}, .delays = "", .want = {1, 1, [EXACT] = 1}},
   {{EXACT, 1, UVC_ERROR_INVALID_MODE}, .delays = "", .want = {1, 1, [EXACT] = 1}},
-#endif
 };
 
 GST_START_TEST(test_recovery_budget_deadline) {

@@ -141,7 +141,7 @@ header ahead of the first picture and expects everything once and in order.
 and expects just one ladder. `sei` checks that one picture and 29 standalone
 SEIs all arrive but do not earn another reset.
 `deadline` spends a 400 ms reset budget in every wait and camera call in turn and
-counts what still starts afterwards. On the fork this includes a 500 ms exact
+counts what still starts afterwards. This includes a 500 ms exact
 interval request that succeeds or refuses the mode. At 3840x2160 and 60 fps,
 a slow camera name read must prevent stream start, and a slow accepted payload
 hint must prevent even the name read. `default` and `zero` check the thirty
