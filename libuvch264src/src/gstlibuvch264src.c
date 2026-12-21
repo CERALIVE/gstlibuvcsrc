@@ -2826,6 +2826,8 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
             "stream start failed with max-payload override (%s); retrying with "
             "device-negotiated payload", uvc_strerror(res));
         gst_libuvc_h264_src_commit_ctrl(self, &ctrl, FALSE);
+        // The camera can answer another rate, which has another built-in header.
+        prepare_headers(self, FALSE);
         res = gst_libuvc_h264_src_start_stream(self);
       }
       if (res < 0) {

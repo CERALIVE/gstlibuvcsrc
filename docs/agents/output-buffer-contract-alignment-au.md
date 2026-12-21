@@ -80,7 +80,7 @@ a set of exactly 1024 bytes behind a padded one counts as 1025 and is too long. 
 file, or a read or close error,
 changes neither the headers in memory nor the file, and is logged once. Only a later write
 replaces it: a whole update has to differ from the sets in memory, and the write has to
-succeed. H.264 starts with the built-in sets for the camera and size, if any, so a camera
+succeed. H.264 starts with the built-in sets for the camera, size and rate, if any, so a camera
 that sends exactly those leaves the unusable file in place. A missing file is normal and not logged. There is no checksum:
 a damaged payload that is still well formed is accepted. A good file does not prove that
 the camera still encodes with those sets, so what the camera sends follows the table
@@ -91,9 +91,11 @@ not prevent another read. The built-in sets come from the quirk table by camera,
 negotiated size and the frame rate the caps publish (`uvc_quirks_builtin_header()`), never
 for another size or rate. The camera is the vid:pid that negotiation reads for its quirk
 row; a reopen reuses it and reads no descriptor to choose them. The rate changes with the
-negotiated interval, also when the camera answers a reopen with another one. Without
-an entry H.264 starts with none, and each start, not each reopen, logs one warning when
-no saved file supplies them either. The writer copies all lengths and bytes under the
+negotiated interval, also when the camera answers another one at a reopen or when a start
+that failed with a `max-payload` hint is retried without it; both choose the sets again
+before the stream starts. Without an entry H.264 starts with none, and each start, not each
+reopen or such a retry, logs one warning when no saved file supplies them either.
+The writer copies all lengths and bytes under the
 object lock and releases it before file I/O. After a failure, identical complete
 updates at an IDR can retry once a second. A changed update is eligible immediately.
 Writers hold shared directory locks through replacement. Cleanup at load needs an

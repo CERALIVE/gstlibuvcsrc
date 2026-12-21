@@ -82,6 +82,8 @@ static char path_a[4096], path_b[4096], path_small[4096], path_bus[4096];
 static char path_avc[4096];
 static gchar *home, *old_home;
 static guint warnings;
+static gboolean start_fails;    /* the next uvc_start_streaming(), once */
+static GBytes *first_picture;   /* sent as soon as a stream starts, if set */
 
 static void
 cache_path (char *path, const char *index, int height)
@@ -321,14 +323,18 @@ start (enum uvc_frame_format format)
   fail_unless (self->frame_format == format);
 }
 
-/* One delivery in, the one access unit it gives out. */
-static GBytes *
-deliver (const void *data, gsize size)
+static void
+send_frame (const void *data, gsize size)
 {
   uvc_frame_t frame = { .data = (void *) data, .data_bytes = size,
     .frame_format = self->frame_format };
   frame_callback (&frame, self);
-  GstBuffer *buf = g_async_queue_try_pop (self->frame_queue);
+}
+
+/* The bytes of `buf`, which is released. */
+static GBytes *
+take_bytes (GstBuffer * buf)
+{
   fail_unless (buf && !g_async_queue_length (self->frame_queue));
   GstMapInfo map;
   fail_unless (gst_buffer_map (buf, &map, GST_MAP_READ));
@@ -336,6 +342,44 @@ deliver (const void *data, gsize size)
   gst_buffer_unmap (buf, &map);
   gst_buffer_unref (buf);
   return au;
+}
+
+/* One delivery in, the one access unit it gives out. */
+static GBytes *
+deliver (const void *data, gsize size)
+{
+  send_frame (data, size);
+  return take_bytes (g_async_queue_try_pop (self->frame_queue));
+}
+
+uvc_error_t __real_uvc_start_streaming (uvc_device_handle_t *, uvc_stream_ctrl_t *,
+    uvc_frame_callback_t *, void *, uint8_t);
+uvc_error_t
+__wrap_uvc_start_streaming (uvc_device_handle_t * devh, uvc_stream_ctrl_t * ctrl,
+    uvc_frame_callback_t * cb, void *user, uint8_t flags)
+{
+  if (start_fails) {
+    start_fails = FALSE;
+    return UVC_ERROR_NO_MEM;
+  }
+  uvc_error_t res = __real_uvc_start_streaming (devh, ctrl, cb, user, flags);
+  if (res == UVC_SUCCESS && first_picture)
+    send_frame (g_bytes_get_data (first_picture, NULL), g_bytes_get_size (first_picture));
+  return res;
+}
+
+/* The first access unit create() gives out when its first start fails and the camera sends
+ * `in` once the retry has started it. */
+static GBytes *
+retried_start (GBytes * in)
+{
+  GstBuffer *buf = NULL;
+  start_fails = TRUE;
+  first_picture = in;
+  GstFlowReturn flow = GST_PUSH_SRC_GET_CLASS (src)->create (GST_PUSH_SRC (src), &buf);
+  first_picture = NULL;
+  fail_unless (flow == GST_FLOW_OK && !start_fails, "%s", gst_flow_get_name (flow));
+  return take_bytes (buf);
 }
 
 static void
@@ -830,6 +874,44 @@ GST_START_TEST (test_session_builtin_answer)
 }
 GST_END_TEST;
 
+/* The first start fails with a max-payload hint in effect, and the camera answers the retry
+ * without it at 25 fps instead of 30: the caps change, and the sets of 25 fps, not those chosen
+ * at negotiation, go in front of the first keyframe. The retry of a start that had no entry
+ * does not log that a second time: the other warning each time is the failed start's own. */
+GST_START_TEST (test_session_builtin_retry)
+{
+  const char *modes = "3840x2160@333333,400000";
+  g_autoptr (GBytes) au = pocket3_au (3840, 2160, 25);
+  g_autoptr (GBytes) sets = sets_of (au);
+  g_autoptr (GBytes) idr = idr_of (au);
+  g_object_set (self, "max-payload", 32768u, NULL);
+  pocket3 (3840, 2160, INTERVAL_30);
+  mock_uvc_set_camera (modes, 0, 0);
+  start (AVC);
+  fail_unless (self->negotiated_interval == INTERVAL_30, "negotiated %u",
+      self->negotiated_interval);
+  mock_uvc_set_camera (modes, INTERVAL_25, 0);
+  g_autoptr (GBytes) first = retried_start (idr);
+  g_autoptr (GstCaps) caps = gst_pad_get_current_caps (GST_BASE_SRC_PAD (src));
+  gint num = 0, den = 0;
+  fail_unless (caps && gst_structure_get_fraction (gst_caps_get_structure (caps, 0),
+          "framerate", &num, &den));
+  fail_unless (num == 25 && den == 1, "caps say %d/%d fps", num, den);
+  guint width = 0, height = 0, fps = 0;
+  sps_mode (first, &width, &height, &fps);
+  fail_unless (width == 3840 && height == 2160 && fps == 25,
+      "caps say %d/%d fps, SPS describes %ux%u at %u fps", num, den, width, height, fps);
+  expect_front (first, idr, sets);
+  fail_unless (warnings == 1, "%u warnings after the retry", warnings);
+  klass->stop (src);
+  mock_uvc_set_camera ("1920x1080@200000", 0, 0);
+  start (AVC);
+  g_autoptr (GBytes) bare = retried_start (idr);
+  expect_front (bare, idr, NULL);
+  fail_unless (warnings == 3, "%u warnings after the retry without an entry", warnings);
+}
+GST_END_TEST;
+
 static Suite *
 cache_session_suite (void)
 {
@@ -857,6 +939,7 @@ cache_session_suite (void)
   tcase_add_loop_test (tc, test_session_builtin_modes, 0, G_N_ELEMENTS (pocket3_modes));
   tcase_add_test (tc, test_session_builtin_rate);
   tcase_add_test (tc, test_session_builtin_answer);
+  tcase_add_test (tc, test_session_builtin_retry);
   suite_add_tcase (suite, tc);
   return suite;
 }

@@ -50,7 +50,7 @@ the last possible start of a pair.
 ## Cache sessions
 
 Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.
-The twenty-one cases use mock opens and real negotiation and callback code.
+The twenty-two cases use mock opens and real negotiation and callback code.
 `avc`, `hevc` and `codec` check startup bytes and codec changes. `selector`
 and `geometry` change keys with a missing file or just a VPS. `geometry` then goes
 back to both sizes, and each must get the whole file saved for it. `reopen` and
@@ -87,6 +87,10 @@ sets of each rate, the 30 fps ones equal to the shared 1080p sets; sets the came
 sends win after a reopen. `builtin_answer` has the camera answer another rate than the
 one asked for, 25 fps at the start and 24 fps at a reopen: each time the sets of the rate
 it runs at go in front.
+`builtin_retry` fails the first start of a 3840x2160 session at 30 fps that has a
+`max-payload` hint in effect, and the camera answers the retry at 25 fps: the caps say
+25/1 and the 25 fps sets go in front of the first picture `create()` gives out. The same
+retry at 1920x1080 and 50 fps, which has no entry, does not repeat the start's warning.
 
 The pictures are real bytes from the Pocket 3, captured through this element on the
 ROCK on 2026-12-21: the first three files in a first session (firmware not read), the
