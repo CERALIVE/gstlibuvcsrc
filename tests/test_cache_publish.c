@@ -1,6 +1,8 @@
 /* Real frame_callback and disk I/O. Only this executable wraps cache faults. */
 #include <gst/check/gstcheck.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -93,7 +95,7 @@ __wrap_mkdir (const char *dir, mode_t mode)
   check_unlocked ();
   if (active)
     accesses++;
-  if (testing ("root") || !strcmp (dir, "/.spspps")) {
+  if (testing ("root") || testing ("mkdir_failure") || !strcmp (dir, "/.spspps")) {
     errno = EACCES;
     return -1;
   }
@@ -356,7 +358,40 @@ check_edges (void)
   fail_unless (spspps_build_path (path, sizeof path, home, "A", 0, 1920, 1080) > 0);
   guint frames = 0;
   active = TRUE;
-  if (testing ("root_link")) {
+  if (testing ("directory_link")) {
+    g_autofree gchar *storage = g_build_filename (home, "storage", NULL);
+    g_autofree gchar *target = g_build_filename (storage, "keep", NULL);
+    fail_unless (!rename (dir, storage) && !symlink (storage, dir));
+    feed (writer, 0x22);
+    fail_unless (matches (0x22) && !g_file_test (path, G_FILE_TEST_IS_SYMLINK),
+        "save through linked directory did not publish a regular file");
+    fail_unless (g_file_set_contents (temp, "partial", 7, NULL) && !chmod (temp, 0600));
+    load_spspps (writer, &key);
+    fail_unless (access (temp, F_OK) && errno == ENOENT, "linked directory skipped cleanup");
+    fail_unless (!rename (path, target) && !symlink (target, path));
+    feed (writer, 0x33);
+    frames += 2;
+    fail_unless (g_file_test (path, G_FILE_TEST_IS_SYMLINK) && matches (0x22),
+        "linked leaf was replaced or its target changed");
+    fail_unless (!unlink (path) && !unlink (target) && !unlink (dir));
+    fail_unless (!rename (storage, dir));
+  } else if (testing ("directory_warnings")) {
+    int fd = open (dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    fail_unless (fd >= 0 && !flock (fd, LOCK_EX | LOCK_NB));
+    gst_debug_set_active (TRUE);
+    gst_debug_set_threshold_for_name ("libuvch264src", GST_LEVEL_WARNING);
+    gst_debug_add_log_function (log_cache, writer, NULL);
+    feed (writer, 0x22);
+    feed (writer, 0x33);
+    fail_unless (warnings == 1 && !close (fd) && !rmdir (dir));
+    scenario = "mkdir_failure";
+    feed (writer, 0x44);
+    feed (writer, 0x55);
+    gst_debug_remove_log_function (log_cache);
+    frames += 4;
+    fail_unless (warnings == 2, "lock contention suppressed the directory creation warning");
+    fail_unless (!__real_mkdir (dir, 0700));
+  } else if (testing ("root_link")) {
       scenario = "root"; /* refuse even an attempted access under root */
       fail_unless (!symlink ("/", link) && !setenv ("HOME", link, 1));
       load_spspps (writer, &key);
@@ -435,7 +470,8 @@ GST_START_TEST (test_cache_publish)
     }
     g_free (saved);
   } else if (g_strv_contains ((const gchar *[]) { "root_link", "parent", "retry",
-          "orphan", "symlink", "partial", "snapshot", "limits", NULL }, scenario)) {
+          "orphan", "symlink", "partial", "snapshot", "limits",
+          "directory_link", "directory_warnings", NULL }, scenario)) {
     check_edges ();
   } else {
     check_publish (NULL);

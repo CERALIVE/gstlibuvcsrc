@@ -1127,7 +1127,8 @@ foreach(call fopen mkdir stat g_mkstemp_full fwrite fclose rename g_get_monotoni
 endforeach()
 set(_publish_cases "")
 foreach(scenario atomic short close rename denied selector component empty unset relative root
-                 root_link parent retry orphan symlink partial snapshot limits)
+                 root_link parent retry orphan symlink partial snapshot limits
+                 directory_link directory_warnings)
   list(APPEND _publish_cases
     "cache_publish_${scenario}:test_cache_publish:CACHE_CASE=${scenario}")
 endforeach()

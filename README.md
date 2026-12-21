@@ -422,7 +422,8 @@ headers.
 A missing file is normal. The cache skips disk access if `HOME` is unset, empty,
 relative or names root after folding slashes, `.` and `..` (for example `//./`).
 It also rejects a home directory that resolves to root through a symbolic link.
-The source leaves symbolic links at the cache filename alone. When loading
+The `.spspps` directory may be a symbolic link. The source neither follows nor
+replaces a symbolic link at the cache filename itself. When loading
 headers it removes abandoned private `.tmp-uvc-` files if no writer is active.
 It leaves older `.tmp-` files alone because their names do not identify the writer.
 A truncated selector or an overlong filename also disables disk access for that key. Check the

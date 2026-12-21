@@ -271,6 +271,9 @@ that a missing VPS costs no warning. `snapshot` changes the PPS during a write.
 `retry` advances a test clock after a short write. `symlink` protects an existing
 link and `orphan` distinguishes private abandoned files from other files.
 `atomic` also runs cleanup during a write. File wrappers check the object lock.
+`directory_link` saves and cleans up through a linked directory, then checks
+that a linked file and its target stay intact. `directory_warnings` checks that
+lock contention and directory creation failures each warn once per source.
 These mock tests check advancing frame
 offsets, warning counts and cleanup without a camera or elevated privileges.
 

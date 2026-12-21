@@ -19,7 +19,7 @@
 enum cache_issue {
     NO_HOME, BAD_KEY, BAD_PATH, DIRECTORY, TEMP_FILE, TEMP_STREAM, OPEN_READ,
     READ_FAILED, CLOSE_READ, WRITE_FAILED, CLOSE_WRITE, PUBLISH, CLEANUP,
-    BAD_FILE, LINK
+    BAD_FILE, LINK, DIRECTORY_LOCK
 };
 
 static void warn_once(GstLibuvcH264Src *self, enum cache_issue issue,
@@ -103,7 +103,7 @@ static gboolean cache_path(GstLibuvcH264Src *self, const spspps_key_t *key,
  * restart may reap abandoned private files only when no writer holds it. */
 static void clean_temps(const char *path) {
     g_autofree gchar *parent = g_path_get_dirname(path);
-    int fd = open(parent, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open(parent, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
     DIR *dir = fdopendir(fd);
     if (!dir) {
@@ -230,9 +230,9 @@ static gboolean publish_file(GstLibuvcH264Src *self, const spspps_key_t *key) {
         warn_once(self, DIRECTORY, "cannot create directory", errno);
         return FALSE;
     }
-    int dir = open(temp, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int dir = open(temp, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
     if (dir < 0 || flock(dir, LOCK_SH | LOCK_NB)) {
-        warn_once(self, DIRECTORY, "cannot lock cache directory", errno);
+        warn_once(self, DIRECTORY_LOCK, "cannot lock cache directory", errno);
         if (dir >= 0) close(dir);
         return FALSE;
     }
