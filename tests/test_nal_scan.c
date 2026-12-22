@@ -29,6 +29,8 @@ typedef struct
 #define MORE7 "\0\0\0\1\x65\x41"
 #define D7 "\0\0\1\x41\x82"
 #define AUD7 "\0\0\0\1\x09\x10"
+#define EOS7 "\0\0\1\x0a\x80"
+#define END7 "\0\0\0\1\x0b\x80"
 #define V "\0\0\0\1\x40\1\xa1"
 #define S "\0\0\1\x42\1\xa2"
 #define P "\0\0\0\1\x44\1\xa3"
@@ -36,6 +38,8 @@ typedef struct
 #define MORE "\0\0\0\1\x26\1\x41"
 #define D "\0\0\1\x02\1\x82"
 #define SEI "\0\0\1\x4e\1\x91"
+#define EOS "\0\0\0\1\x48\1\x80"
+#define END "\0\0\1\x4a\1\x80"
 
 static const Step avc[] = {
   {X (S7 P7 I7 MORE7 D7 AUD7 D7), 7, {X (S7 P7 I7 MORE7), X (D7), X (AUD7 D7)}},
@@ -45,6 +49,14 @@ static const Step avc[] = {
   {X (D7 "\0\0\1" D7), 3, {X (D7), X ("\0\0\1" D7)}},   /* one right after another */
   {.in = X ("\1\2\3\4\5")},
   {.in = X ("\0\0\1")},
+  {.in = X (S7), .units = 1},
+  {.in = X (P7), .units = 1},
+  {X (I7 MORE7), 2, {X (S7 P7 I7 MORE7)}},
+  {X (D7 EOS7), 2, {X (D7)}},
+  {X (END7 D7), 2, {X (D7)}},
+  {X (EOS7 D7 END7), 3, {X (D7)}},
+  {.in = X (END7 EOS7), .units = 2},
+  {X (D7), 1, {X (D7)}},
 };
 
 static const Step hevc[] = {
@@ -52,6 +64,16 @@ static const Step hevc[] = {
   {X (D "\0\0\1\x02\1"), 2, {X (D "\0\0\1\x02\1")}},    /* a slice without data */
   {X ("\xff" D "\0\0\0\1"), 1, {X (D "\0\0\0\1")}},
   {.in = X ("\0\0\0\1")},
+  {.in = X ("\1\2\3\4\5")},
+  {.in = X (V), .units = 1},
+  {.in = X (S), .units = 1},
+  {.in = X (P), .units = 1},
+  {X (I MORE), 2, {X (V S P I MORE)}},
+  {X (D EOS), 2, {X (D)}},
+  {X (END D), 2, {X (D)}},
+  {X (D EOS SEI END D), 5, {X (D), X (SEI D)}},
+  {.in = X (EOS END), .units = 2},
+  {X (D), 1, {X (D)}},
 };
 
 static GstLibuvcH264Src *src;

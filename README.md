@@ -531,6 +531,8 @@ and by first-slice-of-picture detection when it does not. Nothing to configure.
 
 For HEVC, each picture gets its own timestamp even when several arrive together.
 For both codecs, capture waits for an IDR with slice data before forwarding video.
+The live source omits end markers (H.264 types 10 and 11, H.265 types 36 and 37).
+It sends no buffer for a delivery with no start code or only end markers.
 
 ---
 

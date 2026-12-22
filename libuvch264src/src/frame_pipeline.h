@@ -15,8 +15,9 @@ typedef enum {
     UNIT_PPS,
     /* Access Unit Delimiter (H.264 type 9 / H.265 AUD_NUT 35). By definition the
        first NAL of its access unit, so it is the exact AU boundary marker when a
-       device emits it. Appended LAST so the values above keep their numbering. */
+       device emits it. */
     UNIT_AUD,
+    UNIT_END,  /* End of sequence or stream, never forwarded by a live source. */
 } nal_unit_type_t;
 
 typedef struct {

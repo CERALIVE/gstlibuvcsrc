@@ -19,6 +19,11 @@ start code with no following header. Shorter units retain their original
 byte spans but neither open the gate nor earn a picture timestamp.
 `tests/test_hevc_picture.c` checks these rules with a fixed arrival clock.
 
+The scanner counts end markers like any other unit, but the callback excludes
+them from both buffer sizing and copying. H.264 types 10 and 11 and HEVC types
+36 and 37 cannot end a live stream. A delivery with only these units or no
+start code queues nothing and consumes no offset or timestamp.
+
 **Behaviour that did NOT change:**
 
 - Single-slice 1080p — the overwhelmingly common case — is byte-identical to the old per-NAL path: its access unit is one slice, so the one emitted buffer holds exactly the delivered bytes. Pinned by the `au_single_slice_characterization` ctest case, which was written and proven green BEFORE the aggregation landed.

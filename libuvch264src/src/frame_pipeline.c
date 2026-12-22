@@ -16,6 +16,9 @@ nal_unit_type_t convert_unit_type(enum uvc_frame_format format, int type) {
                 return UNIT_PPS;
             case 9:
                 return UNIT_AUD;
+            case 10:
+            case 11:
+                return UNIT_END;
       }
 
     } else if (format == UVC_FRAME_FORMAT_H265) {
@@ -39,6 +42,9 @@ nal_unit_type_t convert_unit_type(enum uvc_frame_format format, int type) {
                 return UNIT_PPS;
             case 35:  /* AUD_NUT */
                 return UNIT_AUD;
+            case 36:  /* EOS_NUT */
+            case 37:  /* EOB_NUT */
+                return UNIT_END;
         }
     }
 
@@ -603,7 +609,7 @@ static gboolean append(GstBuffer *buffer, gsize *at, const guint8 *bytes, gsize 
     return TRUE;
 }
 
-/* The units of one access unit without its parameter sets, with the prefix immediately
+/* The units of one access unit without its parameter sets or end markers, with the prefix immediately
  * before the first slice and never at the head: an AUD, when present, must remain the very
  * first NAL. Returns NULL if any of it could not be copied. */
 static GstBuffer *copy_access_unit(const nal_unit_t *units, gsize first, gsize slice, gsize end,
@@ -616,7 +622,7 @@ static GstBuffer *copy_access_unit(const nal_unit_t *units, gsize first, gsize s
     for (gsize i = first; copied && i < end; i++) {
         if (i == slice && prefix->len)
             copied = append(buffer, &at, prefix->bytes, prefix->len);
-        if (copied && !nal_is_parameter_set(units[i].type))
+        if (copied && units[i].type != UNIT_END && !nal_is_parameter_set(units[i].type))
             copied = append(buffer, &at, units[i].ptr, units[i].len);
     }
     if (!copied) gst_clear_buffer(&buffer);
@@ -881,6 +887,7 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         gsize payload_len = 0;
         for (gsize i = first; i < end; i++) {
             nal_unit_t *unit = &units[i];
+            if (unit->type == UNIT_END) continue;
             if (nal_is_parameter_set(unit->type)) {
                 if (slice == end) stage_set(self, &stage, unit);
                 continue;
