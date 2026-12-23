@@ -2,8 +2,7 @@
  * force_usb_release() calls (plus the libusb_close() the teardown mock's
  * uvc_close() invokes), backed by our own concrete handle/device structs - the
  * real libusb keeps these opaque, so completing them here is safe because this
- * TU is never linked alongside the real library. Used single-threaded by the
- * USB-teardown test under its RESOURCE_LOCK. */
+ * TU is never linked alongside the real library. Each test process owns its mock. */
 
 #include <stdint.h>
 #include <stdlib.h>

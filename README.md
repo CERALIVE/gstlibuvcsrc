@@ -615,6 +615,12 @@ starting capture. Its selftest needs Bash, Python 3.10+ and coreelements.
 Run the full CTest suite for the separate dual-camera and closing witness tests.
 Use a build directory and a private libuvc install inside this checkout.
 
+To run the hosted split after a parallel sanitizer build, use
+`bash tests/ci-suite.sh picture` and `bash tests/ci-suite.sh capture`.
+Both commands check that every test has a private home, registry and scratch directory.
+Install ffmpeg, GStreamer tools and the base, good, bad and ugly plugin sets
+for the mux tests. See [CI checks](docs/agents/test.md#hosted-shards).
+
 Run `bash tests/build-suite-contract.sh` for the build-container suite gate's
 positive and negative fixtures; this needs no Docker daemon or hardware.
 

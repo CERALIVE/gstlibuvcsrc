@@ -72,15 +72,13 @@ setup (void)
   mock_uvc_reset ();
 }
 
-/* A private runtime dir per test so the cases stay isolated; g_dir_make_tmp
- * creates it 0700, exactly the protection $XDG_RUNTIME_DIR carries in prod. */
+/* Keep the private 0700 runtime directory short enough for sockaddr_un,
+ * independent of the checkout length in the per-case TMPDIR. */
 static gchar *
 make_runtime_dir (void)
 {
-  GError *err = NULL;
-  gchar *dir = g_dir_make_tmp ("uvc-sock-XXXXXX", &err);
-  fail_unless (dir != NULL, "could not create runtime dir: %s",
-      err ? err->message : "(unknown)");
+  gchar *dir = g_strdup ("/tmp/uvc-sock-XXXXXX");
+  fail_unless (g_mkdtemp (dir) != NULL, "could not create runtime dir");
   g_setenv ("XDG_RUNTIME_DIR", dir, TRUE);
   return dir;
 }
@@ -994,7 +992,7 @@ check_bind_directory (gboolean relative)
   change_dir_after_bind = NULL;
   bind_path = NULL;
   g_autofree gchar *published = socket_path (camera);
-  /* getcwd resolves symlinks in TMPDIR only for the relative request. */
+  /* getcwd resolves runtime directory symlinks only for the relative request. */
   g_autofree gchar *expected = relative ? realpath (ours, NULL) : g_strdup (ours);
   struct stat st;
   gboolean both = started && changed_dir && answers (ours) && answers (other);

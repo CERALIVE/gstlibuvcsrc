@@ -2,11 +2,12 @@
  * Unit tests for the Annex-B NAL parser in frame_pipeline.c.
  *
  * The parser (find_nal_unit / count_nal_units / parse_nal_units) is exercised
- * directly against crafted byte buffers - no UVC device, no GStreamer runtime,
- * no mock feeder. frame_pipeline.c also defines frame_callback(), whose only
- * element-internal references are the debug category and store_spspps(); both
+ * directly against crafted byte buffers - no UVC device or mock feeder.
+ * main initializes GStreamer for debug logging. frame_pipeline.c also defines
+ * frame_callback(), whose only element-internal references are the debug
+ * category and store_spspps(); both
  * are stubbed below so the parser TU links standalone (the parser functions
- * under test touch neither). Three argv-selected suites:
+ * under test touch neither). Examples of argv-selected suites:
  *
  *   multislice  >10 slice NALs in one frame are ALL parsed, none dropped (L2)
  *   startcode   3-byte (00 00 01) and offset-shifted frames parse (L3)

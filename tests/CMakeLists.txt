@@ -33,14 +33,11 @@ function(apply_sanitizer_flags target sanitizer)
   target_link_options(${target} PRIVATE ${_san_opts})
 endfunction()
 
-# setup_gst_test_environment(<prefix> <sanitizer>)
+# setup_gst_test_environment(<sanitizer>)
 #   Assembles the common GStreamer test-isolation environment shared by the
 #   statically-registered single-executable suites and the mock-plugin suites,
 #   and returns it as a CMake list in the parent-scope variable GST_TEST_ENV.
 #
-#   <prefix>     unique stem for this test instance; also names the per-instance
-#                GST_REGISTRY file and $HOME dir (created here) so suites never
-#                clobber each other under `ctest -j`.
 #   <sanitizer>  "", "address", or "thread". Appends the STANDARD
 #                ASAN_OPTIONS / TSAN_OPTIONS (the latter using tsan.suppressions).
 #                Suites with bespoke sanitizer env - the PTS race suite's
@@ -50,14 +47,10 @@ endfunction()
 #   Callers append GST_PLUGIN_PATH (mock-plugin suites), GST_CHECKS, and any
 #   test-specific vars to GST_TEST_ENV after the call. Collapses the ~15
 #   hand-rolled six-line env blocks that used to be inlined.
-function(setup_gst_test_environment prefix sanitizer)
-  set(_home "${CMAKE_BINARY_DIR}/${prefix}-home")
-  file(MAKE_DIRECTORY "${_home}")
+function(setup_gst_test_environment sanitizer)
   set(_env
     "GST_PLUGIN_SYSTEM_PATH="
-    "GST_REGISTRY=${CMAKE_BINARY_DIR}/${prefix}-registry.bin"
     "GST_REGISTRY_FORK=no"
-    "HOME=${_home}"
     "CK_FORK=no"
     "GST_COREELEMENTS_PLUGIN=${GST_PLUGINS_DIR}/libgstcoreelements.so"
   )
@@ -70,19 +63,17 @@ function(setup_gst_test_environment prefix sanitizer)
   set(GST_TEST_ENV "${_env}" PARENT_SCOPE)
 endfunction()
 
-# add_gstcheck_multicase_test(<exe> <prefix> <sanitizer> <cases> [options])
+# add_gstcheck_multicase_test(<exe> <sanitizer> <cases> [options])
 #   Registers one ctest entry per case for a gst-check suite that fans a single
 #   test executable out across several gst-check test functions via GST_CHECKS.
 #   Collapses the eight near-identical multi-case `foreach` registration blocks
 #   (device_select, ptz, socket, pts_safety, pts_monotonic, live_source,
 #   functional, reconnect - plus framerate_mismatch) that all shared this shape:
-#     setup_gst_test_environment(<prefix>-<name> <sanitizer>) -> GST_TEST_ENV
+#     setup_gst_test_environment(<sanitizer>) -> GST_TEST_ENV
 #     env = [<prepend>] GST_TEST_ENV "GST_CHECKS=<fn>" [<per-case extra>] [<append>]
-#     add_test(<name> <exe>); RESOURCE_LOCK uvc_control_socket; TIMEOUT 120
+#     add_test(<name> <exe>); TIMEOUT 120
 #
 #   <exe>        the test executable every case runs.
-#   <prefix>     stem for the per-case isolation prefix ("<prefix>-<ctestname>"),
-#                fed to setup_gst_test_environment for a unique registry/HOME.
 #   <sanitizer>  "", "address", or "thread"; forwarded to
 #                setup_gst_test_environment for the STANDARD ASAN/TSAN env. Pass
 #                "" and use APPEND_ENV for suites with bespoke sanitizer options
@@ -92,14 +83,12 @@ endfunction()
 #                optional third field (which may be empty) is appended verbatim.
 #
 #   Options:
-#     NO_RESOURCE_LOCK   omit the uvc_control_socket RESOURCE_LOCK (suites whose
-#                        cases bind a per-instance path and can run concurrently).
 #     PREPEND_ENV <e>... env entries placed BEFORE GST_TEST_ENV (e.g. a mock
 #                        plugin's GST_PLUGIN_PATH).
 #     APPEND_ENV  <e>... env entries placed AFTER the per-case vars (e.g. a
 #                        bespoke TSAN_OPTIONS for the PTS race suite).
-function(add_gstcheck_multicase_test exe prefix sanitizer cases)
-  cmake_parse_arguments(_mc "NO_RESOURCE_LOCK" "" "PREPEND_ENV;APPEND_ENV" ${ARGN})
+function(add_gstcheck_multicase_test exe sanitizer cases)
+  cmake_parse_arguments(_mc "" "" "PREPEND_ENV;APPEND_ENV" ${ARGN})
   foreach(_case ${cases})
     string(REPLACE ":" ";" _parts "${_case}")
     list(GET _parts 0 _ctestname)
@@ -110,7 +99,7 @@ function(add_gstcheck_multicase_test exe prefix sanitizer cases)
       list(GET _parts 2 _extra)
     endif()
 
-    setup_gst_test_environment("${prefix}-${_ctestname}" "${sanitizer}")
+    setup_gst_test_environment("${sanitizer}")
     set(_env ${_mc_PREPEND_ENV} ${GST_TEST_ENV})
     list(APPEND _env "GST_CHECKS=${_testfn}")
     if(NOT _extra STREQUAL "")
@@ -121,22 +110,7 @@ function(add_gstcheck_multicase_test exe prefix sanitizer cases)
     endif()
 
     add_test(NAME ${_ctestname} COMMAND ${exe})
-    # ENVIRONMENT must be passed as a single quoted argument: the env value is a
-    # CMake list whose internal ";" would otherwise flatten into stray
-    # set_tests_properties key/value args. Branch instead of building a props
-    # variable so "${_env}" stays one argument.
-    if(_mc_NO_RESOURCE_LOCK)
-      set_tests_properties(${_ctestname} PROPERTIES
-        ENVIRONMENT "${_env}"
-        TIMEOUT 120)
-    else()
-      # start()-driven suites share the fixed /tmp/libuvc_control socket, so they
-      # must not run concurrently under `ctest -j`.
-      set_tests_properties(${_ctestname} PROPERTIES
-        ENVIRONMENT "${_env}"
-        RESOURCE_LOCK uvc_control_socket
-        TIMEOUT 120)
-    endif()
+    set_tests_properties(${_ctestname} PROPERTIES ENVIRONMENT "${_env}" TIMEOUT 120)
   endforeach()
 endfunction()
 
@@ -206,9 +180,7 @@ add_dependencies(test_plugin_load gstlibuvch264src)
 set(_smoke_env
   "GST_PLUGIN_PATH=${GST_PLUGIN_BUILD_DIR}"
   "GST_PLUGIN_SYSTEM_PATH="
-  "GST_REGISTRY=${CMAKE_BINARY_DIR}/test-registry.bin"
   "GST_REGISTRY_FORK=no"
-  "HOME=${CMAKE_BINARY_DIR}"
 )
 if(LIBUVC_RUNTIME_DIR)
   list(APPEND _smoke_env "LD_LIBRARY_PATH=${LIBUVC_RUNTIME_DIR}")
@@ -280,7 +252,7 @@ function(add_cache_race_variant variant sanitizer)
     set(_cache_race_extra APPEND_ENV
       "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan_cache.suppressions:halt_on_error=1:ignore_noninstrumented_modules=1")
   endif()
-  add_gstcheck_multicase_test(${testexe} "cache_race" "" "${_cache_race_cases}" ${_cache_race_extra})
+  add_gstcheck_multicase_test(${testexe} "" "${_cache_race_cases}" ${_cache_race_extra})
 endfunction()
 
 add_cache_race_variant("" "address")
@@ -380,21 +352,16 @@ function(add_mock_harness_variant variant sanitizer)
   # plugin (GST_COREELEMENTS_PLUGIN, for fakesink) are visible to the test. The
   # standard ASAN_OPTIONS (detect_leaks=0) / TSAN_OPTIONS (tsan.suppressions,
   # ignore_noninstrumented_modules) come from setup_gst_test_environment.
-  setup_gst_test_environment("mock${suffix}" "${sanitizer}")
+  setup_gst_test_environment("${sanitizer}")
   set(_env "GST_PLUGIN_PATH=${plugdir}" ${GST_TEST_ENV})
 
   add_test(NAME ${ctestname} COMMAND ${testexe})
   set_tests_properties(${ctestname} PROPERTIES
     ENVIRONMENT "${_env}"
-    # The element's control thread binds a fixed /tmp/libuvc_control socket, so
-    # the mock variants must not run concurrently even under `ctest -j`.
-    RESOURCE_LOCK uvc_control_socket
     TIMEOUT 120
   )
 
-  # --- lifecycle regression tests (unlock/unlock_stop + control_mutex) ---
-  # Reuses the same mock-backed plugin and isolated env as the smoke test; a
-  # per-test GST_CHECKS selects one case so each gets its own mock config.
+  # Share the plugin, not writable state.
   set(lifecycleexe "test_lifecycle${suffix}")
   add_executable(${lifecycleexe} test_lifecycle.c)
   target_link_libraries(${lifecycleexe} PRIVATE
@@ -407,19 +374,11 @@ function(add_mock_harness_variant variant sanitizer)
 
   # DISCONNECT mode (one frame, then silence) makes create() block, so the test
   # exercises unlock() interrupting it on teardown.
-  add_test(NAME unlock_shutdown${suffix} COMMAND ${lifecycleexe})
-  set_tests_properties(unlock_shutdown${suffix} PROPERTIES
-    ENVIRONMENT "${_env};GST_CHECKS=test_unlock_shutdown;MOCK_UVC_FRAME_MODE=disconnect"
-    RESOURCE_LOCK uvc_control_socket
-    TIMEOUT 120
-  )
-
-  add_test(NAME mutex_restart${suffix} COMMAND ${lifecycleexe})
-  set_tests_properties(mutex_restart${suffix} PROPERTIES
-    ENVIRONMENT "${_env};GST_CHECKS=test_mutex_restart"
-    RESOURCE_LOCK uvc_control_socket
-    TIMEOUT 120
-  )
+  set(_lifecycle_cases
+    "unlock_shutdown${suffix}:test_unlock_shutdown:MOCK_UVC_FRAME_MODE=disconnect"
+    "mutex_restart${suffix}:test_mutex_restart")
+  add_gstcheck_multicase_test(${lifecycleexe} "${sanitizer}"
+    "${_lifecycle_cases}" PREPEND_ENV "GST_PLUGIN_PATH=${plugdir}")
 endfunction()
 
 add_mock_harness_variant("" "")
@@ -447,9 +406,7 @@ set(_device_select_cases
   "device_restart_leak:test_device_restart_leak"
   "device_selector:test_device_selector"
 )
-# start() spawns the control thread which binds the fixed /tmp/libuvc_control
-# socket, so these must not run concurrently (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_device_select "device-select"
+add_gstcheck_multicase_test(test_device_select
   "${STATIC_SUITE_SANITIZER}" "${_device_select_cases}")
 
 # -----------------------------------------------------------------------------
@@ -480,7 +437,7 @@ function(add_ptz_variant suffix sanitizer)
     list(APPEND _ptz_cases
       "ptz_write_${scenario}${suffix}:test_ptz_write:PTZ_CASE=${scenario}")
   endforeach()
-  add_gstcheck_multicase_test(test_ptz${suffix} "ptz" "${sanitizer}" "${_ptz_cases}")
+  add_gstcheck_multicase_test(test_ptz${suffix} "${sanitizer}" "${_ptz_cases}")
 endfunction()
 
 add_ptz_variant("" "${STATIC_SUITE_SANITIZER}")
@@ -493,10 +450,7 @@ endif()
 #
 # Same single-executable, statically-registered shape as test_ptz so start()/
 # stop() run the REAL socket bind/unbind against the filesystem (only libuvc is
-# mocked). No RESOURCE_LOCK is needed: each case binds a per-instance path under
-# its own private $XDG_RUNTIME_DIR (created in the test), so nothing collides on
-# the old fixed /tmp/libuvc_control path - which is gone now that the socket is
-# opt-in and per-instance.
+# mocked). Each case binds under its own private $XDG_RUNTIME_DIR.
 #
 # Built in plain, ASAN, and TSAN variants. The TSAN variant is the gate for the
 # control-socket lifecycle race (close_during_select): the element TUs and the
@@ -555,10 +509,8 @@ function(add_socket_variant variant sanitizer)
     list(APPEND _socket_cases
       "socket_release_${scenario}${suffix}:test_socket_release:SOCKET_CASE=${scenario}")
   endforeach()
-  # No RESOURCE_LOCK: each case binds a per-instance path under its own private
-  # $XDG_RUNTIME_DIR, so nothing collides and they can run concurrently.
-  add_gstcheck_multicase_test(${testexe} "socket${suffix}" "${sanitizer}"
-    "${_socket_cases}" NO_RESOURCE_LOCK)
+  add_gstcheck_multicase_test(${testexe} "${sanitizer}"
+    "${_socket_cases}")
 endfunction()
 
 add_socket_variant("" "")
@@ -592,9 +544,7 @@ target_link_libraries(test_error_map PRIVATE
 # Isolate the GStreamer registry/HOME, and make a vendored libuvc resolvable at
 # run time when it was built via FetchContent (see top-level CMakeLists.txt).
 set(_errmap_env
-  "GST_REGISTRY=${CMAKE_BINARY_DIR}/errmap-registry.bin"
   "GST_REGISTRY_FORK=no"
-  "HOME=${CMAKE_BINARY_DIR}"
 )
 if(LIBUVC_RUNTIME_DIR)
   list(APPEND _errmap_env "LD_LIBRARY_PATH=${LIBUVC_RUNTIME_DIR}")
@@ -679,11 +629,6 @@ function(add_sps_bounds_variant variant sanitizer)
   # G_SLICE=always-malloc so each GObject instance is a plain malloc with an ASan
   # redzone right after it - otherwise the oversized NAL copy would land inside
   # the instance (intra-object) where ASan cannot see it.
-  setup_gst_test_environment("bounds${suffix}" "${sanitizer}")
-  set(_base_env "GST_PLUGIN_PATH=${plugdir}" ${GST_TEST_ENV})
-  if(sanitizer STREQUAL "address")
-    list(APPEND _base_env "G_SLICE=always-malloc")
-  endif()
 
   # "<ctest name>:<gst-check test fn>:<feeder mode>:<codec>" - one ctest entry
   # each via GST_CHECKS. The SPS case overflows the H.264 SPS buffer (default
@@ -699,7 +644,11 @@ function(add_sps_bounds_variant variant sanitizer)
     list(GET _parts 2 _bmode)
     list(GET _parts 3 _bcodec)
 
-    set(_env ${_base_env})
+    setup_gst_test_environment("${sanitizer}")
+    set(_env "GST_PLUGIN_PATH=${plugdir}" ${GST_TEST_ENV})
+    if(sanitizer STREQUAL "address")
+      list(APPEND _env "G_SLICE=always-malloc")
+    endif()
     list(APPEND _env "MOCK_UVC_FRAME_MODE=${_bmode}" "GST_CHECKS=${_btestfn}")
     if(NOT _bcodec STREQUAL "")
       list(APPEND _env "${_bcodec}")
@@ -708,9 +657,6 @@ function(add_sps_bounds_variant variant sanitizer)
     add_test(NAME ${_bctestname} COMMAND ${testexe})
     set_tests_properties(${_bctestname} PROPERTIES
       ENVIRONMENT "${_env}"
-      # Shares the element's fixed /tmp/libuvc_control socket with the other mock
-      # variants, so it must not run concurrently with them under `ctest -j`.
-      RESOURCE_LOCK uvc_control_socket
       TIMEOUT 120
     )
   endforeach()
@@ -777,9 +723,7 @@ function(add_pts_safety_variant variant sanitizer)
     set(_pts_extra APPEND_ENV
       "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan_pts.suppressions:halt_on_error=1:ignore_noninstrumented_modules=1")
   endif()
-  # start() binds the fixed /tmp/libuvc_control socket, so these must not run
-  # concurrently (RESOURCE_LOCK, applied by helper).
-  add_gstcheck_multicase_test(${testexe} "pts" "" "${_pts_cases}" ${_pts_extra})
+  add_gstcheck_multicase_test(${testexe} "" "${_pts_cases}" ${_pts_extra})
 endfunction()
 
 add_pts_safety_variant("" "")
@@ -833,15 +777,12 @@ function(add_usb_teardown_variant variant sanitizer)
   )
   apply_sanitizer_flags(${testexe} "${sanitizer}")
 
-  setup_gst_test_environment("usb-teardown${suffix}" "${sanitizer}")
+  setup_gst_test_environment("${sanitizer}")
   set(_env ${GST_TEST_ENV})
 
   add_test(NAME usb_teardown${suffix} COMMAND ${testexe})
   set_tests_properties(usb_teardown${suffix} PROPERTIES
     ENVIRONMENT "${_env}"
-    # start() binds the fixed /tmp/libuvc_control socket via the control thread,
-    # so this must not run concurrently with the other start()-driven suites.
-    RESOURCE_LOCK uvc_control_socket
     TIMEOUT 120
   )
 endfunction()
@@ -922,7 +863,7 @@ function(add_negotiate_variant variant sanitizer)
     # Helper called with "" so the standard ASAN branch is bypassed: the leak
     # case needs detect_leaks=1 + LSAN suppressions, the edge cases need the
     # standard detect_leaks=0 - both are applied case-by-case below.
-    setup_gst_test_environment("negotiate-${_ctestname}" "")
+    setup_gst_test_environment("")
     set(_neg_env ${GST_TEST_ENV})
     list(APPEND _neg_env "GST_CHECKS=${_testfn}")
     if(NOT sanitizer STREQUAL "")
@@ -942,10 +883,6 @@ function(add_negotiate_variant variant sanitizer)
     add_test(NAME ${_ctestname} COMMAND ${testexe})
     set_tests_properties(${_ctestname} PROPERTIES
       ENVIRONMENT "${_neg_env}"
-      # start() binds the fixed /tmp/libuvc_control socket via the control thread,
-      # so these must not run concurrently with each other or the other
-      # start()-driven suites under `ctest -j`.
-      RESOURCE_LOCK uvc_control_socket
       TIMEOUT 120
     )
   endforeach()
@@ -1008,10 +945,7 @@ set(_quirks_cases
   "probe_policy_double_attempt_cap:test_probe_policy_double_is_capped_at_two_attempts"
   "probe_policy_invalid_value:test_probe_policy_invalid_value_warns_once_and_uses_default"
 )
-# These cases enter PLAYING -> start(), which may spawn the control thread, so
-# keep them off the shared control-socket resource like the other start()-driven
-# suites (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_quirks "quirks"
+add_gstcheck_multicase_test(test_quirks
   "${STATIC_SUITE_SANITIZER}" "${_quirks_cases}")
 
 # -----------------------------------------------------------------------------
@@ -1036,9 +970,7 @@ set(_pts_monotonic_cases
   "pts_monotonic:test_pts_monotonic"
   "restart_idr:test_restart_idr"
 )
-# start() binds the fixed /tmp/libuvc_control socket via the control thread, so
-# these must not run concurrently (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_pts_monotonic "pts-monotonic"
+add_gstcheck_multicase_test(test_pts_monotonic
   "${STATIC_SUITE_SANITIZER}" "${_pts_monotonic_cases}")
 
 # -----------------------------------------------------------------------------
@@ -1050,7 +982,7 @@ set(_v4l2_cases
   "v4l2_probe:test_exact_usb_does_not_open_video_node"
   "v4l2_probe_nonfatal:test_default_usb_does_not_need_video_node"
 )
-add_gstcheck_multicase_test(test_v4l2_probe "start-without-v4l2"
+add_gstcheck_multicase_test(test_v4l2_probe
   "${STATIC_SUITE_SANITIZER}" "${_v4l2_cases}")
 
 # -----------------------------------------------------------------------------
@@ -1061,7 +993,7 @@ add_gstcheck_multicase_test(test_v4l2_probe "start-without-v4l2"
 # this element, and its whole contract is expressible against a synthetic sysfs
 # tree. Every case builds that tree in a temp dir and drives the REAL writes, so
 # the device-vs-port attribute split and the leaf-target vetoes are asserted
-# rather than assumed. No RESOURCE_LOCK: nothing here binds the control socket.
+# rather than assumed.
 # -----------------------------------------------------------------------------
 add_executable(test_usb_port_recovery
   test_usb_port_recovery.c
@@ -1089,8 +1021,8 @@ set(_usb_port_recovery_cases
   "usb_recovery_no_target:test_missing_target_is_reported_not_guessed"
   "usb_recovery_denied:test_unwritable_attribute_reports_denied"
 )
-add_gstcheck_multicase_test(test_usb_port_recovery "usb-port-recovery"
-  "${STATIC_SUITE_SANITIZER}" "${_usb_port_recovery_cases}" NO_RESOURCE_LOCK)
+add_gstcheck_multicase_test(test_usb_port_recovery
+  "${STATIC_SUITE_SANITIZER}" "${_usb_port_recovery_cases}")
 
 # -----------------------------------------------------------------------------
 # Live-source polish tests (Task 19).
@@ -1117,9 +1049,7 @@ set(_live_source_cases
   "spspps_key_snapshot:test_spspps_key_snapshot:"
   "cache_open_null_path:test_cache_open_null_path:"
 )
-# start() may spawn the control thread, so keep these off the shared socket
-# resource like the other start()-driven suites (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_live_source "live-source"
+add_gstcheck_multicase_test(test_live_source
   "${STATIC_SUITE_SANITIZER}" "${_live_source_cases}")
 
 add_static_gstcheck_exe(test_cache_publish)
@@ -1133,7 +1063,7 @@ foreach(scenario atomic short close rename denied selector component empty unset
   list(APPEND _publish_cases
     "cache_publish_${scenario}:test_cache_publish:CACHE_CASE=${scenario}")
 endforeach()
-add_gstcheck_multicase_test(test_cache_publish "cache-publish"
+add_gstcheck_multicase_test(test_cache_publish
   "${STATIC_SUITE_SANITIZER}" "${_publish_cases}")
 
 add_static_gstcheck_exe(test_cache_session WRAP uvc_start_streaming)
@@ -1147,7 +1077,7 @@ foreach(scenario avc hevc codec selector geometry reopen restart reload setter b
                  builtin_no_rate_reopen builtin_no_rate_change)
   list(APPEND _session_cases "cache_session_${scenario}:test_session_${scenario}")
 endforeach()
-add_gstcheck_multicase_test(test_cache_session "cache-session"
+add_gstcheck_multicase_test(test_cache_session
   "${STATIC_SUITE_SANITIZER}" "${_session_cases}")
 
 add_static_gstcheck_exe(test_cache_load WRAP fopen ferror feof fclose)
@@ -1155,7 +1085,7 @@ set(_load_cases "")
 foreach(scenario avc hevc limit io readers)
   list(APPEND _load_cases "cache_load_${scenario}:test_cache_load:LOAD_CASE=${scenario}")
 endforeach()
-add_gstcheck_multicase_test(test_cache_load "cache-load"
+add_gstcheck_multicase_test(test_cache_load
   "${STATIC_SUITE_SANITIZER}" "${_load_cases}")
 
 add_static_gstcheck_exe(test_live_headers WRAP rename gst_buffer_new_allocate gst_buffer_fill)
@@ -1168,7 +1098,7 @@ foreach(scenario late split partial delta conflict carry repeat gate start4 star
     flush gap restart reopen alloc map fill cancel sibling overtaken)
   list(APPEND _header_cases "live_headers_${scenario}:test_live_headers:HEADER_CASE=${scenario}")
 endforeach()
-add_gstcheck_multicase_test(test_live_headers "live-headers"
+add_gstcheck_multicase_test(test_live_headers
   "${STATIC_SUITE_SANITIZER}" "${_header_cases}")
 
 # -----------------------------------------------------------------------------
@@ -1195,8 +1125,8 @@ set(_au_alignment_cases
 )
 # The cases never call start(), so nothing binds the shared control socket and
 # they can run concurrently under `ctest -j`.
-add_gstcheck_multicase_test(test_au_alignment "au-alignment"
-  "${STATIC_SUITE_SANITIZER}" "${_au_alignment_cases}" NO_RESOURCE_LOCK)
+add_gstcheck_multicase_test(test_au_alignment
+  "${STATIC_SUITE_SANITIZER}" "${_au_alignment_cases}")
 
 add_static_gstcheck_exe(test_hevc_picture)
 set(_hevc_picture_cases
@@ -1213,8 +1143,8 @@ set(_hevc_picture_cases
   "au_hevc_gate0:test_au_hevc_gate0"
   "au_hevc_time0:test_au_hevc_time0"
 )
-add_gstcheck_multicase_test(test_hevc_picture "hevc-picture"
-  "${STATIC_SUITE_SANITIZER}" "${_hevc_picture_cases}" NO_RESOURCE_LOCK)
+add_gstcheck_multicase_test(test_hevc_picture
+  "${STATIC_SUITE_SANITIZER}" "${_hevc_picture_cases}")
 
 add_static_gstcheck_exe(test_nal_scan WRAP g_try_realloc_n)
 target_compile_options(test_nal_scan PRIVATE -finstrument-functions)
@@ -1222,15 +1152,15 @@ set(_nal_scan_cases "")
 foreach(scenario avc hevc growth refused)
   list(APPEND _nal_scan_cases "nal_scan_${scenario}:test_nal_scan_${scenario}")
 endforeach()
-add_gstcheck_multicase_test(test_nal_scan "nal-scan"
-  "${STATIC_SUITE_SANITIZER}" "${_nal_scan_cases}" NO_RESOURCE_LOCK)
+add_gstcheck_multicase_test(test_nal_scan
+  "${STATIC_SUITE_SANITIZER}" "${_nal_scan_cases}")
 
 # -----------------------------------------------------------------------------
 # NAL parser unit tests (Task 15). Pure C against the real parser in
-# frame_pipeline.c: no UVC device, no GStreamer runtime, no mock feeder. The TU
+# frame_pipeline.c: no UVC device or mock feeder. The TU
 # is linked whole, so frame_callback()'s only element-internal references (the
 # debug category and store_spspps) are satisfied by stubs in test_nal_parse.c;
-# the parser functions under test touch neither. Three argv-selected suites; the
+# the parser functions under test touch neither. Twelve argv-selected suites; the
 # ASAN variant is the teeth for the bounds suite (over-read on truncated /
 # oversized / merged NAL buffers).
 # -----------------------------------------------------------------------------
@@ -1259,21 +1189,15 @@ function(add_nal_parse_variant variant sanitizer)
   target_link_options(${testexe} PRIVATE -Wl,--wrap=memchr)
   apply_sanitizer_flags(${testexe} "${sanitizer}")
 
-  # Pure-C parser test: no GStreamer runtime, registry, or device, so it needs
-  # only the bare ASAN_OPTIONS (not the full setup_gst_test_environment block).
-  set(_nal_env "")
-  if(sanitizer STREQUAL "address")
-    set(_nal_env "ASAN_OPTIONS=detect_leaks=0:abort_on_error=1:halt_on_error=1")
-  endif()
+  # main calls gst_init for the debug category, but needs no plugin scan.
+  setup_gst_test_environment("${sanitizer}")
 
   foreach(_suite multislice startcode bounds
                  multislice_h265 startcode_h265 bounds_h265
                  store_bounds fuzz_seed overflow count_bound
                  search search_jumps)
     add_test(NAME nal_parse_${_suite}${suffix} COMMAND ${testexe} ${_suite})
-    if(_nal_env)
-      set_tests_properties(nal_parse_${_suite}${suffix} PROPERTIES ENVIRONMENT "${_nal_env}")
-    endif()
+    set_tests_properties(nal_parse_${_suite}${suffix} PROPERTIES ENVIRONMENT "${GST_TEST_ENV}")
   endforeach()
 endfunction()
 
@@ -1395,9 +1319,7 @@ function(add_functional_variant variant sanitizer)
   )
   # GST_PLUGIN_PATH (PREPEND_ENV) points the test at the mock-backed plugin; the
   # standard ASAN_OPTIONS / TSAN_OPTIONS (tsan.suppressions) come from the helper.
-  # Shares the mock plugin with the other mock variants; keep it off the shared
-  # control-socket resource like the rest (RESOURCE_LOCK, applied by helper).
-  add_gstcheck_multicase_test(${testexe} "functional" "${sanitizer}"
+  add_gstcheck_multicase_test(${testexe} "${sanitizer}"
     "${_functional_cases}" PREPEND_ENV "GST_PLUGIN_PATH=${plugdir}")
 endfunction()
 
@@ -1456,10 +1378,9 @@ set(_reconnect_cases
   "loss_notice_at_stop_ignored:test_loss_notice_at_stop_ignored"
   "loss_notice_settle_keeps_pace:test_loss_notice_settle_keeps_pace"
 )
-# start() may spawn the control thread, so keep these off the shared socket
-# resource like the other start()-driven suites (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_reconnect "reconnect"
+add_gstcheck_multicase_test(test_reconnect
   "${STATIC_SUITE_SANITIZER}" "${_reconnect_cases}")
+set_tests_properties(reconnect_exhaustion PROPERTIES COST 40)
 
 # -----------------------------------------------------------------------------
 # Reconnect exhaustion teardown-order test (Task 8, harden-v2).
@@ -1507,16 +1428,13 @@ function(add_reconnect_teardown_variant variant sanitizer)
   )
   apply_sanitizer_flags(${testexe} "${sanitizer}")
 
-  setup_gst_test_environment("reconnect-teardown${suffix}" "${sanitizer}")
+  setup_gst_test_environment("${sanitizer}")
   set(_rt_env ${GST_TEST_ENV})
   list(APPEND _rt_env "GST_CHECKS=test_reconnect_teardown_order")
 
   add_test(NAME reconnect_teardown_order${suffix} COMMAND ${testexe})
   set_tests_properties(reconnect_teardown_order${suffix} PROPERTIES
     ENVIRONMENT "${_rt_env}"
-    # start() binds the fixed control socket via the control thread, so keep this
-    # off the shared socket resource like the other start()-driven suites.
-    RESOURCE_LOCK uvc_control_socket
     TIMEOUT 120
   )
 endfunction()
@@ -1542,9 +1460,7 @@ set(_transfer_buffers_cases
   "transfer_buffers_reconnect_reapply:test_transfer_buffers_reconnect_reapply"
   "transfer_buffers_io_error:test_transfer_buffers_start_streaming_io_error"
 )
-# start() binds the fixed /tmp/libuvc_control socket via the control thread, so
-# these must not run concurrently (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_transfer_buffers "transfer-buffers"
+add_gstcheck_multicase_test(test_transfer_buffers
   "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_cases}")
 
 # Refused payload hints, buffer counts, starts and caps.
@@ -1566,8 +1482,8 @@ set(_stream_control_cases
   "stream_control_live_mode:test_stream_control_live_mode"
   "stream_control_resume:test_stream_control_resume"
 )
-add_gstcheck_multicase_test(test_stream_control "stream-control"
-  "${STATIC_SUITE_SANITIZER}" "${_stream_control_cases}" NO_RESOURCE_LOCK)
+add_gstcheck_multicase_test(test_stream_control
+  "${STATIC_SUITE_SANITIZER}" "${_stream_control_cases}")
 
 # Rate choice and the camera's answer to it.
 add_static_gstcheck_exe(test_frame_rate)
@@ -1577,8 +1493,8 @@ foreach(_case order whole broadcast range ambiguous answer empty hint reopen fal
     streams new60 new24 new15 narrow limit30 limit60 replacement changed_range
     rounded_60 rounded_24 rounded_15 rounded_30 rounded_step rounded_reopen rounded_retry
     event event_reopen event_retry event_linked event_flushing area offset)
-  add_gstcheck_multicase_test(test_frame_rate "frame-rate" "${STATIC_SUITE_SANITIZER}"
-    "frame_rate_${_case}:test_frame_rate:RATE_CASE=${_case}" NO_RESOURCE_LOCK)
+  add_gstcheck_multicase_test(test_frame_rate "${STATIC_SUITE_SANITIZER}"
+    "frame_rate_${_case}:test_frame_rate:RATE_CASE=${_case}")
 endforeach()
 
 # Recovery waits and reconnect tries on a counter instead of a clock.
@@ -1610,8 +1526,8 @@ set(_recovery_budget_cases
   "recovery_budget_log:test_recovery_budget_log"
   "recovery_budget_success:test_recovery_budget_success"
 )
-add_gstcheck_multicase_test(test_recovery_budget "recovery-budget"
-  "${STATIC_SUITE_SANITIZER}" "${_recovery_budget_cases}" NO_RESOURCE_LOCK)
+add_gstcheck_multicase_test(test_recovery_budget
+  "${STATIC_SUITE_SANITIZER}" "${_recovery_budget_cases}")
 
 # -----------------------------------------------------------------------------
 # PTS drift-bound regression guard (Task 1, harden-v2). Committed RED.
@@ -1666,14 +1582,9 @@ function(add_pts_drift_variant variant sanitizer)
     target_link_options(${testexe} PRIVATE ${san_opts})
   endif()
 
-  set(_drift_home "${CMAKE_BINARY_DIR}/pts-drift-home${suffix}")
-  file(MAKE_DIRECTORY ${_drift_home})
-
   set(_drift_env
     "GST_PLUGIN_SYSTEM_PATH="
-    "GST_REGISTRY=${CMAKE_BINARY_DIR}/pts-drift-registry${suffix}.bin"
     "GST_REGISTRY_FORK=no"
-    "HOME=${_drift_home}"
     "CK_FORK=no"
     "GST_CHECKS=test_pts_drift"
     "GST_COREELEMENTS_PLUGIN=${GST_PLUGINS_DIR}/libgstcoreelements.so"
@@ -1683,8 +1594,6 @@ function(add_pts_drift_variant variant sanitizer)
       "ASAN_OPTIONS=detect_leaks=0:abort_on_error=1:halt_on_error=1")
   endif()
 
-  # No RESOURCE_LOCK: the test never enters PLAYING and never calls start(), so
-  # it spawns no control thread and binds no socket - it can run concurrently.
   add_test(NAME pts_drift${suffix} COMMAND ${testexe})
   set_tests_properties(pts_drift${suffix} PROPERTIES
     ENVIRONMENT "${_drift_env}"
@@ -1727,9 +1636,7 @@ set(_framerate_mismatch_cases
   "framerate_mismatch_pts:test_framerate_mismatch_pts:"
   "framerate_mismatch_no_renegotiate:test_framerate_mismatch_no_renegotiate:MOCK_UVC_FRAME_INTERVAL_US=41667"
 )
-# framerate_mismatch_no_renegotiate enters PLAYING -> start(); keep both off the
-# shared control-socket resource like the rest (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_framerate_mismatch "framerate-mismatch"
+add_gstcheck_multicase_test(test_framerate_mismatch
   "${STATIC_SUITE_SANITIZER}" "${_framerate_mismatch_cases}")
 
 # -----------------------------------------------------------------------------
@@ -1767,11 +1674,7 @@ target_link_libraries(test_pts_resume PRIVATE
 )
 apply_sanitizer_flags(test_pts_resume "${STATIC_SUITE_SANITIZER}")
 
-# No RESOURCE_LOCK: the test never enters PLAYING via the pipeline and never
-# calls start(), so it spawns no control thread and binds no socket - it can run
-# concurrently with everything else under `ctest -j`. (change_state is invoked
-# directly for the PAUSED->PLAYING transition, which does not call start().)
-setup_gst_test_environment("pts-resume" "${STATIC_SUITE_SANITIZER}")
+setup_gst_test_environment("${STATIC_SUITE_SANITIZER}")
 set(_resume_env ${GST_TEST_ENV})
 list(APPEND _resume_env "GST_CHECKS=test_paused_playing_rebaseline")
 
@@ -1854,7 +1757,7 @@ function(add_clock_discontinuity_variant variant sanitizer)
     # Like the PTS race suite, use the dedicated tsan_pts.suppressions (the
     # permanent GMutex-futex blind spot), so pass "" to the helper and append the
     # bespoke TSAN_OPTIONS here.
-    setup_gst_test_environment("clockjump-${_ctestname}" "")
+    setup_gst_test_environment("")
     set(_cj_env ${GST_TEST_ENV})
     list(APPEND _cj_env "GST_CHECKS=${_testfn}")
     if(sanitizer STREQUAL "thread")
@@ -1862,8 +1765,6 @@ function(add_clock_discontinuity_variant variant sanitizer)
         "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan_pts.suppressions:halt_on_error=1:ignore_noninstrumented_modules=1")
     endif()
 
-    # No RESOURCE_LOCK: the test never enters PLAYING and never calls start(), so
-    # it spawns no control thread and binds no socket - it can run concurrently.
     add_test(NAME ${_ctestname} COMMAND ${testexe})
     set_tests_properties(${_ctestname} PROPERTIES
       ENVIRONMENT "${_cj_env}"
@@ -1894,8 +1795,8 @@ set(_clock_reset_cases
   "clock_reset_limit:test_clock_reset_limit"
   "clock_reset_exhausted:test_clock_reset_exhausted"
 )
-add_gstcheck_multicase_test(test_clock_reset "clock-reset"
-  "${STATIC_SUITE_SANITIZER}" "${_clock_reset_cases}" NO_RESOURCE_LOCK)
+add_gstcheck_multicase_test(test_clock_reset
+  "${STATIC_SUITE_SANITIZER}" "${_clock_reset_cases}")
 
 # -----------------------------------------------------------------------------
 # mpegtsmux jitter-tolerance QA (Task 14, harden-v2).
@@ -1917,17 +1818,13 @@ if(FFPROBE_EXECUTABLE AND BASH_EXECUTABLE)
   add_test(NAME av_mux_jitter
     COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/qa/av_mux_check.sh av)
   set_tests_properties(av_mux_jitter PROPERTIES
-    ENVIRONMENT "MOCK_PLUGIN_DIR=${CMAKE_BINARY_DIR}/gstreamer-1.0-mock"
-    # The mock .so is built by add_mock_harness_variant; ctest does not build, so
-    # keep this off the shared control-socket resource because it launches its
-    # own gst process that may bind the element's control thread.
-    RESOURCE_LOCK uvc_control_socket
+    ENVIRONMENT "WORKDIR=;MOCK_PLUGIN_DIR=${CMAKE_BINARY_DIR}/gstreamer-1.0-mock"
     TIMEOUT 180)
 
   add_test(NAME av_mux_jitter_audio_only
     COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/qa/av_mux_check.sh audio)
   set_tests_properties(av_mux_jitter_audio_only PROPERTIES
-    ENVIRONMENT "MOCK_PLUGIN_DIR=${CMAKE_BINARY_DIR}/gstreamer-1.0-mock"
+    ENVIRONMENT "WORKDIR=;MOCK_PLUGIN_DIR=${CMAKE_BINARY_DIR}/gstreamer-1.0-mock"
     TIMEOUT 180)
 else()
   message(STATUS "av_mux_jitter QA disabled (ffprobe or bash not found)")
@@ -1963,10 +1860,7 @@ set(_compat_cases
   "compat_pipeline_parse_h264:test_compat_pipeline_parse_h264"
   "compat_pipeline_parse_h265:test_compat_pipeline_parse_h265"
 )
-# The pipeline-parse cases enter PLAYING -> start(), which may spawn the control
-# thread, so keep them off the shared control-socket resource like the other
-# start()-driven suites (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_compat "compat"
+add_gstcheck_multicase_test(test_compat
   "${STATIC_SUITE_SANITIZER}" "${_compat_cases}")
 
 add_executable(test_uvc_quality test_uvc_quality.c mock_libuvc.c)
@@ -1989,7 +1883,7 @@ add_executable(quality_probe board/quality_probe.c)
 target_compile_definitions(quality_probe PRIVATE QUALITY_CORE="${GST_PLUGINS_DIR}/libgstcoreelements.so")
 target_link_libraries(quality_probe PRIVATE PkgConfig::GST ${CMAKE_DL_LIBS})
 apply_sanitizer_flags(quality_probe "${STATIC_SUITE_SANITIZER}")
-setup_gst_test_environment(quality "${STATIC_SUITE_SANITIZER}")
+setup_gst_test_environment("${STATIC_SUITE_SANITIZER}")
 add_test(NAME uvc_quality_selftest
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/qa/uvc-quality.sh selftest)
 set_tests_properties(uvc_quality_selftest PROPERTIES TIMEOUT 90
@@ -2017,3 +1911,13 @@ set_tests_properties(uvc_quality_legs PROPERTIES
   LABELS "picture-ledger;asymmetric-legs;closing-witness;device-identity;rule-inventory"
   ENVIRONMENT "${GST_TEST_ENV};QUALITY_BUILD=${CMAKE_BINARY_DIR}"
   FAIL_REGULAR_EXPRESSION "Sanitizer:;runtime error:")
+
+# Apply writable paths after all case-specific environments, including tests
+# outside the gst-check helpers. The CI inventory checks every registration.
+get_property(_tests DIRECTORY PROPERTY TESTS)
+foreach(_test IN LISTS _tests)
+  set(_state "${CMAKE_BINARY_DIR}/test-state/${_test}")
+  file(MAKE_DIRECTORY "${_state}/home" "${_state}/tmp")
+  set_property(TEST "${_test}" APPEND PROPERTY ENVIRONMENT
+    "HOME=${_state}/home" "GST_REGISTRY=${_state}/registry.bin" "TMPDIR=${_state}/tmp")
+endforeach()
