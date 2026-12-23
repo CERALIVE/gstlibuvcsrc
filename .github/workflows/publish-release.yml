@@ -90,19 +90,23 @@ jobs:
 
       - name: Install build + GStreamer dev dependencies
         run: |
+          # Both inventories need ffprobe, but only capture runs the mux pipelines.
+          cmake --version
+          mux=()
+          if [[ "${{ matrix.shard }}" == capture ]]; then
+            mux=(gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+                 gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly)
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
-            cmake \
             git \
             pkg-config \
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
             libjpeg-dev \
             libusb-1.0-0-dev \
-            ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-            ccache
+            ffmpeg "${mux[@]}" ccache
 
       - name: Cache ccache
         uses: actions/cache@v6
