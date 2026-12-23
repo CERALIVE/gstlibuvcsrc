@@ -396,7 +396,9 @@ static void
 setup_faults (void)
 {
   setup ();
-  runtime_dir = g_dir_make_tmp ("uvc-ptz-XXXXXX", NULL);
+  /* The per-case TMPDIR can exceed the Unix socket path limit. */
+  runtime_dir = g_strdup ("/tmp/uvc-ptz-XXXXXX");
+  fail_unless (g_mkdtemp (runtime_dir) != NULL);
   g_setenv ("XDG_RUNTIME_DIR", runtime_dir, TRUE);
   sem_init (&pictures, 0, 0);
   sem_init (&held, 0, 0);

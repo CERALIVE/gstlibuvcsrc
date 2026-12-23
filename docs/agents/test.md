@@ -80,8 +80,18 @@ ctest --test-dir build -R "ptz_properties|ptz_capability_gate"
 Both workflows build with sanitizers. Each job checks the full case inventory,
 compares both CTest selections with it, then checks one JUnit report for
 exactly one pass per selected name. Picture runs the four ledger cases at
--j 4. Capture runs the complement at -j 8. Mock, lifecycle, bounds, ledger
-and mux cases have private writable paths. Only the teardown-order scenario
+-j 4. Capture runs the complement at -j 8. Each job checks its own complete configured inventory.
+
+Every registration gets a separate directory under `build/test-state/` for
+HOME, the GStreamer registry and TMPDIR. The check in `tests/ci_results.py`
+rejects missing, repeated, relative or shared paths before either shard runs.
+This includes the plain and ASan NAL parser cases: their entry point calls
+`gst_init` even though the parser itself needs no pipeline. Socket and PTZ
+fixtures create short, private runtime directories with random names so a
+long checkout path cannot overflow the Unix socket address. Neither uses
+a shared network port.
+
+Only the teardown-order scenario
 records the five waits instead of sleeping through them. Exhaustion runs
 early at cost 40 and keeps real time, as do resume and IDR re-gating.
 

@@ -8,26 +8,28 @@ from pathlib import Path
 
 
 def check_paths(tests: list[dict]) -> None:
-    families = (
-        "mock_",
-        "unlock_shutdown",
-        "mutex_restart",
-        "sps_bounds",
-        "vps_bounds",
-        "uvc_quality_",
-        "av_mux_jitter",
-    )
-    seen = set()
+    owners: dict[Path, str] = {}
+    errors: list[str] = []
     for test in tests:
         name = test["name"]
-        if not name.startswith(families):
-            continue
-        env = next(p["value"] for p in test["properties"] if p["name"] == "ENVIRONMENT")
+        env = [
+            entry
+            for prop in test.get("properties", [])
+            if prop["name"] == "ENVIRONMENT"
+            for entry in prop["value"]
+        ]
         for key in ("HOME", "GST_REGISTRY", "TMPDIR"):
             paths = [v.split("=", 1)[1] for v in env if v.startswith(key + "=")]
-            if len(paths) != 1 or not paths[0] or paths[0] in seen:
-                sys.exit(f"Missing or shared {key} for {name}: {paths}")
-            seen.add(paths[0])
+            if len(paths) != 1 or not Path(paths[0]).is_absolute():
+                errors.append(f"{name}: need one absolute {key}, got {paths}")
+                continue
+            path = Path(paths[0]).resolve()
+            if path in owners:
+                errors.append(f"{name}: shared {key} with {owners[path]}: {path}")
+            else:
+                owners[path] = name
+    if errors:
+        sys.exit("\n".join(errors))
 
 
 def inventory(directory: Path, label: str) -> set[str]:
