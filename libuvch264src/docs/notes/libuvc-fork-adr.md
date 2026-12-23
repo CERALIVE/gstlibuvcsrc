@@ -1,8 +1,8 @@
 # ADR: Migrate from build-time patches to CeraLive/libuvc fork
 
-**Status:** ACCEPTED  
-**Date:** 2026-06-15, upstream policy changed 2026-12-23  
-**Authors:** CeraLive  
+- **Status:** ACCEPTED
+- **Date:** 2026-06-15, upstream policy changed 2026-12-23
+- **Authors:** CeraLive
 
 ---
 
@@ -59,16 +59,22 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 **Why this pin moved.** It brings in upstream v0.0.10 and the fork's PRs #20 to #33.
 What matters to the plugin:
 
-- A UVC 1.5 camera with an encoding unit opens. So does one that lists its streaming
-  descriptors after the endpoint.
+- An encoding unit no longer makes the library refuse a UVC 1.5 camera. The unit is
+  skipped, so its controls are not available.
+- If a streaming interface has no descriptors of its own, those of its first endpoint
+  that has any are read. Neither change guarantees that a camera opens: it can still be
+  refused for another reason.
 - UVC 1.5 cameras get the 48-byte setup request of their specification, without a
   second try at 34 bytes.
-- A camera may commit a larger payload than it first offered if the mode was asked for
-  by whole frame rate. The exact interval call and the probe behind `max-payload` still
-  refuse that. See `bmaxpayload-analysis.md`.
+- `uvc_get_stream_ctrl_format_size()` accepts a payload above the camera's `GET_MAX`.
+  The exact interval call and the probe behind `max-payload` still refuse one above a
+  nonzero limit. `camera-compat.md` §3 explains which modes use which call.
 - A compressed picture above the camera's own `dwMaxVideoFrameSize` is dropped whole.
   It was cut at the limit and delivered before.
-- A refused stream start names its cause instead of always being `UVC_ERROR_IO`.
+- If the first USB transfer of a stream start is refused, the error is now I/O, no
+  permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other
+  cause. All of these were `UVC_ERROR_IO`. Once the first transfer is accepted, the
+  start succeeds even if a later one is refused, as before.
 - Pan, tilt and zoom writes fail when the camera takes none of their bytes. The old
   pin reported that as success.
 - `uvc_get_spec_version()` reports the camera's UVC version. The plugin does not call

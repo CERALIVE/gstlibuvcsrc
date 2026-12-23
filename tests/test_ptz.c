@@ -1141,10 +1141,11 @@ GST_START_TEST (test_ptz_capture_failure)
   GError *error = NULL;
   gst_message_parse_error (message, &error, NULL);
   gst_message_unref (message);
+  gboolean named = g_error_matches (error, GST_RESOURCE_ERROR,
+      GST_RESOURCE_ERROR_NOT_FOUND);
   g_print ("capture: refused=%d %s\n", refused, error->message);
-  fail_unless (refused && g_error_matches (error, GST_RESOURCE_ERROR,
-          GST_RESOURCE_ERROR_NOT_FOUND), "the first error must be the capture's");
   g_error_free (error);
+  fail_unless (refused && named, "the first error must be the capture's");
 }
 
 GST_END_TEST;
