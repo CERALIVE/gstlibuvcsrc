@@ -370,36 +370,42 @@ static uvc_device_handle_t *ptz_handle(GstLibuvcH264Src *self) {
 static uvc_error_t ptz_transfer(GstLibuvcH264Src *self, gint axis,
                                 enum uvc_req_code req, int32_t *v) {
     uvc_device_handle_t *devh = ptz_handle(self);
+    const gboolean is_zoom = axis == GST_LIBUVC_PTZ_ZOOM;
 
     if (devh == NULL)
         return UVC_ERROR_NO_DEVICE;
-    if (axis != GST_LIBUVC_PTZ_ZOOM) {
-        if (req == UVC_SET_CUR)
-            return uvc_set_pantilt_abs(devh, v[GST_LIBUVC_PTZ_PAN],
-                                       v[GST_LIBUVC_PTZ_TILT]);
-        /* A zero-byte reply looks like success but leaves BOTH outputs alone.
-         * Pick bounds that cannot describe a movable pair, not a sentinel
-         * that would rule out a valid minimum on either axis. */
-        int32_t sentinel = req == UVC_GET_MIN ? G_MAXINT32 : G_MININT32;
-        int32_t pan = sentinel, tilt = sentinel;
-        uvc_error_t got = uvc_get_pantilt_abs(devh, &pan, &tilt, req);
-        if (got == UVC_SUCCESS && pan == sentinel && tilt == sentinel) {
-            if (req == UVC_GET_RES)
-                return UVC_SUCCESS; /* clamping does not use the step */
-            return req == UVC_GET_CUR ? UVC_ERROR_IO : UVC_ERROR_NOT_SUPPORTED;
-        }
-        if (got == UVC_SUCCESS) {
-            v[GST_LIBUVC_PTZ_PAN] = pan;
-            v[GST_LIBUVC_PTZ_TILT] = tilt;
-        }
-        return got;
-    }
+    /* The unit these requests are addressed to. A camera without one has no such
+     * controls, and the pinned libuvc crashes when asked for them. */
+    const uvc_input_terminal_t *terminal = uvc_get_camera_terminal(devh);
+    if (terminal == NULL)
+        return UVC_ERROR_NOT_SUPPORTED;
+    if (req == UVC_SET_CUR)
+        return is_zoom ? uvc_set_zoom_abs(devh, (uint16_t) v[GST_LIBUVC_PTZ_ZOOM])
+                       : uvc_set_pantilt_abs(devh, v[GST_LIBUVC_PTZ_PAN],
+                                             v[GST_LIBUVC_PTZ_TILT]);
 
-    uint16_t zoom = (uint16_t) v[GST_LIBUVC_PTZ_ZOOM];
-    uvc_error_t res = req == UVC_SET_CUR ? uvc_set_zoom_abs(devh, zoom)
-                                         : uvc_get_zoom_abs(devh, &zoom, req);
-    v[GST_LIBUVC_PTZ_ZOOM] = zoom;
-    return res;
+    /* Not the typed getters: depending on its version libuvc reports an empty answer
+     * as success or as a failed transfer. The byte count tells the two apart. */
+    uint8_t data[8];
+    const int len = is_zoom ? 2 : 8;
+    int got = uvc_get_ctrl(devh, terminal->bTerminalID,
+                           is_zoom ? UVC_CT_ZOOM_ABSOLUTE_CONTROL
+                                   : UVC_CT_PANTILT_ABSOLUTE_CONTROL,
+                           data, len, req);
+    if (got < 0)
+        return got;
+    /* An empty zoom answer leaves the value alone. Clamping does not use the step. */
+    if (got == 0 && (is_zoom || req == UVC_GET_RES))
+        return UVC_SUCCESS;
+    if (got != len)
+        return req == UVC_GET_CUR ? UVC_ERROR_IO : UVC_ERROR_NOT_SUPPORTED;
+    if (is_zoom) {
+        v[GST_LIBUVC_PTZ_ZOOM] = GST_READ_UINT16_LE(data);
+    } else {
+        v[GST_LIBUVC_PTZ_PAN] = (int32_t) GST_READ_UINT32_LE(data);
+        v[GST_LIBUVC_PTZ_TILT] = (int32_t) GST_READ_UINT32_LE(data + 4);
+    }
+    return UVC_SUCCESS;
 }
 
 /* Ask the camera for whatever this handle has not answered yet about the control
@@ -417,9 +423,9 @@ static uvc_error_t ptz_refresh(GstLibuvcH264Src *self, gint axis) {
         res = ptz_transfer(self, axis, UVC_GET_MIN, min);
         if (res == UVC_SUCCESS) res = ptz_transfer(self, axis, UVC_GET_MAX, max);
         if (res == UVC_SUCCESS) res = ptz_transfer(self, axis, UVC_GET_RES, v);
-        /* A refusal or a malformed answer (libuvc passes the short count on) means
-         * the camera has no such control. Anything else is no answer: ask again
-         * with the next command instead of giving the control up. */
+        /* A refusal or a malformed answer means the camera has no such control.
+         * Anything else is no answer: ask again with the next command instead of
+         * giving the control up. */
         if (res < 0 && res != UVC_ERROR_PIPE && res != UVC_ERROR_NOT_SUPPORTED &&
             res != UVC_ERROR_OVERFLOW)
             return res;

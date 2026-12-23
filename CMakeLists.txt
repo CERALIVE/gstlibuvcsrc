@@ -20,12 +20,12 @@ enable_testing()
 find_package(PkgConfig REQUIRED)
 # Version floors. GStreamer 1.14 is the oldest series the plugin's pad/caps API
 # usage compiles against (Ubuntu 18.04 baseline); no known incompatibility on
-# the 1.x line, so no upper bound is imposed. libusb 1.0.20 is the floor for the
-# auto-detach-kernel-driver call the libuvc fork relies on.
+# the 1.x line, so no upper bound is imposed. libusb 1.0.21 is the floor for
+# libusb_interrupt_event_handler(), which newer versions of the libuvc fork call.
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0>=1.14)
 pkg_check_modules(GST_BASE REQUIRED IMPORTED_TARGET gstreamer-base-1.0>=1.14)
 pkg_check_modules(GST_CHECK REQUIRED IMPORTED_TARGET gstreamer-check-1.0>=1.14)
-pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0>=1.0.20)
+pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0>=1.0.21)
 
 # -----------------------------------------------------------------------------
 # libuvc dependency.

@@ -229,6 +229,13 @@ void mock_uvc_set_ptz_range(int32_t pan_min, int32_t pan_max,
  * with no PanTilt/Zoom unit so the element's probe gates every axis off. */
 void mock_uvc_set_ptz_supported(bool supported);
 
+/* Whether the device has a camera terminal (default true), the unit PTZ requests are
+ * addressed to. Not the same as mock_uvc_set_ptz_supported(false), where the camera
+ * refuses them: here there is nothing to send one to, and the pinned libuvc crashes
+ * when asked to. The mock refuses such a request and counts it instead. */
+void mock_uvc_set_camera_terminal(bool present);
+int mock_uvc_unaddressed_request_count(void);
+
 /* Last pan/tilt and zoom written via uvc_set_pantilt_abs()/uvc_set_zoom_abs()
  * (observability for assertions that a property actually drove the device). */
 void mock_uvc_get_last_pantilt(int32_t *pan, int32_t *tilt);

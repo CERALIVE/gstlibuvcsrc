@@ -85,8 +85,9 @@ for group, cases in (("occupied", "live prelisten stale file symlink"),
                      ("release", "chmod listen lstat replaced")):
     socket += [("socket_" + group + "_" + case, "SOCKET_CASE=" + case) for case in cases.split()]
 ptz = [("ptz_" + case, "GST_CHECKS=test_ptz_" + case) for case in
-       "rejoin reset unknown_position empty_position capture_failure shutdown".split()]
-for group, cases in (("race", "stop rejoin"), ("write", "native action socket")):
+       "rejoin reset unknown_position empty_position short_answer capture_failure shutdown".split()]
+for group, cases in (("race", "stop rejoin"), ("write", "native action socket"),
+                     ("no_terminal", "start rejoin command")):
     ptz += [("ptz_" + group + "_" + case, "PTZ_CASE=" + case) for case in cases.split()]
 for case, setting in socket + ptz:
     twins = ("_asan", "_tsan") if case.startswith("socket_") else ("_tsan",)
@@ -95,6 +96,12 @@ for case, setting in socket + ptz:
         if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
             setting in p["value"] for p in tests[0]["properties"]):
             sys.exit("Missing control case: " + name)
+for case in "no_device no_mem busy access".split():
+    name = "mock_start_error_" + case
+    tests = [t for t in inventory if t["name"] == name]
+    if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
+        "START_ERROR=" + case in p["value"] for p in tests[0]["properties"]):
+        sys.exit("Missing start error case: " + name)
 labels = {"picture-ledger", "physical-witnesses", "corpus-integrity", "feeder", "custody"}
 labels.update({"shared-window", "device-identity", "matched-pairs", "schema-sweep"})
 labels.update({"protocol-boundaries", "fractional-clock", "index-symmetry"})

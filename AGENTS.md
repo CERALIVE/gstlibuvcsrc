@@ -47,7 +47,8 @@ Keep all fourteen `stream_control_` cases in both inventories.
 Keep all twenty-two `recovery_budget_` cases in both inventories.
 Keep all fifty-two `frame_rate_` cases in both inventories.
 Keep the fifteen control socket ownership cases, each with its ASan and TSan twin, in both.
-Keep the eleven `ptz_` handle, write and shutdown cases, each with its TSan twin, in both.
+Keep the fifteen `ptz_` handle, write, answer and shutdown cases, each with its TSan twin, in both.
+Keep all four `mock_start_error_` cases in both inventories.
 
 ```bash
 bash scripts/check-source-list.sh

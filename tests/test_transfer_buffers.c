@@ -385,6 +385,53 @@ GST_START_TEST (test_transfer_buffers_start_streaming_io_error)
 
 GST_END_TEST;
 
+/* A start refused for a known reason must reach the application as that reason. The
+ * pinned libuvc calls most of them UVC_ERROR_IO, newer versions name them. */
+GST_START_TEST (test_start_error)
+{
+  static const struct
+  {
+    const gchar *name;
+    uvc_error_t refusal;
+    GstResourceError code;
+  } cases[] = {
+    {"no_device", UVC_ERROR_NO_DEVICE, GST_RESOURCE_ERROR_NOT_FOUND},
+    {"no_mem", UVC_ERROR_NO_MEM, GST_RESOURCE_ERROR_NO_SPACE_LEFT},
+    {"busy", UVC_ERROR_BUSY, GST_RESOURCE_ERROR_BUSY},
+    {"access", UVC_ERROR_ACCESS, GST_RESOURCE_ERROR_OPEN_READ_WRITE},
+  };
+  guint i = 0;
+  while (i < G_N_ELEMENTS (cases)
+      && g_strcmp0 (cases[i].name, g_getenv ("START_ERROR")) != 0)
+    i++;
+  fail_unless (i < G_N_ELEMENTS (cases), "unknown START_ERROR");
+
+  load_core_elements ();
+  register_element ();
+  mock_uvc_reset ();
+  mock_uvc_set_start_streaming_result (cases[i].refusal);
+  GstElement *pipeline = build_pipeline (NULL);
+  GstBus *bus = gst_element_get_bus (pipeline);
+  gst_element_set_state (pipeline, GST_STATE_PLAYING);
+  GstMessage *msg =
+      gst_bus_timed_pop_filtered (bus, 10 * GST_SECOND, GST_MESSAGE_ERROR);
+  gst_object_unref (bus);
+  gst_element_set_state (pipeline, GST_STATE_NULL);
+  gst_object_unref (pipeline);
+
+  fail_unless (msg != NULL, "a refused start must reach the bus");
+  GError *error = NULL;
+  gst_message_parse_error (msg, &error, NULL);
+  gst_message_unref (msg);
+  fail_unless (g_error_matches (error, GST_RESOURCE_ERROR, cases[i].code),
+      "%s: got %s %d, want code %d: %s", cases[i].name,
+      g_quark_to_string (error->domain), error->code, cases[i].code,
+      error->message);
+  g_error_free (error);
+}
+
+GST_END_TEST;
+
 static Suite *
 transfer_buffers_suite (void)
 {
@@ -399,6 +446,7 @@ transfer_buffers_suite (void)
   tcase_add_test (tc, test_transfer_buffers_clamped);
   tcase_add_test (tc, test_transfer_buffers_reconnect_reapply);
   tcase_add_test (tc, test_transfer_buffers_start_streaming_io_error);
+  tcase_add_test (tc, test_start_error);
 
   return s;
 }

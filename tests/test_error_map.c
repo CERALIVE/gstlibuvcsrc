@@ -86,6 +86,14 @@ GST_START_TEST (test_access_maps_to_open_read_write)
 
 GST_END_TEST;
 
+GST_START_TEST (test_no_mem_maps_to_no_space_left)
+{
+  expect_resource_error (UVC_ERROR_NO_MEM, GST_RESOURCE_ERROR_NO_SPACE_LEFT,
+      FALSE);
+}
+
+GST_END_TEST;
+
 GST_START_TEST (test_unmapped_codes_fall_back_to_failed)
 {
   /* Anything outside the explicit set must land on RESOURCE / FAILED. */
@@ -96,7 +104,6 @@ GST_START_TEST (test_unmapped_codes_fall_back_to_failed)
   expect_resource_error (UVC_ERROR_PIPE, GST_RESOURCE_ERROR_FAILED, FALSE);
   expect_resource_error (UVC_ERROR_INTERRUPTED, GST_RESOURCE_ERROR_FAILED,
       FALSE);
-  expect_resource_error (UVC_ERROR_NO_MEM, GST_RESOURCE_ERROR_FAILED, FALSE);
   expect_resource_error (UVC_ERROR_NOT_FOUND, GST_RESOURCE_ERROR_FAILED, FALSE);
   expect_resource_error (UVC_ERROR_OTHER, GST_RESOURCE_ERROR_FAILED, FALSE);
 }
@@ -122,6 +129,7 @@ error_map_suite (void)
   tcase_add_test (tc, test_busy_maps_to_busy);
   tcase_add_test (tc, test_not_supported_maps_to_settings);
   tcase_add_test (tc, test_access_maps_to_open_read_write);
+  tcase_add_test (tc, test_no_mem_maps_to_no_space_left);
   tcase_add_test (tc, test_unmapped_codes_fall_back_to_failed);
   tcase_add_test (tc, test_disconnect_maps_to_read);
 
