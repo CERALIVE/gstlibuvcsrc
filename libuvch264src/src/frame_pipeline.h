@@ -15,8 +15,9 @@ typedef enum {
     UNIT_PPS,
     /* Access Unit Delimiter (H.264 type 9 / H.265 AUD_NUT 35). By definition the
        first NAL of its access unit, so it is the exact AU boundary marker when a
-       device emits it. Appended LAST so the values above keep their numbering. */
+       device emits it. */
     UNIT_AUD,
+    UNIT_END,  /* End of sequence or stream, never forwarded by a live source. */
 } nal_unit_type_t;
 
 typedef struct {
@@ -33,9 +34,22 @@ gsize count_nal_units(enum uvc_frame_format format,
                       unsigned char *buf, gsize buflen);
 gsize parse_nal_units(enum uvc_frame_format format,
                       nal_unit_t *units, gsize max, unsigned char *buf, gsize buflen);
+G_GNUC_INTERNAL
+gboolean collect_nal_units(enum uvc_frame_format format, unsigned char *buf, gsize buflen,
+                           nal_unit_t **units, gsize *count);
 gsize split_access_units(enum uvc_frame_format format,
                          const nal_unit_t *units, gsize count,
                          gsize *starts, gsize max_starts);
+G_GNUC_INTERNAL
+gboolean parameter_set_is_complete(enum uvc_frame_format format, const nal_unit_t *unit);
+G_GNUC_INTERNAL
+gboolean buffer_has_picture(enum uvc_frame_format format, GstBuffer *buffer);
+
+/* Queued by frame_callback() for libuvc's lost-stream notice, a NULL frame. Not a
+   buffer: create() takes it off the queue and starts its recovery. */
+G_GNUC_INTERNAL extern gchar loss_notice;
+#define LOSS_NOTICE ((gpointer) &loss_notice)
+
 void frame_callback(uvc_frame_t *frame, void *ptr);
 
 G_END_DECLS

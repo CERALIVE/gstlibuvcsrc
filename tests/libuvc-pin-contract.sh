@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+adr=libuvch264src/docs/notes/libuvc-fork-adr.md
+
+reject() {
+	local old=$1 failures=$2
+	shift 2
+	rm -rf "$scratch/tree"
+	mkdir -p "$scratch/tree/scripts" "$scratch/tree/$(dirname "$adr")"
+	cp CMakeLists.txt Dockerfile "$scratch/tree/"
+	cp scripts/check-libuvc-fork.sh "$scratch/tree/scripts/"
+	sed -E "s/^FORK_SHA=\"[0-9a-f]{40}\"/FORK_SHA=\"$old\"/" scripts/build-libuvc.sh >"$scratch/tree/scripts/build-libuvc.sh"
+	sed -E "/Tag\\/HEAD commit SHA|^[[:space:]]*GIT_TAG/s/[0-9a-f]{40}/$old/" "$adr" >"$scratch/tree/$adr"
+
+	local rc=0
+	bash "$scratch/tree/scripts/check-libuvc-fork.sh" >"$scratch/result" 2>&1 || rc=$?
+	cat "$scratch/result"
+	test "$rc" = 1
+	grep -Fq "PASS pin integrity: build-libuvc.sh SHA matches ADR ($old)" "$scratch/result"
+	for capability in "$@"; do
+		grep -Fq "FAIL MISSING capability: $capability" "$scratch/result"
+	done
+	grep -Fq "SUMMARY: $failures CHECK(S) FAILED" "$scratch/result"
+}
+
+# This older fork has the first three capabilities but neither later one.
+reject f3eda761b69acdfa6c0ffc02119b2bda172b9d46 2 \
+	uvc_get_stream_ctrl_format_size_interval UVC_STREAM_NOTIFY_LOSS
+echo 'PASS: matching pins without exact frame intervals are rejected'
+
+# The previous pin requests exact intervals but cannot tell a callback its stream is lost.
+reject 6143e9b3c593bc42e7420ca8a684aac45f68de1f 1 UVC_STREAM_NOTIFY_LOSS
+echo 'PASS: matching pins without the lost-stream notice are rejected'

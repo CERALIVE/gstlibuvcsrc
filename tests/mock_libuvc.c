@@ -10,9 +10,9 @@
  *   uvc_get_libusb_handle   (returns NULL so force_usb_release() no-ops)
  *   PTZ: uvc_set/get_pantilt_abs, uvc_set/get_zoom_abs
  *
- * NOTE (Task 4 spike): real libuvc does not deliver a NULL frame on disconnect
- * in callback mode - it just stops invoking the callback. DISCONNECT mode mirrors
- * that by stopping the feeder, never by passing NULL. uvc_get_libusb_handle()
+ * The plugin opts in with UVC_STREAM_NOTIFY_LOSS, so libuvc delivers one NULL
+ * frame when it detects irreversible stream loss. LOST models that notice.
+ * DISCONNECT models silent loss by stopping the feeder. uvc_get_libusb_handle()
  * returns NULL by default so force_usb_release() short-circuits; the USB-teardown
  * test (MOCK_LIBUSB_TEARDOWN) returns a mock handle to exercise the release path.
  *
@@ -22,9 +22,12 @@
 
 /* usleep() lives behind _DEFAULT_SOURCE; define it before any include so the TU
  * compiles under strict -std=c11 as well as the build's default gnu11. */
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +90,7 @@ struct uvc_device_handle {
   pthread_mutex_t lock; /* guards running */
   int running;
   int started;
+  int notify_loss; /* started with UVC_STREAM_NOTIFY_LOSS */
   uvc_frame_callback_t *cb;
   void *user_ptr;
   uint8_t *frame_buf;
@@ -104,12 +108,19 @@ static enum uvc_frame_format g_frame_format = UVC_FRAME_FORMAT_H264;
 static mock_uvc_frame_mode_t g_frame_mode = MOCK_UVC_FRAME_VALID;
 static mock_uvc_format_mode_t g_format_mode = MOCK_UVC_FORMAT_NORMAL;
 static int g_max_frames = 0; /* 0 = until uvc_stop_streaming() */
+static int g_loss_notices = 1;
+static void (*g_notice_hook)(void);
+static int g_start_count = 0;
+static int g_notified_start_count = 0;
 static int g_frame_interval_us = 2000; /* feeder inter-frame sleep; controllable cadence */
 
 /* Geometry advertised under MOCK_UVC_FORMAT_CUSTOM_GEOMETRY (default 1080p30). */
 static uint16_t g_geom_width = 1920;
 static uint16_t g_geom_height = 1080;
 static uint32_t g_geom_interval = 333333;
+static char g_modes[128]; /* mock_uvc_set_camera() */
+static uint32_t g_answer, g_hint_answer;
+char mock_uvc_journal[512];
 
 static int g_frames_delivered = 0;
 static int g_uvc_init_count = 0;
@@ -175,6 +186,7 @@ static uint8_t g_dev_bus[MOCK_MAX_DEVICES];
 static uint8_t g_dev_addr[MOCK_MAX_DEVICES];
 static int g_opened_device_index = -1;
 static uint32_t g_descriptor_open_mask;
+static int g_descriptor_open_count;
 
 /* Apply MOCK_UVC_* environment overrides. Idempotent: only touches a field when
  * its variable is set, so it never clobbers a programmatic setter. Call with
@@ -207,6 +219,10 @@ static void apply_env_overrides_locked(void) {
   }
   if ((s = getenv("MOCK_UVC_FRAME_INTERVAL_US")) != NULL)
     g_frame_interval_us = atoi(s);
+  if ((s = getenv("MOCK_UVC_MODES")) != NULL)
+    snprintf(g_modes, sizeof(g_modes), "%s", s);
+  if ((s = getenv("MOCK_UVC_ANSWER")) != NULL)
+    g_answer = (uint32_t)atoll(s);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -220,10 +236,15 @@ void mock_uvc_reset(void) {
   g_frame_mode = MOCK_UVC_FRAME_VALID;
   g_format_mode = MOCK_UVC_FORMAT_NORMAL;
   g_max_frames = 0;
+  g_loss_notices = 1;
+  g_notice_hook = NULL;
+  g_start_count = g_notified_start_count = 0;
   g_frame_interval_us = 2000;
   g_geom_width = 1920;
   g_geom_height = 1080;
   g_geom_interval = 333333;
+  g_modes[0] = mock_uvc_journal[0] = '\0';
+  g_answer = g_hint_answer = 0;
   g_frames_delivered = 0;
   g_uvc_init_count = 0;
   g_uvc_open_count = 0;
@@ -256,6 +277,7 @@ void mock_uvc_reset(void) {
   memset(g_dev_addr, 0, sizeof(g_dev_addr));
   g_opened_device_index = -1;
   g_descriptor_open_mask = 0;
+  g_descriptor_open_count = 0;
   apply_env_overrides_locked();
   pthread_mutex_unlock(&g_lock);
 }
@@ -305,6 +327,13 @@ uint32_t mock_uvc_descriptor_open_mask(void) {
   pthread_mutex_unlock(&g_lock);
   return mask;
 }
+
+int mock_uvc_descriptor_open_count(void) {
+  pthread_mutex_lock(&g_lock);
+  int n = g_descriptor_open_count;
+  pthread_mutex_unlock(&g_lock);
+  return n;
+}
 void mock_uvc_set_frame_format(enum uvc_frame_format format) {
   pthread_mutex_lock(&g_lock);
   g_frame_format = format;
@@ -331,10 +360,54 @@ void mock_uvc_set_geometry(uint16_t width, uint16_t height, uint32_t interval) {
   pthread_mutex_unlock(&g_lock);
 }
 
+void mock_uvc_set_camera(const char *modes, uint32_t answer, uint32_t hint_answer) {
+  pthread_mutex_lock(&g_lock);
+  snprintf(g_modes, sizeof(g_modes), "%s", modes);
+  g_answer = answer;
+  g_hint_answer = hint_answer;
+  pthread_mutex_unlock(&g_lock);
+}
+
+void mock_uvc_note(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  pthread_mutex_lock(&g_lock);
+  size_t used = strlen(mock_uvc_journal);
+  vsnprintf(mock_uvc_journal + used, sizeof(mock_uvc_journal) - used, format, args);
+  pthread_mutex_unlock(&g_lock);
+  va_end(args);
+}
+
 void mock_uvc_set_max_frames(int max_frames) {
   pthread_mutex_lock(&g_lock);
   g_max_frames = max_frames;
   pthread_mutex_unlock(&g_lock);
+}
+
+void mock_uvc_set_loss_notices(int notices) {
+  pthread_mutex_lock(&g_lock);
+  g_loss_notices = notices;
+  pthread_mutex_unlock(&g_lock);
+}
+
+void mock_uvc_set_notice_hook(void (*hook)(void)) {
+  pthread_mutex_lock(&g_lock);
+  g_notice_hook = hook;
+  pthread_mutex_unlock(&g_lock);
+}
+
+int mock_uvc_start_count(void) {
+  pthread_mutex_lock(&g_lock);
+  int n = g_start_count;
+  pthread_mutex_unlock(&g_lock);
+  return n;
+}
+
+int mock_uvc_notified_start_count(void) {
+  pthread_mutex_lock(&g_lock);
+  int n = g_notified_start_count;
+  pthread_mutex_unlock(&g_lock);
+  return n;
 }
 
 void mock_uvc_set_ptz_range(int32_t pan_min, int32_t pan_max,
@@ -514,6 +587,8 @@ static size_t append_nal_h264(uint8_t *p, uint8_t nal_type, size_t payload_len) 
   p[n++] = (uint8_t)(0x60 | (nal_type & 0x1F)); /* nal_ref_idc=3, type */
   memset(p + n, 0x00, payload_len);
   n += payload_len;
+  if (nal_type == 1 || nal_type == 5)
+    p[n - 1] = 0x80; /* slices only: the stop bit, as in append_nal_h265() */
   return n;
 }
 
@@ -524,6 +599,7 @@ static size_t append_nal_h265(uint8_t *p, uint8_t nal_type, size_t payload_len) 
   p[n++] = 0x01;                              /* layer_id=0, tid=1   */
   memset(p + n, 0x00, payload_len);
   n += payload_len;
+  p[n - 1] = 0x80; /* stop bit: zeros alone would be padding, not payload */
   return n;
 }
 
@@ -570,6 +646,26 @@ static size_t craft_access_unit(uint8_t *buf, enum uvc_frame_format fmt,
 /* Feeder thread.                                                             */
 /* -------------------------------------------------------------------------- */
 
+uint8_t *mock_uvc_load_es(const char *path, size_t *length) {
+  *length = 0;
+  FILE *file = fopen(path, "rb");
+  if (!file)
+    return NULL;
+  uint8_t *bytes = NULL;
+  long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+  if (size > 0 && fseek(file, 0, SEEK_SET) == 0) {
+    bytes = malloc((size_t)size);
+    if (bytes && fread(bytes, 1, (size_t)size, file) == (size_t)size)
+      *length = (size_t)size;
+    else {
+      free(bytes);
+      bytes = NULL;
+    }
+  }
+  fclose(file);
+  return bytes;
+}
+
 static void *feeder_main(void *arg) {
   uvc_device_handle_t *h = arg;
 
@@ -577,6 +673,8 @@ static void *feeder_main(void *arg) {
   enum uvc_frame_format fmt = g_frame_format;
   mock_uvc_frame_mode_t mode = g_frame_mode;
   int max_frames = g_max_frames;
+  int loss_notices = g_loss_notices;
+  void (*notice_hook)(void) = g_notice_hook;
   int frame_interval_us = g_frame_interval_us;
   pthread_mutex_unlock(&g_lock);
 
@@ -592,21 +690,10 @@ static void *feeder_main(void *arg) {
   size_t es_len = 0;
   const char *es_file = getenv("MOCK_UVC_ES_FILE");
   if (es_file != NULL && *es_file != '\0') {
-    FILE *f = fopen(es_file, "rb");
-    if (f != NULL) {
-      fseek(f, 0, SEEK_END);
-      long sz = ftell(f);
-      fseek(f, 0, SEEK_SET);
-      if (sz > 0) {
-        es_buf = malloc((size_t)sz);
-        if (es_buf != NULL && fread(es_buf, 1, (size_t)sz, f) == (size_t)sz) {
-          es_len = (size_t)sz;
-        } else {
-          free(es_buf);
-          es_buf = NULL;
-        }
-      }
-      fclose(f);
+    es_buf = mock_uvc_load_es(es_file, &es_len);
+    if (!es_buf) {
+      fprintf(stderr, "MOCK_UVC_ES_FILE: missing, empty or unreadable input\n");
+      return NULL;
     }
   }
 
@@ -614,8 +701,14 @@ static void *feeder_main(void *arg) {
     pthread_mutex_lock(&h->lock);
     int run = h->running;
     pthread_mutex_unlock(&h->lock);
-    if (!run)
+    if (!run) {
+      if (mode == MOCK_UVC_FRAME_LOST_AT_STOP && h->notify_loss) {
+        h->cb(NULL, h->user_ptr);
+        if (notice_hook)
+          notice_hook();
+      }
       break;
+    }
 
     pthread_mutex_lock(&g_lock);
     int delivered = g_frames_delivered;
@@ -623,6 +716,15 @@ static void *feeder_main(void *arg) {
 
     /* SILENT: the stream started successfully and the endpoint never delivers. */
     if (mode == MOCK_UVC_FRAME_SILENT) {
+      break;
+    }
+
+    if (mode == MOCK_UVC_FRAME_LOST && delivered >= max_frames) {
+      for (int i = 0; h->notify_loss && i < loss_notices; i++) {
+        h->cb(NULL, h->user_ptr);
+        if (notice_hook)
+          notice_hook();
+      }
       break;
     }
 
@@ -660,8 +762,8 @@ static void *feeder_main(void *arg) {
     delivered = g_frames_delivered;
     pthread_mutex_unlock(&g_lock);
 
-    if (mode != MOCK_UVC_FRAME_DISCONNECT && max_frames > 0 &&
-        delivered >= max_frames) {
+    if (mode != MOCK_UVC_FRAME_DISCONNECT && mode != MOCK_UVC_FRAME_LOST &&
+        max_frames > 0 && delivered >= max_frames) {
       break;
     }
 
@@ -799,6 +901,7 @@ uvc_error_t uvc_get_device_descriptor(uvc_device_t *dev,
   int idx = dev->index;
   if (idx >= 0 && idx < MOCK_MAX_DEVICES) {
     g_descriptor_open_mask |= UINT32_C(1) << idx;
+    g_descriptor_open_count++;
     d->idVendor = g_dev_vid[idx];
     d->idProduct = g_dev_pid[idx];
     if (g_dev_serial[idx][0] != '\0')
@@ -834,6 +937,31 @@ uint8_t uvc_get_device_address(uvc_device_t *dev) {
                   ? g_dev_addr[dev->index] : 0;
   pthread_mutex_unlock(&g_lock);
   return a;
+}
+
+static bool parse_modes(uvc_device_handle_t *h, const char *s) {
+  for (int i = 0, used = 0; i < 5; i++) {
+    uvc_frame_desc_t *f = &h->ladder_frame[i];
+    if (sscanf(s, " %hux%hu@%n", &f->wWidth, &f->wHeight, &used) != 2)
+      return true;
+    s += used;
+    if (sscanf(s, "%u-%u/%u%n", &f->dwMinFrameInterval, &f->dwMaxFrameInterval,
+               &f->dwFrameIntervalStep, &used) == 3) {
+      s += used;
+    } else {
+      uint32_t *next = f->intervals = h->ladder_intervals[i];
+      const size_t slots = sizeof(h->ladder_intervals[i]) / sizeof(*next);
+      do {
+        if (next == f->intervals + slots - 1 || sscanf(s, "%u%n", next, &used) != 1)
+          return false;
+        next++;
+        s += used;
+      } while (*s == ',' && *++s);
+      *next = 0;
+    }
+    *(i ? &f[-1].next : &h->fmt_desc.frame_descs) = f;
+  }
+  return true;
 }
 
 uvc_error_t uvc_open(uvc_device_t *dev, uvc_device_handle_t **devh) {
@@ -997,15 +1125,21 @@ uvc_error_t uvc_open(uvc_device_t *dev, uvc_device_handle_t **devh) {
     h->fmt_desc.next = &h->extra_fmt[0];
   }
 
-#ifdef MOCK_LIBUSB_TEARDOWN
-  h->usb_handle = mock_libusb_alloc_handle();
-#endif
-
   pthread_mutex_lock(&g_lock);
+  if (!parse_modes(h, g_modes)) {
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_destroy(&h->lock);
+    free(h->frame_buf);
+    free(h);
+    return UVC_ERROR_INVALID_PARAM;
+  }
   g_uvc_open_count++;
   g_opened_device_index = dev->index;
   pthread_mutex_unlock(&g_lock);
 
+#ifdef MOCK_LIBUSB_TEARDOWN
+  h->usb_handle = mock_libusb_alloc_handle();
+#endif
   *devh = h;
   return UVC_SUCCESS;
 }
@@ -1046,11 +1180,9 @@ const uvc_format_desc_t *uvc_get_format_descs(uvc_device_handle_t *devh) {
   return &devh->fmt_desc;
 }
 
-uvc_error_t uvc_get_stream_ctrl_format_size(uvc_device_handle_t *devh,
-                                            uvc_stream_ctrl_t *ctrl,
-                                            enum uvc_frame_format format,
-                                            int width, int height, int fps) {
-  (void)format;
+/* interval 0: libuvc finds no such mode and asks the camera nothing. */
+static uvc_error_t mock_negotiate(uvc_device_handle_t *devh, uvc_stream_ctrl_t *ctrl,
+                                  int width, int height, int fps, uint32_t interval) {
   if (!devh || !ctrl)
     return UVC_ERROR_INVALID_PARAM;
 
@@ -1075,8 +1207,9 @@ uvc_error_t uvc_get_stream_ctrl_format_size(uvc_device_handle_t *devh,
    * rejected, and only on its FIRST probe. Same/smaller never is, which is why
    * the comparison is one-sided rather than an equality against the previous
    * mode. */
-  if (g_probe_mode == MOCK_UVC_PROBE_STALE_READBACK && rate > g_committed_rate
-      && !(g_stale_pending && g_stale_pending_rate == rate)) {
+  if (interval == 0 ||
+      (g_probe_mode == MOCK_UVC_PROBE_STALE_READBACK && rate > g_committed_rate
+      && !(g_stale_pending && g_stale_pending_rate == rate))) {
     g_stale_pending = true;
     g_stale_pending_rate = rate;
     g_last_format_size_result = UVC_ERROR_INVALID_MODE;
@@ -1089,18 +1222,48 @@ uvc_error_t uvc_get_stream_ctrl_format_size(uvc_device_handle_t *devh,
   g_stale_pending = false;
   g_stale_pending_rate = 0;
   g_last_format_size_result = UVC_SUCCESS;
+  if (g_answer != 0)
+    interval = g_answer == MOCK_UVC_EMPTY ? 0 : g_answer;
   pthread_mutex_unlock(&g_lock);
 
   memset(ctrl, 0, sizeof(*ctrl));
   ctrl->bFormatIndex = 1;
   ctrl->bFrameIndex = 1;
-  ctrl->dwFrameInterval = 333333;
+  ctrl->dwFrameInterval = interval;
   ctrl->dwMaxVideoFrameSize = MOCK_FRAME_BUF_CAP;
   /* Device-negotiated payload (the value real libuvc writes back from the
    * probe/commit GET_CUR). The element streams on this unless its max-payload
    * property overrides it via uvc_probe_stream_ctrl() below. */
   ctrl->dwMaxPayloadTransferSize = MOCK_DEVICE_DEFAULT_PAYLOAD;
   return UVC_SUCCESS;
+}
+
+/* libuvc asks for the first listed interval that cuts to fps, or for that of fps. */
+uvc_error_t uvc_get_stream_ctrl_format_size(uvc_device_handle_t *devh,
+                                            uvc_stream_ctrl_t *ctrl,
+                                            enum uvc_frame_format format,
+                                            int width, int height, int fps) {
+  (void)format;
+  if (fps <= 0)
+    return UVC_ERROR_INVALID_PARAM;
+  mock_uvc_note("fps %d; ", fps);
+  for (const uvc_frame_desc_t *f = devh ? devh->fmt_desc.frame_descs : NULL; f; f = f->next)
+    for (const uint32_t *i = f->intervals; i && *i; i++)
+      if (f->wWidth == width && f->wHeight == height && 10000000 / *i == (uint32_t)fps)
+        return mock_negotiate(devh, ctrl, width, height, fps, *i);
+  return mock_negotiate(devh, ctrl, width, height, fps, 10000000 / (uint32_t)fps);
+}
+
+/* The fork refuses to choose between two streams. */
+uvc_error_t uvc_get_stream_ctrl_format_size_interval(uvc_device_handle_t *devh,
+    uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format, int width, int height,
+    uint32_t interval) {
+  int streams = 0;
+  (void)format;
+  mock_uvc_note("exact %u; ", interval);
+  for (const uvc_frame_desc_t *f = devh->fmt_desc.frame_descs; f; f = f->next)
+    streams += f->wWidth == width && f->wHeight == height;
+  return mock_negotiate(devh, ctrl, width, height, 1, streams == 1 ? interval : 0);
 }
 
 /* Model the device's probe/commit GET_CUR write-back for a host-proposed
@@ -1115,7 +1278,11 @@ uvc_error_t uvc_probe_stream_ctrl(uvc_device_handle_t *devh,
   pthread_mutex_lock(&g_lock);
   g_probe_call_count++;
   mock_uvc_payload_mode_t mode = g_payload_mode;
+  uint32_t answer = g_hint_answer;
   pthread_mutex_unlock(&g_lock);
+  mock_uvc_note("hint %u; ", ctrl->dwFrameInterval);
+  if (answer != 0)
+    ctrl->dwFrameInterval = answer == MOCK_UVC_EMPTY ? 0 : answer;
 
   if (mode == MOCK_UVC_PAYLOAD_REJECT)
     ctrl->dwMaxPayloadTransferSize = MOCK_DEVICE_DEFAULT_PAYLOAD;
@@ -1148,9 +1315,9 @@ uvc_error_t uvc_start_streaming(uvc_device_handle_t *devh,
                                 uvc_stream_ctrl_t *ctrl,
                                 uvc_frame_callback_t *cb, void *user_ptr,
                                 uint8_t flags) {
-  (void)flags;
   if (!devh || !cb)
     return UVC_ERROR_INVALID_PARAM;
+  mock_uvc_note("run %u; ", ctrl ? ctrl->dwFrameInterval : 0);
 
   pthread_mutex_lock(&g_lock);
   uvc_error_t inject = g_start_streaming_result;
@@ -1158,10 +1325,13 @@ uvc_error_t uvc_start_streaming(uvc_device_handle_t *devh,
   if (inject != UVC_SUCCESS)
     return inject;
 
+  devh->notify_loss = (flags & UVC_STREAM_NOTIFY_LOSS) != 0;
   pthread_mutex_lock(&g_lock);
   g_frames_delivered = 0;
   g_last_started_payload = (ctrl != NULL) ? ctrl->dwMaxPayloadTransferSize : 0;
   g_last_started_transfer_buffers = g_last_transfer_buffers;
+  g_start_count++;
+  g_notified_start_count += devh->notify_loss;
   pthread_mutex_unlock(&g_lock);
 
   devh->cb = cb;
@@ -1178,6 +1348,17 @@ uvc_error_t uvc_start_streaming(uvc_device_handle_t *devh,
   }
   devh->started = 1;
   return UVC_SUCCESS;
+}
+
+bool mock_uvc_feed_once(uvc_frame_callback_t *cb, void *user) {
+  uint8_t frame_buf[MOCK_FRAME_BUF_CAP];
+  uvc_device_handle_t h = {.lock = PTHREAD_MUTEX_INITIALIZER, .frame_buf = frame_buf};
+  mock_uvc_reset();
+  mock_uvc_set_max_frames(1);
+  bool started = uvc_start_streaming(&h, NULL, cb, user, 0) == UVC_SUCCESS;
+  bool joined = started && pthread_join(h.feeder, NULL) == 0;
+  pthread_mutex_destroy(&h.lock);
+  return joined;
 }
 
 void uvc_stop_streaming(uvc_device_handle_t *devh) {

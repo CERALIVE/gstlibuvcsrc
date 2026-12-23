@@ -65,9 +65,161 @@ guint uvc_quirk_max_fps(const uvc_quirk_limits_t *limits,
     return max_fps > G_MAXUINT ? G_MAXUINT : (guint) max_fps;
 }
 
-/* Production quirk table. One row per device that needs a device-specific limit,
- * each citing the device and the evidence. Probe retry policy is universal and
- * lives in negotiate(); this table only constrains modes for matched devices.
+/* ---------------------------------------------------------------------------
+ * Built-in H.264 headers.
+ *
+ * A UVC camera does not have to send its SPS and PPS when a stream starts. When it
+ * sends none, the source can only put a stored header in front of the first IDR, and
+ * a header for another picture size makes the stream undecodable: a 1080p SPS in
+ * front of 4K slices decodes as stripes, green on the board. A header for another
+ * frame rate decodes, but its VUI timing tells whatever reads it instead of the caps,
+ * such as a file replay, the wrong rate. So an entry applies only to its exact picture
+ * size, and only to its exact frame rate unless it states none. Without an entry
+ * nothing goes in front of the pictures until the camera sends its own sets.
+ *
+ * The DJI Osmo Action 4's 1080p30 SPS and PPS, taken over from upstream c4be3bb ("Replace
+ * the default SPS with the one from an OA4"). High profile, level 5.2, 120x68 macroblocks
+ * cropped to 1920x1080, VUI timing for 30 fps. As the only built-in header it used to go
+ * in front of every size and rate; g_every_camera_headers says where it goes now.
+ * --------------------------------------------------------------------------- */
+static const guint8 dji_sps_1080[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35,
+    0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x3A, 0x98, 0x03, 0xC7, 0x0C, 0xA8,
+};
+static const guint8 dji_pps[] = { 0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0xB0 };
+
+/* DJI Osmo Pocket 3 (2ca3:0023), firmware 01.06.10.04: the camera's own SPS and PPS for
+ * each of the 13 H.264 modes negotiation can open, byte for byte. Raw captures through
+ * this element on the ROCK on 2026-12-21, 114 runs:
+ *
+ *   - The camera sends its SPS and PPS only in front of the IDR after an encoder restart
+ *     (idr_pic_id 0): on every change of size or rate, and after a replug or a power
+ *     cycle. Opened again in the mode it already ran, it sent none in 66 of 66 reopens,
+ *     with or without a stop request on its endpoint.
+ *   - Each mode has one SPS, the same in both passes, after every transition, a replug
+ *     and a power cycle. High profile, level 5.2 in every mode, no HRD. The SPS of one
+ *     size differ only in VUI time_scale: 60000, 50000 and 48000 for 30, 25 and 24 fps.
+ *     All 13 share one PPS, and it and the 1080p30 SPS are the Osmo Action 4's.
+ *     An earlier capture (firmware not read) sent the same 4K and 1080p bytes at 30 fps.
+ *   - On the ROCK's hardware decoder the 1080p header in front of 4K pictures shows
+ *     green; the camera's own 4K header decodes them correctly.
+ *
+ * Each entry names the capture and the access unit (zero-based picture, byte offset of
+ * the SPS start code) where the camera sent it; tests/corpus/pocket3 holds each set with
+ * the first 64 bytes of the IDR behind it. 4K at 60, 50 and 48 fps is removed by the
+ * pixel-rate cap below and has no entry. A mode the camera does not offer gets what any
+ * camera gets there. Another firmware may send other bytes: its own sets after a mode change
+ * still win, but a same-mode reopen would get these. Add an entry only from the camera's
+ * own bytes, captured after a mode change. */
+static const guint8 pocket3_sps_1280x720_30[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xA0, 0x0B, 0x74, 0xD4, 0x04,
+    0x04, 0x05, 0x00, 0x00, 0x03, 0x03, 0xE8, 0x00, 0x00, 0xEA, 0x60, 0x0F, 0x1C, 0x32, 0xA0,
+};
+static const guint8 pocket3_sps_1280x720_25[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xA0, 0x0B, 0x74, 0xD4, 0x04,
+    0x04, 0x05, 0x00, 0x00, 0x03, 0x03, 0xE8, 0x00, 0x00, 0xC3, 0x50, 0x0F, 0x1C, 0x32, 0xA0,
+};
+static const guint8 pocket3_sps_1920x1080_25[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35,
+    0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x30, 0xD4, 0x03, 0xC7, 0x0C, 0xA8,
+};
+static const guint8 pocket3_sps_1920x1080_24[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35,
+    0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x2E, 0xE0, 0x03, 0xC7, 0x0C, 0xA8,
+};
+static const guint8 pocket3_sps_720x1280_30[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x01, 0x68, 0x14, 0x34, 0xD4, 0x04,
+    0x04, 0x05, 0x00, 0x00, 0x03, 0x03, 0xE8, 0x00, 0x00, 0xEA, 0x60, 0x0F, 0x1C, 0x32, 0xA0,
+};
+static const guint8 pocket3_sps_720x1280_25[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x01, 0x68, 0x14, 0x34, 0xD4, 0x04,
+    0x04, 0x05, 0x00, 0x00, 0x03, 0x03, 0xE8, 0x00, 0x00, 0xC3, 0x50, 0x0F, 0x1C, 0x32, 0xA0,
+};
+static const guint8 pocket3_sps_1080x1920_30[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0x88, 0x07, 0x8F, 0x2F, 0x35,
+    0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x3A, 0x98, 0x03, 0xC7, 0x0C, 0xA8,
+};
+static const guint8 pocket3_sps_1080x1920_25[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0x88, 0x07, 0x8F, 0x2F, 0x35,
+    0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x30, 0xD4, 0x03, 0xC7, 0x0C, 0xA8,
+};
+static const guint8 pocket3_sps_1080x1920_24[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0x88, 0x07, 0x8F, 0x2F, 0x35,
+    0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0xFA, 0x00, 0x00, 0x2E, 0xE0, 0x03, 0xC7, 0x0C, 0xA8,
+};
+static const guint8 pocket3_sps_3840x2160_30[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0x78, 0x00, 0x87, 0xD3, 0x50,
+    0x10, 0x10, 0x14, 0x00, 0x00, 0x0F, 0xA0, 0x00, 0x03, 0xA9, 0x80, 0x3C, 0x70, 0xCA, 0x80,
+};
+static const guint8 pocket3_sps_3840x2160_25[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0x78, 0x00, 0x87, 0xD3, 0x50,
+    0x10, 0x10, 0x14, 0x00, 0x00, 0x0F, 0xA0, 0x00, 0x03, 0x0D, 0x40, 0x3C, 0x70, 0xCA, 0x80,
+};
+static const guint8 pocket3_sps_3840x2160_24[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0x78, 0x00, 0x87, 0xD3, 0x50,
+    0x10, 0x10, 0x14, 0x00, 0x00, 0x0F, 0xA0, 0x00, 0x02, 0xEE, 0x00, 0x3C, 0x70, 0xCA, 0x80,
+};
+
+#define POCKET3_MODE(width, height, fps, sps) \
+    { width, height, fps, 1, sps, sizeof sps, dji_pps, sizeof dji_pps }
+
+static const uvc_quirk_header_t g_pocket3_headers[] = {
+    /* m3h-1280x720-30-halt-a.h264, AU 1, byte 276517 */
+    POCKET3_MODE(1280, 720, 30, pocket3_sps_1280x720_30),
+    /* m3n-1280x720-25-nohalt-a.h264, AU 1, byte 51465 */
+    POCKET3_MODE(1280, 720, 25, pocket3_sps_1280x720_25),
+    /* m2-0720-nohalt-t0.h264, AU 8, byte 2089317: the Osmo Action 4's SPS */
+    POCKET3_MODE(1920, 1080, 30, dji_sps_1080),
+    /* m3n-1920x1080-25-nohalt-a.h264, AU 0, byte 0 */
+    POCKET3_MODE(1920, 1080, 25, pocket3_sps_1920x1080_25),
+    /* m3n-1920x1080-24-nohalt-a.h264, AU 8, byte 4092319 */
+    POCKET3_MODE(1920, 1080, 24, pocket3_sps_1920x1080_24),
+    /* m3n-720x1280-30-nohalt-a.h264, AU 0, byte 0 */
+    POCKET3_MODE(720, 1280, 30, pocket3_sps_720x1280_30),
+    /* m3n-720x1280-25-nohalt-a.h264, AU 0, byte 0 */
+    POCKET3_MODE(720, 1280, 25, pocket3_sps_720x1280_25),
+    /* m3n-1080x1920-30-nohalt-a.h264, AU 0, byte 0 */
+    POCKET3_MODE(1080, 1920, 30, pocket3_sps_1080x1920_30),
+    /* m3n-1080x1920-25-nohalt-a.h264, AU 0, byte 0 */
+    POCKET3_MODE(1080, 1920, 25, pocket3_sps_1080x1920_25),
+    /* m3n-1080x1920-24-nohalt-a.h264, AU 9, byte 1273532 */
+    POCKET3_MODE(1080, 1920, 24, pocket3_sps_1080x1920_24),
+    /* m3n-3840x2160-30-nohalt-a.h264, AU 0, byte 0 */
+    POCKET3_MODE(3840, 2160, 30, pocket3_sps_3840x2160_30),
+    /* m3n-3840x2160-25-nohalt-a.h264, AU 9, byte 537129 */
+    POCKET3_MODE(3840, 2160, 25, pocket3_sps_3840x2160_25),
+    /* m3n-3840x2160-24-nohalt-a.h264, AU 10, byte 551417 */
+    POCKET3_MODE(3840, 2160, 24, pocket3_sps_3840x2160_24),
+};
+
+#undef POCKET3_MODE
+
+/* Made by hand, not captured: dji_sps_1080 without its frame rate, for the rates nobody has a
+ * capture of. timing_info_present_flag is 0 and the 65 bits it announced (num_units_in_tick,
+ * time_scale, fixed_frame_rate_flag) are gone; every other bit is the same, so it decodes the
+ * same pictures, and a reader takes the rate from the caps or the timestamps. It is the one
+ * exception to using only a camera's own bytes. Do not add another. */
+static const guint8 no_rate_sps_1080[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x34, 0xAC, 0x4D, 0x00, 0xF0, 0x04, 0x4F, 0xCB, 0x35,
+    0x01, 0x01, 0x01, 0x07, 0x8E, 0x19, 0x50,
+};
+
+/* Every camera at 1920x1080 whose own row has no entry for the rate, the Pocket 3 included. The
+ * bytes are DJI's: they fit a camera that encodes with the same settings. The first match
+ * counts, so the entry for any other rate stays last. */
+static const uvc_quirk_header_t g_every_camera_headers[] = {
+    { 1920, 1080, 30, 1, dji_sps_1080, sizeof dji_sps_1080, dji_pps, sizeof dji_pps },
+    { 1920, 1080, 25, 1, pocket3_sps_1920x1080_25, sizeof pocket3_sps_1920x1080_25,
+      dji_pps, sizeof dji_pps },
+    { 1920, 1080, 24, 1, pocket3_sps_1920x1080_24, sizeof pocket3_sps_1920x1080_24,
+      dji_pps, sizeof dji_pps },
+    { 1920, 1080, 0, 0, no_rate_sps_1080, sizeof no_rate_sps_1080, dji_pps, sizeof dji_pps },
+};
+
+/* Production quirk table. One row per device that needs a device-specific limit
+ * or built-in header, each citing the device and the evidence. Probe retry policy
+ * is universal and lives in negotiate(); this table only constrains modes and
+ * supplies headers for matched devices.
  *
  * ---------------------------------------------------------------------------
  * DJI Osmo Pocket 3 (2ca3:0023) - advertises H.264 modes it cannot deliver.
@@ -148,7 +300,8 @@ guint uvc_quirk_max_fps(const uvc_quirk_limits_t *limits,
  * is needed; successful first probes still stop after one attempt.
  * --------------------------------------------------------------------------- */
 static const uvc_quirk_entry_t g_uvc_quirk_table[] = {
-    { 0x2ca3, 0x0023, QUIRK_MAX_PIXEL_RATE, 248832000u },
+    { 0x2ca3, 0x0023, QUIRK_MAX_PIXEL_RATE, 248832000u,
+      g_pocket3_headers, G_N_ELEMENTS(g_pocket3_headers) },
 };
 
 #ifdef LIBUVCH264SRC_TESTING
@@ -194,6 +347,43 @@ guint32 uvc_quirks_lookup(guint16 vid, guint16 pid) {
     return limits.flags;
 }
 
+/* Both rates are reduced fractions, as caps hold them, so equal terms are equal rates. An
+ * entry with rate_num 0 is for any rate. */
+static const uvc_quirk_header_t *headers_find(const uvc_quirk_header_t *headers,
+                                              gsize n, gint width, gint height,
+                                              gint rate_num, gint rate_den) {
+    for (gsize i = 0; i < n; i++) {
+        if (headers[i].width == width && headers[i].height == height &&
+            (headers[i].rate_num == 0 ||
+             (headers[i].rate_num == rate_num && headers[i].rate_den == rate_den))) {
+            return &headers[i];
+        }
+    }
+    return NULL;
+}
+
+const uvc_quirk_header_t *quirks_builtin_header_in(const uvc_quirk_entry_t *table,
+                                                   gsize n, guint16 vid, guint16 pid,
+                                                   gint width, gint height,
+                                                   gint rate_num, gint rate_den) {
+    const uvc_quirk_entry_t *row = quirks_find_row(table, n, vid, pid);
+    const uvc_quirk_header_t *own = row != NULL
+        ? headers_find(row->h264_headers, row->h264_header_count, width, height,
+                       rate_num, rate_den)
+        : NULL;
+    return own != NULL ? own
+        : headers_find(g_every_camera_headers, G_N_ELEMENTS(g_every_camera_headers),
+                       width, height, rate_num, rate_den);
+}
+
+const uvc_quirk_header_t *uvc_quirks_builtin_header(guint16 vid, guint16 pid,
+                                                    gint width, gint height,
+                                                    gint rate_num, gint rate_den) {
+    gsize n = 0;
+    const uvc_quirk_entry_t *table = quirks_active_table(&n);
+    return quirks_builtin_header_in(table, n, vid, pid, width, height, rate_num, rate_den);
+}
+
 /* The integer rate a caps fraction represents, rounded UP. A non-integral rate
  * (30000/1001) is judged by the rate it can peak at rather than by a truncation
  * that would let it slip under the cap. */
@@ -205,6 +395,26 @@ static guint quirks_fraction_fps(const GValue *fraction) {
         return 0;
     }
     return (guint)(((gint64)num + den - 1) / den);
+}
+
+gboolean uvc_quirks_may_exclude(const GstCaps *caps) {
+    const GstStructure *s = gst_caps_get_structure(caps, 0);
+    const GValue *rate = gst_structure_get_value(s, "framerate");
+    gint width, height;
+    if (!rate || !GST_VALUE_HOLDS_FRACTION(rate) ||
+        !gst_structure_get_int(s, "width", &width) ||
+        !gst_structure_get_int(s, "height", &height))
+        return TRUE;
+
+    gsize n = 0;
+    const uvc_quirk_entry_t *table = quirks_active_table(&n);
+    for (gsize i = 0; i < n; i++) {
+        uvc_quirk_limits_t limits = {table[i].flags, table[i].max_pixel_rate};
+        if ((limits.flags & QUIRK_MAX_PIXEL_RATE) &&
+            quirks_fraction_fps(rate) > uvc_quirk_max_fps(&limits, (guint)width, (guint)height))
+            return TRUE;
+    }
+    return FALSE;
 }
 
 /* Filter ONE mode's framerate field in place. FALSE means the mode has no
@@ -243,6 +453,14 @@ static gboolean quirks_filter_structure(const uvc_quirk_limits_t *limits,
             return FALSE;
         }
 
+        /* Equal endpoints are one allowed rate, not a fraction range. */
+        if (gst_util_fraction_compare(min_num, min_den, (gint)cap, 1) == 0) {
+            GValue only = G_VALUE_INIT;
+            g_value_init(&only, GST_TYPE_LIST);
+            gst_value_list_append_value(&only, min);
+            gst_structure_take_value(structure, "framerate", &only);
+            return TRUE;
+        }
         gst_structure_set(structure, "framerate", GST_TYPE_FRACTION_RANGE,
                           min_num, min_den, (gint)cap, 1, NULL);
         return TRUE;

@@ -13,3 +13,4 @@ meson.build text eol=lf
 *.png binary
 *.jpg binary
 *.so  binary
+*.h264 binary

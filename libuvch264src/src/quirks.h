@@ -16,7 +16,8 @@
  * A workaround is enabled by adding one row to the static table in quirks.c
  * (with a comment citing the device and the evidence) - never by editing the
  * lookup logic. Every camera with no row keeps the original behavior exactly:
- * the lookup returns 0 and imposes no limits.
+ * the lookup returns 0 and imposes no limits. A row can also carry the camera's
+ * own H.264 headers, one per picture size and frame rate (uvc_quirks_builtin_header()).
  *
  * quirks_lookup_in() and quirks_limits_in() are PURE functions over a
  * caller-supplied table so they can be unit-tested in isolation with a
@@ -32,7 +33,8 @@ G_BEGIN_DECLS
 /* Stream-control probing is no longer a per-device quirk. The recorded G1
  * verdict (`retry_runs=1 failures=0 undersized_classes=0`) made one retry on
  * UVC_ERROR_INVALID_MODE the default for every device; a successful first probe
- * still stops immediately. Quirk rows now carry device-specific limits only.
+ * still stops immediately. Quirk rows now carry device-specific limits and
+ * built-in headers only.
  *
  *   QUIRK_MAX_PIXEL_RATE  The device advertises frame intervals it cannot
  *                       actually deliver, so descriptor-truth != device-truth.
@@ -46,8 +48,24 @@ G_BEGIN_DECLS
  *                       evidence and the bar for moving the number. */
 #define QUIRK_MAX_PIXEL_RATE (1u << 1)
 
+/* An H.264 SPS and PPS for one picture size and frame rate, each behind a four-byte
+ * start code, byte for byte as a camera sends them. The rate is the reduced fraction
+ * the source publishes in its caps, such as 25/1 or 30000/1001. rate_num 0 is any rate:
+ * that SPS states none, is made by hand, and stands behind the entries of the same size
+ * that have a rate. */
+typedef struct {
+    gint width;
+    gint height;
+    gint rate_num;
+    gint rate_den;
+    const guint8 *sps;
+    gsize sps_length;
+    const guint8 *pps;
+    gsize pps_length;
+} uvc_quirk_header_t;
+
 /* One quirk table row: a USB vendor:product ID mapped to its quirk flags, plus
- * the parameters those flags need.
+ * the parameters those flags need, plus the camera's own built-in H.264 headers.
  *
  * `max_pixel_rate` is read ONLY when QUIRK_MAX_PIXEL_RATE is set, so a row that
  * does not use the flag simply leaves it out (C zero-initialises the tail). */
@@ -56,6 +74,8 @@ typedef struct {
     guint16 pid;
     guint32 flags;
     guint64 max_pixel_rate;
+    const uvc_quirk_header_t *h264_headers; /* one per size and rate, or NULL */
+    gsize h264_header_count;
 } uvc_quirk_entry_t;
 
 /* The mode-selection limits a matched quirk row imposes, resolved from its flags.
@@ -86,6 +106,26 @@ void quirks_limits_in(const uvc_quirk_entry_t *table, gsize n,
 /* Production limits resolution over the same table uvc_quirks_lookup() consults.
  * negotiate() calls this once and carries the result through mode selection. */
 void uvc_quirks_limits(guint16 vid, guint16 pid, uvc_quirk_limits_t *out);
+
+/* The H.264 header the source holds for (vid, pid) at exactly width x height and
+ * rate_num/rate_den, until the camera sends its own: the matched row's entry for
+ * that mode, else the entry every camera shares for it, else the shared entry of that
+ * size that states no rate, else NULL, and then nothing goes in front of the pictures.
+ * A header for another size, or one that states another rate, never applies. Pure over
+ * a caller-supplied table (NULL or empty: only the shared entries). */
+const uvc_quirk_header_t *quirks_builtin_header_in(const uvc_quirk_entry_t *table,
+                                                   gsize n, guint16 vid, guint16 pid,
+                                                   gint width, gint height,
+                                                   gint rate_num, gint rate_den);
+
+/* The same over the production table. */
+const uvc_quirk_header_t *uvc_quirks_builtin_header(guint16 vid, guint16 pid,
+                                                    gint width, gint height,
+                                                    gint rate_num, gint rate_den);
+
+/* Does any camera in the table rule out these fixed caps? */
+G_GNUC_INTERNAL
+gboolean uvc_quirks_may_exclude(const GstCaps *caps);
 
 /* May negotiation select `width` x `height` at `fps` under these limits? TRUE for
  * every mode when `limits` is NULL or imposes no cap. */

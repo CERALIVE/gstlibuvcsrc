@@ -5,11 +5,8 @@
 ### Production build (Meson, canonical)
 
 ```bash
-# 1. Build libuvc (CeraLive fork, default) — no patch step needed
+# 1. Build the pinned CeraLive libuvc fork
 scripts/build-libuvc.sh
-
-# To use upstream v0.0.7 + patches fallback instead:
-# LIBUVC_USE_FORK=OFF scripts/build-libuvc.sh
 
 # 2. Build plugin
 meson setup build libuvch264src/
@@ -47,7 +44,12 @@ The `Dockerfile` pins both the base image and the libuvc source:
 debian:trixie-slim@sha256:d7e12182ce18b85b93007c1dedf31f2d29e01ccf3182cc4017c709b6259bc132
 ```
 
-libuvc is fetched via `scripts/build-libuvc.sh` (fork mode by default, SHA `f3eda76` on `main`). The arch matrix fails loudly on unknown `TARGETARCH` values — no silent fallback.
+`scripts/build-libuvc.sh` pins fork commit `e6620fa` on `main`.
+The fork guard also requires its lost-stream notice flag, `UVC_STREAM_NOTIFY_LOSS` (0x02).
+CMake and Meson require `uvc_set_transfer_buffers`,
+`uvc_get_stream_ctrl_format_size_interval` and `UVC_STREAM_NOTIFY_LOSS`.
+Check the loaded library as well.
+The arch matrix rejects unknown `TARGETARCH` values.
 
 **Two stages: pinned Debian 13 Trixie `build`, then `FROM scratch` `runtime`.**
 The production base matches the device target suite. Bookworm remains a separate

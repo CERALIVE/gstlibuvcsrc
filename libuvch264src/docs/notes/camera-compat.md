@@ -111,7 +111,8 @@ gst-launch-1.0 libuvch264src reconnect=true index="serial:CAM-001" ! video/x-h26
 ```
 
 See AGENTS.md DISCONNECT / RECONNECT BEHAVIOR for the exact detection window
-(~5 s of silence) and backoff schedule (1, 2, 4, 8, 16 s, five attempts).
+(~5 s of silence, or at once when libuvc reports the stream lost) and backoff
+schedule (1, 2, 4, 8, 16 s, five attempts).
 
 ### Step 5: check for a vid:pid quirk match
 
@@ -123,7 +124,12 @@ a single flag:
   is willing to select, and negotiation drops every advertised rate above it.
 
 The table holds **one** row: the DJI Osmo Pocket 3 (`2ca3:0023`), capped at
-`3840x2160x30` = 248 832 000 px/s.
+`3840x2160x30` = 248 832 000 px/s. The same row carries the camera's own H.264 SPS
+and PPS for each of the 13 modes the source opens (1280x720 and 720x1280 at 30 and
+25 fps; 1920x1080, 1080x1920 and 3840x2160 at 30, 25 and 24 fps), captured on the
+ROCK on 2026-12-21 from firmware 01.06.10.04. The source puts them in front of the
+first IDR when the camera sends none, which it does when it is opened again in the
+mode it already runs. See the README's built-in header section.
 
 Stream-control probing is **no longer a quirk**. Since the 2026-08-27 probe-policy
 campaign, every device gets the same bounded retry: one normal probe, and exactly
@@ -370,7 +376,7 @@ state and finalized in the fork's `CHANGELOG.ceralive.md`. Each backlog ID
 | `94a7c21` | Bumped `FORK_SHA` in `scripts/build-libuvc.sh` to `6210f2f...` (ceralive-v0.0.7.3) and fixed stale `v0.0.7.1`-era prose comments. |
 | `c46daee` | Added the opt-in `transfer-buffers` property (consumes fork A2's `uvc_set_transfer_buffers()`). |
 | `3d5003e` | Added the negotiation-failure descriptor-inventory diagnostics (§2 above) and the `QUIRK_DOUBLE_PROBE` quirk seam (A14). The quirk flag was later retired on 2026-08-27 when its behaviour became the universal probe default; the diagnostics are unchanged. |
-| `3cbab94` | Test-only fix scoping the fork-only transfer-buffers test cases behind the `TB_API_AVAILABLE` build-time guard, so the `-DLIBUVC_USE_FORK=OFF` (upstream) build stays green. |
+| `3cbab94` | Limited transfer-buffer tests to builds with the fork API. The plugin now requires that API in every build. |
 
 For the full 8-commit-plus-changelog fork history, see
 `libuvc-fork-adr.md`'s v0.0.7.3 addendum and the fork's own

@@ -154,9 +154,21 @@ endfunction()
 #
 #   EXTRA_SRCS  additional sources to compile into the binary beyond the
 #               <name>.c + element TUs + mock_libuvc.c default set.
+#   SOURCE      the test file when it is not <name>.c (a second build of it).
+#   SANITIZER   replaces STATIC_SUITE_SANITIZER.
+#   WRAP        functions the test intercepts at link time (--wrap).
 function(add_static_gstcheck_exe name)
-  cmake_parse_arguments(_se "" "" "EXTRA_SRCS" ${ARGN})
-  add_executable(${name} ${name}.c ${_element_srcs} mock_libuvc.c ${_se_EXTRA_SRCS})
+  cmake_parse_arguments(_se "" "SOURCE;SANITIZER" "EXTRA_SRCS;WRAP" ${ARGN})
+  if(NOT _se_SOURCE)
+    set(_se_SOURCE ${name}.c)
+  endif()
+  if(NOT _se_SANITIZER)
+    set(_se_SANITIZER "${STATIC_SUITE_SANITIZER}")
+  endif()
+  add_executable(${name} ${_se_SOURCE} ${_element_srcs} mock_libuvc.c ${_se_EXTRA_SRCS})
+  foreach(_call ${_se_WRAP})
+    target_link_options(${name} PRIVATE "LINKER:--wrap=${_call}")
+  endforeach()
   target_include_directories(${name} PRIVATE
     ${CMAKE_SOURCE_DIR}/libuvch264src/src
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -170,7 +182,7 @@ function(add_static_gstcheck_exe name)
     PkgConfig::LIBUSB
     Threads::Threads
   )
-  apply_sanitizer_flags(${name} "${STATIC_SUITE_SANITIZER}")
+  apply_sanitizer_flags(${name} "${_se_SANITIZER}")
 endfunction()
 
 # -----------------------------------------------------------------------------
@@ -300,7 +312,7 @@ if(ENABLE_SANITIZERS)
 endif()
 
 # The element sources, compiled verbatim into the mock-backed module.
-# gstlibuvch264src_error.c is included because ptz_control.c posts bus errors via
+# gstlibuvch264src_error.c is included because the capture posts its bus errors via
 # gst_libuvc_h264_src_post_error(); every mock-linked executable needs the symbol.
 #
 # Single source of truth: read the .c list from libuvch264src/src/sources.txt,
@@ -446,18 +458,35 @@ add_gstcheck_multicase_test(test_device_select "device-select"
 # Same single-executable, statically-registered shape as test_device_select so
 # the mock's last-written PTZ values are observable in-process
 # (mock_uvc_get_last_pantilt/zoom). Each gst-check test is its own ctest entry
-# selected via GST_CHECKS.
+# selected via GST_CHECKS. The wraps fail, hold and count camera control
+# transfers; the two GLib ones also let the TSan build see the element's locks.
 # -----------------------------------------------------------------------------
-add_static_gstcheck_exe(test_ptz)
+function(add_ptz_variant suffix sanitizer)
+  add_static_gstcheck_exe(test_ptz${suffix} SOURCE test_ptz.c SANITIZER "${sanitizer}"
+    WRAP uvc_open uvc_close uvc_get_pantilt_abs uvc_set_pantilt_abs uvc_get_zoom_abs
+      uvc_set_zoom_abs g_mutex_lock g_mutex_unlock)
 
-set(_ptz_cases
-  "ptz_properties:test_ptz_properties"
-  "ptz_capability_gate:test_ptz_capability_gate"
-)
-# start() binds the fixed /tmp/libuvc_control socket via the control thread, so
-# the PTZ cases must not run concurrently (RESOURCE_LOCK, applied by helper).
-add_gstcheck_multicase_test(test_ptz "ptz"
-  "${STATIC_SUITE_SANITIZER}" "${_ptz_cases}")
+  set(_ptz_cases "")
+  foreach(scenario properties capability_gate rejoin reset unknown_position
+      empty_position capture_failure shutdown)
+    list(APPEND _ptz_cases
+      "ptz_${scenario}${suffix}:test_ptz_${scenario}")
+  endforeach()
+  foreach(scenario stop rejoin)
+    list(APPEND _ptz_cases
+      "ptz_race_${scenario}${suffix}:test_ptz_race:PTZ_CASE=${scenario}")
+  endforeach()
+  foreach(scenario native action socket)
+    list(APPEND _ptz_cases
+      "ptz_write_${scenario}${suffix}:test_ptz_write:PTZ_CASE=${scenario}")
+  endforeach()
+  add_gstcheck_multicase_test(test_ptz${suffix} "ptz" "${sanitizer}" "${_ptz_cases}")
+endfunction()
+
+add_ptz_variant("" "${STATIC_SUITE_SANITIZER}")
+if(ENABLE_SANITIZERS)
+  add_ptz_variant("_tsan" "thread")
+endif()
 
 # -----------------------------------------------------------------------------
 # Opt-in hardened control-socket tests (Task 16 + Task 4 harden-v3).
@@ -487,6 +516,9 @@ function(add_socket_variant variant sanitizer)
   set(testexe "test_socket${suffix}")
 
   add_executable(${testexe} test_socket.c ${_element_srcs} mock_libuvc.c)
+  foreach(call accept chmod listen lstat poll)
+    target_link_options(${testexe} PRIVATE "LINKER:--wrap=${call}")
+  endforeach()
   target_include_directories(${testexe} PRIVATE
     ${CMAKE_SOURCE_DIR}/libuvch264src/src
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -510,6 +542,19 @@ function(add_socket_variant variant sanitizer)
     "socket_command_oversized${suffix}:test_socket_command_oversized"
     "socket_close_during_select${suffix}:test_socket_close_during_select"
   )
+  foreach(scenario stop_silent_client silent_client_bound auto_names
+      auto_exhausted configuration runtime_dir)
+    list(APPEND _socket_cases
+      "socket_${scenario}${suffix}:test_socket_${scenario}")
+  endforeach()
+  foreach(scenario live prelisten stale file symlink)
+    list(APPEND _socket_cases
+      "socket_occupied_${scenario}${suffix}:test_socket_occupied:SOCKET_CASE=${scenario}")
+  endforeach()
+  foreach(scenario chmod listen lstat replaced)
+    list(APPEND _socket_cases
+      "socket_release_${scenario}${suffix}:test_socket_release:SOCKET_CASE=${scenario}")
+  endforeach()
   # No RESOURCE_LOCK: each case binds a per-instance path under its own private
   # $XDG_RUNTIME_DIR, so nothing collides and they can run concurrently.
   add_gstcheck_multicase_test(${testexe} "socket${suffix}" "${sanitizer}"
@@ -683,7 +728,7 @@ endif()
 # executable (like test_device_select) so the racing set_clock() vmethod and the
 # mock feeder's frame_callback() run in the SAME instrumented binary - what TSan
 # needs to observe both sides of the clock/PTS race. The error helper TU is
-# included because ptz_control.c references it. The -fsanitize=thread variant is
+# included because the capture code references it. The -fsanitize=thread variant is
 # the gate; it uses a dedicated suppressions file that does NOT mask
 # frame_callback()/set_clock(), so a lock regression reappears as a reported
 # race instead of being silently baselined.
@@ -941,6 +986,7 @@ set(_quirks_cases
   "quirks_synthetic_row_drop_empty:test_quirks_synthetic_row_drops_empty_mode"
   "quirks_synthetic_row_max_fps:test_quirks_synthetic_row_max_fps_ceiling"
   "quirks_limits_pure_lookup:test_quirks_limits_pure_lookup"
+  "quirks_builtin_header_lookup:test_quirks_builtin_header_lookup"
   "quirks_ladder_no_quirk_picks_4k60:test_quirks_ladder_without_quirk_picks_phantom_4k60"
   "quirks_ladder_osmo_avoids_phantom:test_quirks_ladder_with_osmo_quirk_avoids_phantom"
   "quirks_osmo_row_healthy_once:test_quirks_osmo_row_healthy_probe_once_and_still_caps"
@@ -1076,6 +1122,55 @@ set(_live_source_cases
 add_gstcheck_multicase_test(test_live_source "live-source"
   "${STATIC_SUITE_SANITIZER}" "${_live_source_cases}")
 
+add_static_gstcheck_exe(test_cache_publish)
+foreach(call fopen mkdir stat g_mkstemp_full fwrite fclose rename g_get_monotonic_time)
+  target_link_options(test_cache_publish PRIVATE "LINKER:--wrap=${call}")
+endforeach()
+set(_publish_cases "")
+foreach(scenario atomic short close rename denied selector component empty unset relative root
+                 root_link parent retry orphan symlink partial snapshot limits
+                 directory_link directory_warnings)
+  list(APPEND _publish_cases
+    "cache_publish_${scenario}:test_cache_publish:CACHE_CASE=${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_cache_publish "cache-publish"
+  "${STATIC_SUITE_SANITIZER}" "${_publish_cases}")
+
+add_static_gstcheck_exe(test_cache_session WRAP uvc_start_streaming)
+target_compile_definitions(test_cache_session PRIVATE
+  POCKET3_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/corpus/pocket3")
+set(_session_cases "")
+foreach(scenario avc hevc codec selector geometry reopen restart reload setter bus pending
+                 builtin_2160 builtin_1080 builtin_unmatched builtin_other builtin_live
+                 builtin_nocache builtin_file builtin_modes builtin_rate builtin_answer
+                 builtin_retry builtin_shared builtin_no_rate builtin_shared_live
+                 builtin_no_rate_reopen builtin_no_rate_change)
+  list(APPEND _session_cases "cache_session_${scenario}:test_session_${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_cache_session "cache-session"
+  "${STATIC_SUITE_SANITIZER}" "${_session_cases}")
+
+add_static_gstcheck_exe(test_cache_load WRAP fopen ferror feof fclose)
+set(_load_cases "")
+foreach(scenario avc hevc limit io readers)
+  list(APPEND _load_cases "cache_load_${scenario}:test_cache_load:LOAD_CASE=${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_cache_load "cache-load"
+  "${STATIC_SUITE_SANITIZER}" "${_load_cases}")
+
+add_static_gstcheck_exe(test_live_headers WRAP rename gst_buffer_new_allocate gst_buffer_fill)
+set(_header_cases "")
+foreach(scenario late split partial delta conflict carry repeat gate start4 start3 cold
+    twice long_first forbidden temporal short empty zero tail limit
+    padded padded_split padded_twice padded_first over
+    avc avc_start4 avc_start3 avc_cold avc_twice avc_long_first
+    avc_padded avc_padded_split avc_padded_twice avc_padded_first avc_over
+    flush gap restart reopen alloc map fill cancel sibling overtaken)
+  list(APPEND _header_cases "live_headers_${scenario}:test_live_headers:HEADER_CASE=${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_live_headers "live-headers"
+  "${STATIC_SUITE_SANITIZER}" "${_header_cases}")
+
 # -----------------------------------------------------------------------------
 # Access-unit alignment tests (Task 15).
 #
@@ -1102,6 +1197,33 @@ set(_au_alignment_cases
 # they can run concurrently under `ctest -j`.
 add_gstcheck_multicase_test(test_au_alignment "au-alignment"
   "${STATIC_SUITE_SANITIZER}" "${_au_alignment_cases}" NO_RESOURCE_LOCK)
+
+add_static_gstcheck_exe(test_hevc_picture)
+set(_hevc_picture_cases
+  "au_hevc_trail:test_au_hevc_trail"
+  "au_hevc_aud:test_au_hevc_aud"
+  "au_hevc_gate:test_au_hevc_gate"
+  "au_hevc_types:test_au_hevc_types"
+  "au_hevc_short_idr:test_au_hevc_short_idr"
+  "au_hevc_tails:test_au_hevc_tails"
+  "au_hevc_gate3:test_au_hevc_gate3"
+  "au_hevc_gate4:test_au_hevc_gate4"
+  "au_hevc_time3:test_au_hevc_time3"
+  "au_hevc_time4:test_au_hevc_time4"
+  "au_hevc_gate0:test_au_hevc_gate0"
+  "au_hevc_time0:test_au_hevc_time0"
+)
+add_gstcheck_multicase_test(test_hevc_picture "hevc-picture"
+  "${STATIC_SUITE_SANITIZER}" "${_hevc_picture_cases}" NO_RESOURCE_LOCK)
+
+add_static_gstcheck_exe(test_nal_scan WRAP g_try_realloc_n)
+target_compile_options(test_nal_scan PRIVATE -finstrument-functions)
+set(_nal_scan_cases "")
+foreach(scenario avc hevc growth refused)
+  list(APPEND _nal_scan_cases "nal_scan_${scenario}:test_nal_scan_${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_nal_scan "nal-scan"
+  "${STATIC_SUITE_SANITIZER}" "${_nal_scan_cases}" NO_RESOURCE_LOCK)
 
 # -----------------------------------------------------------------------------
 # NAL parser unit tests (Task 15). Pure C against the real parser in
@@ -1134,6 +1256,7 @@ function(add_nal_parse_variant variant sanitizer)
     PkgConfig::GST
     PkgConfig::GST_BASE
   )
+  target_link_options(${testexe} PRIVATE -Wl,--wrap=memchr)
   apply_sanitizer_flags(${testexe} "${sanitizer}")
 
   # Pure-C parser test: no GStreamer runtime, registry, or device, so it needs
@@ -1145,7 +1268,8 @@ function(add_nal_parse_variant variant sanitizer)
 
   foreach(_suite multislice startcode bounds
                  multislice_h265 startcode_h265 bounds_h265
-                 store_bounds fuzz_seed overflow count_bound)
+                 store_bounds fuzz_seed overflow count_bound
+                 search search_jumps)
     add_test(NAME nal_parse_${_suite}${suffix} COMMAND ${testexe} ${_suite})
     if(_nal_env)
       set_tests_properties(nal_parse_${_suite}${suffix} PROPERTIES ENVIRONMENT "${_nal_env}")
@@ -1323,6 +1447,14 @@ set(_reconnect_cases
   "deep_recovery_skipped_on_reset_recovery:test_deep_recovery_skipped_when_the_reset_recovers"
   "deep_recovery_retry_pass:test_deep_recovery_retries_once_and_can_recover"
   "deep_recovery_refusal:test_deep_recovery_refusal_falls_through_honestly"
+  "loss_notice_starts_recovery:test_loss_notice_starts_recovery"
+  "loss_notice_reconnects:test_loss_notice_reconnects"
+  "loss_notice_ladder_bounded:test_loss_notice_ladder_bounded"
+  "loss_notice_reset_one_shot:test_loss_notice_reset_one_shot"
+  "loss_notice_frames_go_first:test_loss_notice_frames_go_first"
+  "loss_notice_stale_after_teardown:test_loss_notice_stale_after_teardown"
+  "loss_notice_at_stop_ignored:test_loss_notice_at_stop_ignored"
+  "loss_notice_settle_keeps_pace:test_loss_notice_settle_keeps_pace"
 )
 # start() may spawn the control thread, so keep these off the shared socket
 # resource like the other start()-driven suites (RESOURCE_LOCK, applied by helper).
@@ -1399,13 +1531,7 @@ endif()
 #
 # Same single-executable, statically-registered shape as test_reconnect so the
 # mock's uvc_set_transfer_buffers() call counter and the count latched at
-# uvc_start_streaming() are observable in-process. The normal target inherits
-# HAVE_UVC_TRANSFER_BUFFERS from the top-level dir scope (see the feature guard in
-# the root CMakeLists.txt), so it compiles the real fork apply path and runs the
-# ON cases. A dedicated test_transfer_buffers_off target defines
-# LIBUVCH264SRC_NO_TRANSFER_BUFFERS_API to simulate a libuvc WITHOUT the symbol
-# (the LIBUVC_USE_FORK=OFF path) without a second build, and runs the OFF case
-# that asserts the one-GST_WARNING no-op instead of a setter call.
+# uvc_start_streaming() are observable in-process.
 # -----------------------------------------------------------------------------
 add_static_gstcheck_exe(test_transfer_buffers)
 
@@ -1421,36 +1547,71 @@ set(_transfer_buffers_cases
 add_gstcheck_multicase_test(test_transfer_buffers "transfer-buffers"
   "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_cases}")
 
-# OFF-path simulation target: force the fork API absent via a compile-time
-# override so the element takes the warn-and-no-op branch, without a second
-# LIBUVC_USE_FORK=OFF build.
-add_executable(test_transfer_buffers_off
-  test_transfer_buffers.c
-  ${_element_srcs}
-  mock_libuvc.c
+# Refused payload hints, buffer counts, starts and caps.
+add_static_gstcheck_exe(test_stream_control WRAP uvc_init uvc_get_stream_ctrl_format_size
+  uvc_probe_stream_ctrl uvc_set_transfer_buffers uvc_start_streaming)
+set(_stream_control_cases
+  "stream_control_normal:test_stream_control_normal"
+  "stream_control_restart:test_stream_control_restart"
+  "stream_control_start_refused:test_stream_control_start_refused"
+  "stream_control_reopen_refused:test_stream_control_reopen_refused"
+  "stream_control_fallback:test_stream_control_fallback"
+  "stream_control_unrelated:test_stream_control_unrelated"
+  "stream_control_count_refused:test_stream_control_count_refused"
+  "stream_control_caps_refused:test_stream_control_caps_refused"
+  "stream_control_pipeline:test_stream_control_pipeline"
+  "stream_control_no_maximum:test_stream_control_no_maximum"
+  "stream_control_live_same:test_stream_control_live_same"
+  "stream_control_live_hint:test_stream_control_live_hint"
+  "stream_control_live_mode:test_stream_control_live_mode"
+  "stream_control_resume:test_stream_control_resume"
 )
-target_compile_definitions(test_transfer_buffers_off PRIVATE
-  LIBUVCH264SRC_NO_TRANSFER_BUFFERS_API)
-target_include_directories(test_transfer_buffers_off PRIVATE
-  ${CMAKE_SOURCE_DIR}/libuvch264src/src
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${LIBUVC_EXTRA_INCLUDES}
-  ${LIBUVC_INCLUDE_DIRS}
-)
-target_link_libraries(test_transfer_buffers_off PRIVATE
-  PkgConfig::GST
-  PkgConfig::GST_BASE
-  PkgConfig::GST_CHECK
-  PkgConfig::LIBUSB
-  Threads::Threads
-)
-apply_sanitizer_flags(test_transfer_buffers_off "${STATIC_SUITE_SANITIZER}")
+add_gstcheck_multicase_test(test_stream_control "stream-control"
+  "${STATIC_SUITE_SANITIZER}" "${_stream_control_cases}" NO_RESOURCE_LOCK)
 
-set(_transfer_buffers_off_cases
-  "transfer_buffers_off_noop:test_transfer_buffers_off_noop"
+# Rate choice and the camera's answer to it.
+add_static_gstcheck_exe(test_frame_rate)
+foreach(_case order whole broadcast range ambiguous answer empty hint reopen fallback
+    upper lower unfixed fraction rounding offstep retry_ticks reopen_ticks alias alias_reopen
+    peer peer_reopen peer_retry capacity range25 range30 above30 ceiling quirk
+    streams new60 new24 new15 narrow limit30 limit60 replacement changed_range
+    rounded_60 rounded_24 rounded_15 rounded_30 rounded_step rounded_reopen rounded_retry
+    event event_reopen event_retry event_linked event_flushing area offset)
+  add_gstcheck_multicase_test(test_frame_rate "frame-rate" "${STATIC_SUITE_SANITIZER}"
+    "frame_rate_${_case}:test_frame_rate:RATE_CASE=${_case}" NO_RESOURCE_LOCK)
+endforeach()
+
+# Recovery waits and reconnect tries on a counter instead of a clock.
+add_static_gstcheck_exe(test_recovery_budget WRAP g_get_monotonic_time
+  g_cond_wait_until g_async_queue_timeout_pop uvc_find_devices uvc_open
+  uvc_get_stream_ctrl_format_size uvc_get_stream_ctrl_format_size_interval uvc_probe_stream_ctrl uvc_start_streaming
+  uvc_get_device_descriptor buffer_has_picture)
+set(_recovery_budget_cases
+  "recovery_budget_ladder:test_recovery_budget_ladder"
+  "recovery_budget_junk:test_recovery_budget_junk"
+  "recovery_budget_order:test_recovery_budget_order"
+  "recovery_budget_empty_idr:test_recovery_budget_empty_idr"
+  "recovery_budget_sei:test_recovery_budget_sei"
+  "recovery_budget_deadline:test_recovery_budget_deadline"
+  "recovery_budget_default:test_recovery_budget_default"
+  "recovery_budget_zero:test_recovery_budget_zero"
+  "recovery_budget_stop:test_recovery_budget_stop"
+  "recovery_budget_flush:test_recovery_budget_flush"
+  "recovery_budget_held:test_recovery_budget_held"
+  "recovery_budget_credit:test_recovery_budget_credit"
+  "recovery_budget_late:test_recovery_budget_late"
+  "recovery_budget_lookup:test_recovery_budget_lookup"
+  "recovery_budget_wait:test_recovery_budget_wait"
+  "recovery_budget_resumed:test_recovery_budget_resumed"
+  "recovery_budget_reset_noise:test_recovery_budget_reset_noise"
+  "recovery_budget_delivery:test_recovery_budget_delivery"
+  "recovery_budget_edge:test_recovery_budget_edge"
+  "recovery_budget_forced:test_recovery_budget_forced"
+  "recovery_budget_log:test_recovery_budget_log"
+  "recovery_budget_success:test_recovery_budget_success"
 )
-add_gstcheck_multicase_test(test_transfer_buffers_off "transfer-buffers-off"
-  "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_off_cases}")
+add_gstcheck_multicase_test(test_recovery_budget "recovery-budget"
+  "${STATIC_SUITE_SANITIZER}" "${_recovery_budget_cases}" NO_RESOURCE_LOCK)
 
 # -----------------------------------------------------------------------------
 # PTS drift-bound regression guard (Task 1, harden-v2). Committed RED.
@@ -1716,6 +1877,26 @@ if(ENABLE_SANITIZERS)
   add_clock_discontinuity_variant("tsan" "thread")
 endif()
 
+add_static_gstcheck_exe(test_clock_reset WRAP gst_clock_get_time
+  gst_element_get_base_time gst_buffer_new_allocate g_async_queue_push)
+set(_clock_reset_cases
+  "clock_reset_normal:test_clock_reset_normal"
+  "clock_reset_latch:test_clock_reset_latch"
+  "clock_reset_commit:test_clock_reset_commit"
+  "clock_reset_resume:test_clock_reset_resume"
+  "clock_reset_repeat:test_clock_reset_repeat"
+  "clock_reset_remove:test_clock_reset_remove"
+  "clock_reset_reserved:test_clock_reset_reserved"
+  "clock_reset_flush:test_clock_reset_flush"
+  "clock_reset_publish:test_clock_reset_publish"
+  "clock_reset_early:test_clock_reset_early"
+  "clock_reset_range:test_clock_reset_range"
+  "clock_reset_limit:test_clock_reset_limit"
+  "clock_reset_exhausted:test_clock_reset_exhausted"
+)
+add_gstcheck_multicase_test(test_clock_reset "clock-reset"
+  "${STATIC_SUITE_SANITIZER}" "${_clock_reset_cases}" NO_RESOURCE_LOCK)
+
 # -----------------------------------------------------------------------------
 # mpegtsmux jitter-tolerance QA (Task 14, harden-v2).
 #
@@ -1787,3 +1968,52 @@ set(_compat_cases
 # start()-driven suites (RESOURCE_LOCK, applied by helper).
 add_gstcheck_multicase_test(test_compat "compat"
   "${STATIC_SUITE_SANITIZER}" "${_compat_cases}")
+
+add_executable(test_uvc_quality test_uvc_quality.c mock_libuvc.c)
+target_include_directories(test_uvc_quality PRIVATE
+  ${CMAKE_SOURCE_DIR}/libuvch264src/src ${LIBUVC_EXTRA_INCLUDES}
+  ${LIBUVC_INCLUDE_DIRS} ${LIBUSB_INCLUDE_DIRS})
+target_link_libraries(test_uvc_quality PRIVATE PkgConfig::GST_CHECK
+  PkgConfig::GST_BASE Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_options(test_uvc_quality PRIVATE -fvisibility=hidden)
+apply_sanitizer_flags(test_uvc_quality "${STATIC_SUITE_SANITIZER}")
+add_dependencies(test_uvc_quality gstlibuvch264src)
+if(LIBUVC_RUNTIME_DIR)
+  set(_quality_lib ${LIBUVC_RUNTIME_DIR}/libuvc.so)
+else()
+  set(_quality_lib ${LIBUVC_LIBDIR}/libuvc.so)
+endif()
+file(SHA256 "${_quality_lib}" _quality_hash)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/quality-lib.sha256" "${_quality_hash}\n")
+add_executable(quality_probe board/quality_probe.c)
+target_compile_definitions(quality_probe PRIVATE QUALITY_CORE="${GST_PLUGINS_DIR}/libgstcoreelements.so")
+target_link_libraries(quality_probe PRIVATE PkgConfig::GST ${CMAKE_DL_LIBS})
+apply_sanitizer_flags(quality_probe "${STATIC_SUITE_SANITIZER}")
+setup_gst_test_environment(quality "${STATIC_SUITE_SANITIZER}")
+add_test(NAME uvc_quality_selftest
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/qa/uvc-quality.sh selftest)
+set_tests_properties(uvc_quality_selftest PROPERTIES TIMEOUT 90
+  LABELS "picture-ledger;physical-witnesses;corpus-integrity;feeder;custody;shared-window;device-identity;matched-pairs;schema-sweep;protocol-boundaries;fractional-clock;index-symmetry;phase-sweep;report-only;input-stalls"
+  ENVIRONMENT "${GST_TEST_ENV};QUALITY_BUILD=${CMAKE_BINARY_DIR}"
+  FAIL_REGULAR_EXPRESSION "Sanitizer:;runtime error:")
+add_test(NAME uvc_quality_mutations
+  COMMAND python3 -EBs tests/qa/quality_review_test.py)
+set_tests_properties(uvc_quality_mutations PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90
+  LABELS "picture-ledger;receiver-stalls;raw-custody;closing-witness;report-only;schema-sweep"
+  ENVIRONMENT "${GST_TEST_ENV};QUALITY_BUILD=${CMAKE_BINARY_DIR}"
+  FAIL_REGULAR_EXPRESSION "Sanitizer:;runtime error:")
+add_test(NAME uvc_quality_stalls
+  COMMAND python3 -EBs tests/qa/quality_stall_test.py)
+set_tests_properties(uvc_quality_stalls PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90
+  LABELS "picture-ledger;window-overlap;stall-profiles;positive-cpu;contract-coverage"
+  ENVIRONMENT "${GST_TEST_ENV};QUALITY_BUILD=${CMAKE_BINARY_DIR}"
+  FAIL_REGULAR_EXPRESSION "Sanitizer:;runtime error:")
+add_test(NAME uvc_quality_legs
+  COMMAND python3 -EBs tests/qa/quality_leg_test.py)
+set_tests_properties(uvc_quality_legs PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90
+  LABELS "picture-ledger;asymmetric-legs;closing-witness;device-identity;rule-inventory"
+  ENVIRONMENT "${GST_TEST_ENV};QUALITY_BUILD=${CMAKE_BINARY_DIR}"
+  FAIL_REGULAR_EXPRESSION "Sanitizer:;runtime error:")

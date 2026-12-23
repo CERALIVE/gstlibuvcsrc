@@ -14,7 +14,7 @@ gstlibuvcsrc/
 │   │   ├── spspps_cache.{c,h}          # SPS/PPS/VPS disk cache (path safety, resolution key)
 │   │   ├── spspps_path.h               # Pure path-builder (no GObject dep, unit-testable)
 │   │   ├── ptz_control.{c,h}           # PTZ probe/set helpers + control socket bind/unbind/thread
-│   │   ├── quirks.{c,h}                 # Generic table-driven pixel-rate limits and caps filtering; injectable test rows
+│   │   ├── quirks.{c,h}                 # Generic table-driven pixel-rate limits, caps filtering and per-size, per-rate built-in H.264 headers; injectable test rows
 │   │   └── usb_port_recovery.{c,h}      # deep USB recovery: device `authorized` / port `disable` rung (no GObject, no libuvc, sysfs-root parameterized)
 │   ├── docs/notes/
 │   │   ├── reconnect-spike.md          # Spike verdict: libuvc dead-handle teardown is SAFE
@@ -31,23 +31,33 @@ gstlibuvcsrc/
 │   ├── test_plugin_load.c   # Smoke: registration, factories, pads, index default
 │   ├── test_mock_smoke.c    # gst-check: 10-buffer pipeline via mock
 │   ├── test_device_select.c # Device selection: ordinal/vid:pid/serial/bus + index validation
-│   ├── test_ptz.c           # PTZ properties + capability gate
-│   ├── test_socket.c        # Control socket: default-off, per-instance path, mode 0600
+│   ├── test_ptz.c           # PTZ properties, capability gate, reopened cameras, command/close races, failed writes
+│   ├── test_socket.c        # Control socket: default-off, mode 0600, framing, interruptible stop, path ownership
 │   ├── test_negotiate.c     # Caps negotiation: leak (LSAN), zero-format, framerate edge cases, inventory log
 │   ├── test_usb_teardown.c  # USB teardown: single libusb_close, real interface count
 │   ├── test_pts_thread_safety.c # PTS/clock race + frame throughput
+│   ├── test_clock_reset.c   # Clock changes during a delivery and across flush
 │   ├── test_pts_monotonic.c # PTS monotonicity + restart IDR gate
 │   ├── test_live_source.c   # LATENCY query, buffer OFFSET, SPS/PPS write-on-change
+│   ├── test_live_headers.c  # Parameter sets from the camera to pictures and the saved file, with injected faults
 │   ├── test_sps_bounds.c    # SPS/PPS/VPS NAL copy bounds (heap overflow guard)
 │   ├── test_nal_parse.c     # NAL parser: multi-slice, 3+4-byte start codes, size_t bounds
 │   ├── test_au_alignment.c  # alignment=au contract: one buffer per access unit (AUD + AUD-less)
+│   ├── test_hevc_picture.c  # HEVC picture boundaries, IDR gate and timestamps
+│   ├── test_nal_scan.c      # One scan per delivery, and a delivery lost for want of memory
 │   ├── test_cache.c         # SPS/PPS cache path safety + resolution key
+│   ├── test_cache_publish.c # Atomic replacement and failed writes
+│   ├── test_cache_session.c # Keys across camera, codec and resolution changes; built-in headers by camera, size and rate
+│   ├── test_cache_load.c    # Saved header files load whole or not at all
 │   ├── test_error_map.c     # uvc_error_t → GST_ELEMENT_ERROR mapping
 │   ├── test_v4l2_probe.c    # V4L2 VIDIOC_TRY_FMT probe (non-fatal)
 │   ├── test_compat.c        # API compatibility: property existence + type assertions
 │   ├── test_cve_2026_1991.c # CVE-2026-1991 regression: null-deref guard in scan-streaming path
 │   ├── test_cache_race.c    # SPS/PPS cache concurrent read/write race (TSan)
-│   ├── test_transfer_buffers.c # transfer-buffers property: sentinel/clamp/reconnect re-arm, fork-only gated
+│   ├── test_transfer_buffers.c # transfer-buffers property: sentinel/clamp/reconnect re-arm
+│   ├── test_stream_control.c # Refused payload hints, buffer counts, starts and caps; read-back per handle
+│   ├── test_recovery_budget.c # Reset deadline and reconnect attempts on a counted clock; only pictures count
+│   ├── test_frame_rate.c    # Rate choice, exact intervals and the camera's answer, across reopen and fallback
 │   ├── test_quirks.c        # vid:pid quirk lookup/limits, universal probe-retry policy, Osmo pixel-rate cap, synthetic-row caps filtering
 │   ├── test_usb_port_recovery.c # deep-recovery helper against a synthetic sysfs tree: rung selection + leaf-target vetoes
 │   ├── board/               # Manual hardware drills plus hardware-free harness self-tests
@@ -57,23 +67,22 @@ gstlibuvcsrc/
 │   ├── fuzz_nal.c           # NAL parser fuzz harness (libFuzzer entry point)
 │   ├── tsan.suppressions    # TSan suppressions for third-party + baselined GMutex blind spots
 │   └── tsan_pts.suppressions# TSan suppressions for PTS/clock GMutex (permanent blind spot)
-├── patches/                 # libuvc patches for the upstream fallback path (LIBUVC_USE_FORK=OFF)
-│   ├── cve-2026-1991-scan-streaming-nullguard.patch  # CVE-2026-1991 null-deref fix (upstream fallback)
-│   ├── uvc15-support.patch  # UVC 1.5 support
-│   ├── libuvc-h265-support.patch  # H.265 stream format support
-│   └── README.md
 ├── CMakeLists.txt           # TEST-ONLY build: compiles plugin + full ctest suite
 ├── Dockerfile               # Production: pinned Debian Trixie + libuvc SHA; Bookworm source-build CI retained
 └── README.md
 ```
 
-> `libuvc/` is no longer vendored in-tree. By default (`LIBUVC_USE_FORK=ON`),
+> `libuvc/` is not vendored in-tree.
 > `scripts/build-libuvc.sh` clones the CeraLive fork at the hardened SHA
-> (`f3eda76` on `main`, PR #7 — the `uvc_close()` status-transfer + interface-release fix; supersedes tag `ceralive-v0.0.7.9`/`ada082b`, which is an ancestor) — no patch step needed. With
-> `LIBUVC_USE_FORK=OFF`, it falls back to upstream v0.0.7
-> (`68d07a00e11d1944e27b7295ee69673239c00b4b`) and applies the patches from
-> `patches/` (including the CVE-2026-1991 null-guard). The Dockerfile and the
-> top-level `CMakeLists.txt` both delegate to this script.
+> (`e6620fa` on `main`, PR #19 on top of PR #18; the library source equals
+> PR #18's merge, and PR #19 only lengthens one test's time limit). It also
+> offers an opt-in lost-stream notice:
+> a stream started with `UVC_STREAM_NOTIFY_LOSS` calls the frame callback once
+> with a NULL frame when the stream is lost. It retains exact frame intervals,
+> event thread restart on reopen and the `f3eda76` teardown fix.
+> This pin also includes libuvc PRs #8, #9 and #10, so by default libuvc starts
+> a small helper process that returns the camera to the kernel driver if the capture process is killed.
+> Docker and CMake use the same build script.
 
 ---
 

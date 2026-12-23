@@ -24,7 +24,7 @@ address. A reused address does not prove physical identity.
 
 ### `pan` / `tilt` (int, range ±648000, default 0)
 
-Absolute pan/tilt position in UVC arcseconds. Capability-gated: a set on an axis the device does not report is silently ignored. Pan and tilt share one UVC control, so setting one axis re-sends the other from its cached value. Readable at any time; returns the last successfully applied value.
+Absolute pan/tilt position in UVC arcseconds. Capability-gated: a set on an axis the device does not report is silently ignored. Pan and tilt share one UVC control, so setting one axis re-sends the other where the camera has it, and moves nothing while that position is unknown. Readable at any time without talking to the camera; returns the last position it reported or accepted. A set with no camera open does nothing and says nothing. A set that fails on an open camera logs a warning and leaves the value alone. Neither posts a bus error. See [PTZ control surface](ptz-control-surface.md).
 
 ### `zoom` (int, range 0..65535, default 0)
 
@@ -42,13 +42,20 @@ Explicit path for the control socket. When `null` (the default), the element aut
 $XDG_RUNTIME_DIR/libuvch264src-<pid>-<seq>.sock
 ```
 
-The `<seq>` counter is per-process-atomic, so two instances in the same process never collide. The socket is created with mode `0600`. If `XDG_RUNTIME_DIR` is unset and no explicit path is given, the bind fails non-fatally (a warning is logged; the media path continues).
+The `<seq>` counter is per-process-atomic, so two instances in the same process never collide. If a name is already taken, for example by a crash leftover of an earlier process with the same pid, the element moves on, up to 16 names per start. A restart tries the instance's previous name first. The socket is created with mode `0600`. If `XDG_RUNTIME_DIR` is unset or not an absolute path and no explicit path is given, the bind fails non-fatally (a warning is logged; the media path continues).
 
-Read this property back after `PAUSED` to discover the resolved path.
+An explicit path is tried once. If anything already exists there, the element logs a warning, leaves it alone and runs without the socket. It never picks another path, and it never clears a leftover at a fixed path. Whoever owns the path must remove it.
+
+A relative path uses the working directory at start. The element binds and reports
+the resulting absolute path until stop. If the working directory no longer
+exists or the resulting absolute path exceeds 107 bytes, capture continues
+without binding.
+
+Read this property back after `PAUSED` to discover the resolved path. While the socket is running the property reports the path in use, even if the property has been set again. The new value applies to the next start. When no socket is running it reports the configured value, so reading back an explicit path does not prove that the bind succeeded.
 
 ### `reconnect` (boolean, default `false`)
 
-Opt-in bounded-backoff teardown/reopen on sustained silence. Default is **off**:
+Opt-in bounded-backoff teardown/reopen on a lost or silent stream. Default is **off**:
 the default `auto-port-reset=true` first attempts one-shot wedge recovery before
 `GST_ELEMENT_ERROR(RESOURCE, READ)`. With `reconnect=true`, the reconnect ladder
 runs instead. See DISCONNECT / RECONNECT BEHAVIOR.
@@ -57,9 +64,15 @@ runs instead. See DISCONNECT / RECONNECT BEHAVIOR.
 
 USB payload transfer size hint in bytes (`dwMaxPayloadTransferSize`). `0` (the default) leaves the device-negotiated value unchanged. A nonzero value is clamped to `[512, 4194304]`, applied via UVC probe/commit with read-back, and falls back to the device-negotiated value if the device refuses it. Read-back reports the effective committed value. See `libuvch264src/docs/notes/bmaxpayload-analysis.md` for tuning guidance.
 
+If the device also refuses the mode without the hint, negotiation or that reopen fails and nothing starts. When the first start of a session fails with an accepted hint in effect, it gets one clean retry; any other failure there posts its error directly. A reopened handle that fails to start is closed, and the recovery that opened it decides whether to try again, hint included. The effective value belongs to the open device handle. It is recorded when a stream starts. Before that, after a failed start, after stop and between reconnect attempts the property reports the request.
+
+While the camera runs, a renegotiation request from downstream does not touch it. The request is accepted if downstream still takes the current caps, and refused otherwise. An edited `max-payload` or `transfer-buffers` waits for the next start. Until then `max-payload` keeps reporting the value in effect, and so does `transfer-buffers` if a count was applied. With no override, a refused count or no fork API, it reports the latest request.
+
 ### `transfer-buffers` (uint, range 0..255, default `0`)
 
-USB transfer buffer count hint: the number of USB transfer buffers `libuvc` submits per stream. `0` (the default, and the sentinel) leaves the library's default count unchanged — no device write at all. A nonzero value is clamped to `[2, 100]` and applied via the CeraLive fork's `uvc_set_transfer_buffers()` right before streaming starts, in both the initial `start()` and on every reconnect re-arm (the fork API rejects the call mid-stream, so it must precede `uvc_start_streaming()`). Read-back reports the effective (clamped) value once applied; before that it reports the requested value. Requires the CeraLive libuvc fork (backs fork item A2, `libuvch264src/docs/notes/camera-compat.md` §3); on upstream libuvc (`LIBUVC_USE_FORK=OFF`) a nonzero request is a no-op with one warning, and the property itself is otherwise harmless to set on either build.
+USB transfer buffer count hint: the number of USB transfer buffers `libuvc` submits per stream. `0` (the default, and the sentinel) leaves the library's default count unchanged — no device write at all. A nonzero value is clamped to `[2, 100]` and applied via the CeraLive fork's `uvc_set_transfer_buffers()` right before streaming starts, in both the initial `start()` and on every reconnect re-arm (the fork API rejects the call mid-stream, so it must precede `uvc_start_streaming()`). Read-back reports the effective (clamped) value once applied; before that it reports the requested value.
+
+The effective value is forgotten when the device handle closes. If libuvc refuses the count on the next handle, a warning is logged, the library default applies and the property reports the request.
 
 ### `reset-settle-max-ms` (uint, range 0..120000, default `8000`)
 
@@ -69,11 +82,11 @@ Budget, in milliseconds, for the element's **own** readiness loop after a port r
 
 ### `reset-rearm-frames` (uint, range 1..100000, default `30`)
 
-Frames the device must deliver after a recovery before the one-shot port reset re-arms for a LATER wedge. The default is ~1 s at 30 fps. Re-arming on the first frame back would let a device that emits one frame and immediately re-wedges reset the port in an endless loop.
+Delivered pictures required after recovery before the one-shot port reset re-arms for a later wedge. The default is about 1 s at 30 fps. A buffer without slice data does not count.
 
 ### `auto-port-reset` (boolean, default `true`)
 
-Controls the silence-triggered wedge-recovery port reset. The default remains `true` and preserves the always-on recovery behavior. Set it to `false` for a device or scenario where issuing `USBDEVFS_RESET` risks stranding the camera; sustained silence then skips the reset and falls through to the normal `RESOURCE/READ` disconnect error path.
+Controls the wedge-recovery port reset for a lost or silent stream. The default remains `true` and preserves the always-on recovery behavior. Set it to `false` for a device or scenario where issuing `USBDEVFS_RESET` risks stranding the camera; a lost or silent stream then skips the reset and falls through to the normal `RESOURCE/READ` disconnect error path.
 
 ### `deep-port-recovery` (boolean, default `false`)
 
@@ -100,7 +113,23 @@ Then one further settle pass — polling, reopen, and a **delivered frame** — 
 
 The post-quirk mode ladder `negotiate()` actually selects from — what this element will **accept**, not what the device **advertises**. `NULL` until a device has been negotiated; a consumer must read `NULL` as *unknown*, never as *no modes*.
 
+Rates are named as described under [frame rates](#frame-rates-in-the-caps). `7013/234` is accepted as well but not listed.
+
 For a camera with a `QUIRK_MAX_PIXEL_RATE` row these differ: the DJI Osmo Pocket 3 advertises `3840x2160@60/50/48` and this property omits all three, because negotiation refuses them.
+
+### Frame rates in the caps
+
+A UVC camera lists frame intervals in units of 100 ns, and few rates are a whole number of them. An interval within one unit of a whole rate, or of `24000/1001`, `30000/1001`, `60000/1001` or `120000/1001`, is published as that rate. If two listed intervals are that close, only the nearer one is. Any other interval is published as its exact fraction, `10000000/<interval>`. Intervals above one second are ignored, as is the value 1 that libuvc stores for an empty one. 29.97 and 30 are different rates and never stand in for each other. A 29.97 camera used to be published as `29/1`, so caps that ask for `29/1` no longer match it.
+
+cerastream's 29.97 preset is `7013/234`. It is accepted for the interval of `30000/1001` and stays `7013/234` in the caps. No other spelling is translated.
+
+The largest size that downstream takes wins. Between modes of one size the highest rate wins that is left once the quirk limit and downstream's caps are applied; on a tie, the first one listed does. A camera with a range of intervals instead of a list runs at the lowest rate, unless downstream names the rates it takes. A rate that falls between two steps of the range is refused.
+
+For a requested range, the published rate must fit after rounding. For example, just above 30 fps, interval 333333 would publish as 30/1, so a one-tick grid uses 333332 instead.
+
+The camera is asked with libuvc's whole-rate call where that finds the wanted interval. It takes the first stream if the camera lists a mode twice. Otherwise the fork's `uvc_get_stream_ctrl_format_size_interval()` names the interval exactly. That call refuses to choose between two different streams, and negotiation fails.
+
+**The camera's answer counts, not the request.** If it answers with another listed interval, that rate goes into the caps, buffer duration and latency, provided the quirk limit and downstream allow it. Neighboring entries in a list are distinct. A range camera, or a list camera answering with an unlisted interval, can round by one tick only within one tick of the whole or broadcast rate itself. For example, at 60 fps the whole call asks for 166666 and the camera can run at 166667. Other fractions must match exactly. A peer that refuses caps prevents the start, including a retry or reopen with unchanged caps. It can do so in the `ACCEPT_CAPS` query or by refusing the caps event itself. After a refused reopen, the caps before it stay in force. Only the directly linked element is asked: a refusal further downstream still shows up when the first buffer is pushed. An answer without an interval leaves the rate open, so the requested interval is put back and the requested rate is published. A `max-payload` hint that changes the interval counts as refused. How fast pictures really arrive never changes the caps.
 
 ### Action signal: `filter-deliverable-caps(advertised, vendor-id, product-id)` → GstCaps
 
@@ -112,7 +141,7 @@ Both surfaces and `negotiate()` route through the single `uvc_quirks_filter_caps
 
 ### Action signal: `set-ptz(pan, tilt, zoom)` → boolean
 
-Drives all three PTZ axes in one emission. Each axis is applied only when the device reports it. Returns `TRUE` if at least one supported axis was driven and every attempted set succeeded.
+Drives all three PTZ axes in one emission. Each axis is applied only when the device reports it. Returns `TRUE` if at least one supported axis was driven and every attempted set succeeded. A failed set returns `FALSE` and does not interrupt the stream.
 
 ---
 

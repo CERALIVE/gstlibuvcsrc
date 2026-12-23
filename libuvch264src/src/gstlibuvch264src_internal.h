@@ -1,6 +1,7 @@
 #ifndef GST_LIBUVC_H264_SRC_INTERNAL_H
 #define GST_LIBUVC_H264_SRC_INTERNAL_H
 
+#include <sys/types.h>
 #include <glib.h>
 #include <gst/gst.h>
 #include <gst/base/gstpushsrc.h>
@@ -16,6 +17,42 @@ G_BEGIN_DECLS
 GST_DEBUG_CATEGORY_EXTERN(gst_libuvc_h264_src_debug);
 #define GST_CAT_DEFAULT gst_libuvc_h264_src_debug
 
+typedef enum {
+  GST_LIBUVC_PTZ_PAN,
+  GST_LIBUVC_PTZ_TILT,
+  GST_LIBUVC_PTZ_ZOOM,
+  GST_LIBUVC_PTZ_AXES
+} GstLibuvcPtzAxis;
+
+/* One axis. cur is the last position the camera reported or accepted, and stays
+ * readable when its handle is gone. ranged and known say whether the CURRENT
+ * handle has answered for the rest and for cur. */
+typedef struct {
+  gint min, max, cur;
+  gboolean supported, ranged, known;
+} GstLibuvcPtzState;
+
+typedef struct {
+  gint type; /* nal_unit_type_t */
+  gsize len;     /* without the zeros that came behind it */
+  gsize padding; /* how many of those go out with it */
+  guint8 bytes[SPSPPSBUFSZ];
+} GstLibuvcHeader;
+
+/* Parameter sets that came since the last picture went out: the latest of each type, in
+ * the order they came. Copies, because the camera's memory ends with the callback. */
+typedef struct {
+  GstLibuvcHeader set[3];
+  guint count;
+  gboolean refused; /* one was broken, so this is not a whole update */
+  gboolean mixed;   /* two different ones of a type: to send on, not to save */
+} GstLibuvcHeaderUpdate;
+
+static inline void clear_header_update(GstLibuvcHeaderUpdate *update) {
+  update->count = 0;
+  update->refused = update->mixed = FALSE;
+}
+
 struct _GstLibuvcH264Src {
   GstPushSrc parent_instance;
   gchar* index;
@@ -23,38 +60,51 @@ struct _GstLibuvcH264Src {
   uvc_device_t *uvc_dev;
   uvc_device_handle_t *uvc_devh;
   gboolean exact_bus_session;
-  guint8 selected_bus, selected_address;
+  gchar *opened_index; /* Selector used to open the handle, not the next request. */
   uvc_stream_ctrl_t uvc_ctrl;
   enum uvc_frame_format frame_format;
   gint negotiated_width;
   gint negotiated_height;
-  /* The framerate negotiate() resolved, kept so the opt-in reconnect path can
-   * re-run uvc_get_stream_ctrl_format_size() with the original geometry. */
+  /* The camera negotiation read for its quirk row, 0 when unreadable. A reopen keeps
+   * it, so choosing a built-in header never reads a descriptor again. */
+  guint16 negotiated_vid;
+  guint16 negotiated_pid;
+  /* The frame interval in force, in 100 ns units, and the whole part of its rate, which
+   * is all that libuvc's whole-rate call takes. Kept so that a reopen can ask for the
+   * same mode again. The rate as the caps publish it picks the built-in header. All
+   * change together when the camera answers with another rate. */
+  guint32 negotiated_interval;
   gint negotiated_framerate;
+  gint negotiated_rate_num;
+  gint negotiated_rate_den;
   /* The post-quirk mode ladder negotiate() last selected from, published
    * read-only as "deliverable-caps". Guarded by the GST_OBJECT lock because a
    * consumer reads it from a different thread than negotiate() writes it. */
   GstCaps *deliverable_caps;
-  GAsyncQueue *frame_queue;
+  /* Publish the replacement atomically across flush threads. The object
+     lock still protects loading the pointer and taking a reference together. */
+  _Atomic(GAsyncQueue *) frame_queue;
   gboolean streaming;
   gint flushing; /* atomic: set by unlock(), checked by create() to bail out */
-  /* Sustained-silence disconnect detection + opt-in reconnect (Task 18). libuvc
-   * delivers no NULL frame on unplug in callback mode (it goes silent), so
-   * create() infers a disconnect after DISCONNECT_TIMEOUT_COUNT consecutive 1s
-   * timeouts. Reset in start() and whenever a real frame arrives. */
+  /* Sustained-silence disconnect detection + opt-in reconnect (Task 18). A loss
+   * libuvc reports ends the wait at once; one it cannot see goes silent, so
+   * create() also infers a disconnect after DISCONNECT_TIMEOUT_COUNT consecutive
+   * 1s timeouts. Reset in start() and whenever a real frame arrives. */
   gint consecutive_timeouts;
   gboolean reconnect_enabled; /* PROP_RECONNECT: opt-in in-element auto-reconnect */
+  /* Attempts used since create() last handed on a picture. It survives a flush, which
+   * proves nothing about the camera. Only create() and start() touch it. */
+  gint reconnect_attempts;
   /* One-shot USB port-reset recovery for a WEDGED device: enumerated, answering
    * every control transfer, yet delivering no payload on the streaming endpoint.
    * Close/reopen and a kernel-driver reattach both leave it wedged; only a port
    * reset clears it. Armed in start(), consumed once per silence episode, and
-   * re-armed whenever a real frame arrives (so a later wedge is recoverable too).
+   * re-armed once the configured number of pictures has been delivered.
    * See gst_libuvc_h264_src_reset_silent_device(). */
   gboolean reset_recovery_used;
-  /* Frames delivered since the last port reset. The one-shot above is re-armed
-   * only once the device has PROVEN it recovered (RESET_RECOVERY_REARM_FRAMES),
-   * never on the first frame back: a device that emits one frame and re-wedges
-   * would otherwise re-arm every cycle and reset the port forever. */
+  /* Pictures delivered since the last port reset, counted until re-arm.
+   * The default threshold keeps a device that re-wedges after one picture
+   * from resetting the port forever. */
   guint frames_since_reset;
   /* Interruptible reconnect backoff (Task 7). The backoff between retries parks
    * in g_cond_wait_until() on reconnect_cond; unlock() sets flushing and
@@ -69,17 +119,25 @@ struct _GstLibuvcH264Src {
    * unchanged. max_payload_effective is the value actually committed to the
    * device after negotiation - the device-negotiated value on a graceful
    * fallback - and is what a property read-back reports (mirrors how
-   * control-socket-path is read back after PAUSED). Both are guarded by
-   * GST_OBJECT_LOCK so the set/get-property app thread and the negotiate/
-   * reconnect streaming thread form a proper happens-before. */
+   * control-socket-path is read back after PAUSED). It belongs to the open
+   * handle: 0 (report the request) until a stream starts on it, and again once
+   * it closes. Both are guarded by GST_OBJECT_LOCK so the
+   * set/get-property app thread and the negotiate/reconnect streaming thread
+   * form a proper happens-before. */
   guint max_payload;
   guint max_payload_effective;
+  /* uvc_ctrl carries an override the device accepted. Set together with uvc_ctrl
+   * on the streaming thread; a failed start asks it whether a clean retry helps. */
+  gboolean max_payload_hinted;
+  /* The handle that is open now accepted uvc_ctrl. Nothing starts without this. */
+  gboolean ctrl_accepted;
   /* Opt-in USB transfer-buffer count override (Task 11, fork A2
    * uvc_set_transfer_buffers). transfer_buffers is the REQUESTED value
    * (PROP_TRANSFER_BUFFERS); 0 is the sentinel "leave libuvc's default count
    * unchanged" that never touches the fork API. transfer_buffers_effective is the
    * clamped value actually applied to the device handle and is what a read-back
-   * reports. Both are guarded by GST_OBJECT_LOCK, mirroring max_payload. */
+   * reports until that handle closes; 0 when nothing was applied to it. Both are
+   * guarded by GST_OBJECT_LOCK, mirroring max_payload. */
   guint transfer_buffers;
   guint transfer_buffers_effective;
   /* Bounds of the readiness-based wedged-device recovery (Task 14).
@@ -106,10 +164,11 @@ struct _GstLibuvcH264Src {
   gboolean deep_recovery_used;
   UsbRecoveryTarget recovery_target;
   GstClock *clock;
+  guint64 clock_generation; /* Object lock, like clock, base_time and prev_pts. */
   GstClockTime base_time;
   GstClockTime prev_pts;
-  /* Nominal frame interval (1/fps in ns) resolved by negotiate() from the
-   * fixated caps framerate. Set once and never mutated while streaming (Option B
+  /* Nominal frame interval (1/fps in ns) of the caps framerate. Set with the caps, and
+   * again only with new caps before a reopened camera starts (Option B
    * stamps PTS = arrival running-time directly, with no interval estimator); read
    * by the LATENCY query and stamped as GST_BUFFER_DURATION (always the nominal
    * caps interval, never an inter-arrival delta). */
@@ -119,6 +178,15 @@ struct _GstLibuvcH264Src {
   guint64 frame_offset;
   gboolean had_idr;
   gboolean send_sps_pps;
+  /* Kept from one delivery to the next. Guarded by GST_OBJECT_LOCK, because a flush drops
+   * it while the feeder runs. */
+  GstLibuvcHeaderUpdate pending;
+  /* The rest of the header state belongs to the feeder thread while that runs. Outdated:
+   * a picture went out with other sets than the saved ones, so these are not put in front
+   * of any more until a whole update replaces them or a new stream starts. */
+  gboolean saved_outdated;
+  guint32 last_sequence;
+  guint header_warnings; /* one bit per reason, for this stream */
   gint vps_length;
   gint sps_length;
   gint pps_length;
@@ -126,25 +194,44 @@ struct _GstLibuvcH264Src {
   unsigned char sps[SPSPPSBUFSZ];
   unsigned char pps[SPSPPSBUFSZ];
   
-  // Control socket additions. Opt-in (M9): enabled gates it on; path is the bound
-  // path (explicit property or per-instance $XDG_RUNTIME_DIR default), heap-owned
-  // here and freed in finalize().
+  // Control socket additions. Opt-in (M9): enabled and path are the properties'
+  // request for the NEXT start (NULL path: automatic). control_bound_path is where
+  // the running socket is, from a successful bind until stop, whatever happens to
+  // the request meanwhile. All three are guarded by GST_OBJECT_LOCK.
   gboolean control_socket_enabled;
   gchar* control_socket_path;
+  gchar* control_bound_path;
+  // Only start/stop use the bound device, inode and automatic name number.
+  dev_t control_bound_dev; // the node bind() created; stop() removes nothing else
+  ino_t control_bound_ino;
+  gint control_auto_id; // number in the automatic name, -1 before the first
   gint control_socket;
+  gint control_wake; // eventfd: stop() signals it to end every control wait
   gpointer control_thread;
   gboolean control_running;
   GMutex control_mutex;
 
-  // PTZ state, filled by ptz_probe_capabilities() at open and guarded by
-  // control_mutex. pan and tilt share one UVC control, so a single-axis set must
-  // re-send the other axis from *_cur (the last value written).
-  gint pan_min, pan_max, pan_cur;
-  gint tilt_min, tilt_max, tilt_cur;
-  gint zoom_min, zoom_max, zoom_cur;
-  gboolean pan_supported, tilt_supported, zoom_supported;
-  gboolean ptz_supported;
+  // PTZ state, guarded by GST_OBJECT_LOCK, which is never held across a transfer.
+  // control_mutex is held while one axis is moved, including its transfers, and is
+  // always taken first. ptz_devh is the handle commands may use, NULL while there
+  // is none: taking it away and then control_mutex leaves the handle unused.
+  uvc_device_handle_t *ptz_devh;
+  GstLibuvcPtzState ptz[GST_LIBUVC_PTZ_AXES];
+  guint cache_warnings; /* Atomic, one bit per reason for this instance. */
+  /* Held sets survive stop, independently of the next open and caps probe. */
+  gchar *header_index;
+  enum uvc_frame_format header_format;
+  gint header_width, header_height;
+  gboolean have_headers; /* loaded or confirmed live, not just built-in defaults */
+  gint64 retry_save_at; /* feeder only; zero after successful publication */
 };
+
+/* Caller holds GST_OBJECT_LOCK. Even the same clock can have a new base. */
+static inline void reset_clock_locked(GstLibuvcH264Src *self) {
+  self->clock_generation++;
+  self->base_time = G_MAXUINT64;
+  self->prev_pts = G_MAXUINT64;
+}
 
 /* Test seam for the reconnect backoff (Task 7). A hook is invoked at the start
  * of every backoff interval with the attempt index and the nominal backoff
@@ -157,6 +244,8 @@ typedef gint64 (*GstLibuvcReconnectBackoffHook)(GstLibuvcH264Src *self,
 void gst_libuvc_h264_src_set_reconnect_backoff_hook(
     GstLibuvcReconnectBackoffHook hook);
 
+/* One climb of a fresh backoff ladder, as far as the first reopen that starts
+ * streaming. create() stays on its ladder until that reopen delivers a picture. */
 gboolean gst_libuvc_h264_src_reconnect(GstLibuvcH264Src *self);
 
 /* Test seam for the USB port reset, mirroring the backoff hook above: a test

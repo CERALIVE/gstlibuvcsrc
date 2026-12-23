@@ -15,6 +15,7 @@
  *        MOCK_UVC_MAX_FRAMES     integer, frames the feeder delivers then stops (default 0 = until stop)
  *        MOCK_UVC_FRAME_FORMAT   "H264" | "H265" (default H264)
  *        MOCK_UVC_FRAME_MODE     "valid" | "oversized_sps" | "oversized_vps" | "disconnect" | "silent" (default valid)
+ *        MOCK_UVC_MODES, MOCK_UVC_ANSWER  see mock_uvc_set_camera()
  *        MOCK_UVC_OPEN_FAIL_AFTER integer, succeed this many uvc_open() calls then fail the rest (default -1 = never)
  *   Environment variables, when present, win over the programmatic setters.
  */
@@ -23,6 +24,7 @@
 #define MOCK_LIBUVC_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <libuvc/libuvc.h>
 
@@ -43,8 +45,9 @@ typedef enum {
    * with MOCK_UVC_FRAME_FORMAT=H265. For overflow-detection tests only. */
   MOCK_UVC_FRAME_OVERSIZED_VPS,
   /* Simulated cable pull: the feeder stops delivering frames and goes silent.
-   * Real libuvc does NOT pass a NULL frame on disconnect in callback mode -
-   * the callback simply stops being invoked (spike verdict, Task 4). */
+   * Without UVC_STREAM_NOTIFY_LOSS real libuvc does NOT pass a NULL frame on
+   * disconnect in callback mode - the callback simply stops being invoked
+   * (spike verdict, Task 4). */
   MOCK_UVC_FRAME_DISCONNECT,
   /* Mid-GOP join: the feeder leads each stream with a few bare non-IDR slices
    * (no SPS/PPS/IDR) before the first IDR access unit. Lets a test prove the
@@ -57,6 +60,14 @@ typedef enum {
    * trusted as proof of recovery. DISCONNECT cannot model it: that mode always
    * delivers at least one frame per stream before going quiet. */
   MOCK_UVC_FRAME_SILENT,
+  /* A lost stream as libuvc reports it: max_frames frames (0 = none), then, only
+   * if the stream was started with UVC_STREAM_NOTIFY_LOSS, the NULL frame(s) set
+   * by mock_uvc_set_loss_notices(), then nothing. */
+  MOCK_UVC_FRAME_LOST,
+  /* Frames until Stop, then, with UVC_STREAM_NOTIFY_LOSS, one NULL frame before
+   * the feeder exits: a report the callback thread had already taken when Stop
+   * began, which Stop waits for when it joins that thread. */
+  MOCK_UVC_FRAME_LOST_AT_STOP,
 } mock_uvc_frame_mode_t;
 
 /* Device-negotiated dwMaxPayloadTransferSize the mock reports from
@@ -143,6 +154,11 @@ typedef enum {
  * environment overrides. */
 void mock_uvc_reset(void);
 
+/* Shared with synchronous callback replay. Caller frees the returned bytes. */
+uint8_t *mock_uvc_load_es(const char *path, size_t *length);
+/* Start the real mock feeder for a single publication and join before returning. */
+bool mock_uvc_feed_once(uvc_frame_callback_t *cb, void *user);
+
 /* Shape of the advertised format/frame descriptor; see mock_uvc_format_mode_t. */
 void mock_uvc_set_format_mode(mock_uvc_format_mode_t mode);
 
@@ -151,6 +167,14 @@ void mock_uvc_set_format_mode(mock_uvc_format_mode_t mode);
  * A zero interval would itself be the ZERO_DEVICE_INTERVAL case, so callers pass
  * a real interval (e.g. 10000000 for 1 fps, 83333 for 120 fps). */
 void mock_uvc_set_geometry(uint16_t width, uint16_t height, uint32_t interval);
+
+/* At most five frames, such as "1920x1080@333333,400000 1280x720@166833-2000000/1" for a
+ * list and a min-max/step range, and the interval the camera answers with, without and
+ * with a payload hint. 0 repeats what it was asked for. */
+#define MOCK_UVC_EMPTY 1u /* an answer without an interval */
+void mock_uvc_set_camera(const char *modes, uint32_t answer, uint32_t hint_answer);
+extern char mock_uvc_journal[512]; /* requests and starts in order; tests add and clear */
+void mock_uvc_note(const char *format, ...);
 
 /* Number of devices the next uvc_find_devices()/uvc_open() will expose.
  * 0 makes uvc_find_devices() report UVC_ERROR_NO_DEVICE. */
@@ -171,6 +195,8 @@ void mock_uvc_set_device_descriptor(int idx, uint16_t vid, uint16_t pid,
 int mock_uvc_opened_device_index(void);
 /* Per-camera mask of attempted USB string descriptor opens. */
 uint32_t mock_uvc_descriptor_open_mask(void);
+/* All of them, of any camera, counted since mock_uvc_reset(), uvc_find_devices() included. */
+int mock_uvc_descriptor_open_count(void);
 
 /* Pixel format the feeder crafts and uvc_get_format_descs() advertises. */
 void mock_uvc_set_frame_format(enum uvc_frame_format format);
@@ -181,6 +207,17 @@ void mock_uvc_set_frame_mode(mock_uvc_frame_mode_t mode);
 /* Stop the feeder after delivering this many frames (0 = run until
  * uvc_stop_streaming()). DISCONNECT mode treats this as the silence point. */
 void mock_uvc_set_max_frames(int max_frames);
+
+/* NULL frames MOCK_UVC_FRAME_LOST delivers, one per loss report (default 1). */
+void mock_uvc_set_loss_notices(int notices);
+
+/* Called on the feeder thread after each NULL frame has been delivered. */
+void mock_uvc_set_notice_hook(void (*hook)(void));
+
+/* Streams started since mock_uvc_reset(), and how many of them asked for
+ * UVC_STREAM_NOTIFY_LOSS. */
+int mock_uvc_start_count(void);
+int mock_uvc_notified_start_count(void);
 
 /* Stubbed PTZ ranges returned by the uvc_get_*_abs() MIN/MAX requests. */
 void mock_uvc_set_ptz_range(int32_t pan_min, int32_t pan_max,

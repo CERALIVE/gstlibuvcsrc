@@ -4,22 +4,134 @@
 
 Both pad templates advertise `alignment=(string)au`, so **every `GstBuffer` the element pushes is exactly one access unit** — one displayed picture, however many NAL units the device split it into. Downstream (`h264parse`, `v4l2slh264dec`/`mppvideodec`, the muxers) trusts that claim to find frame boundaries; the element must therefore honour it rather than merely assert it.
 
-`frame_callback()` parses one libuvc delivery into NAL units, partitions those units into access units (`split_access_units()`), and emits ONE buffer per access unit. Boundary detection, in priority order:
+`frame_callback()` parses one libuvc delivery into NAL units, in one scan, partitions those units into access units (`split_access_units()`), and emits ONE buffer per access unit. Boundary detection, in priority order:
 
 - **AUD present** — an Access Unit Delimiter (H.264 `nal_unit_type` 9, H.265 `AUD_NUT` 35, both mapped to `UNIT_AUD`) *is* by definition the first NAL of its access unit, so it is an exact boundary. No heuristic involved.
 - **AUD absent** — the standard fallback: a slice NAL that opens a new picture ends the access unit that already holds one. "Opens a new picture" is read from the first bit of the slice payload — H.264's `first_mb_in_slice` is `ue(v)`, whose value 0 is the single bit `1`, and H.265's `first_slice_segment_in_pic_flag` is a raw `u(1)` — so a set top bit on the first payload byte means first-slice. Emulation prevention cannot disturb that byte (a `0x03` is only inserted after two `0x00` bytes, and the preceding NAL header is non-zero for every slice).
 - Any non-VCL run (SEI, parameter sets) immediately preceding a new picture's first slice belongs to the **following** access unit, so the cut is placed at the head of that run.
 - A device that emits neither an AUD nor a decodable first-slice bit never splits: the whole delivery becomes one access unit. That is the same grouping a single-picture delivery gets, and it is never a mid-picture cut.
 
+For HEVC, types 0 through 9 and 16 through 21 count as slices for both
+grouping and timing. Only 19 and 20 are IDR. Every HEVC slice and every
+H.264 IDR needs its full header (two bytes for HEVC, one for H.264)
+and at least one payload byte, excluding trailing zeros and a terminal
+start code with no following header. Shorter units retain their original
+byte spans but neither open the gate nor earn a picture timestamp.
+`tests/test_hevc_picture.c` checks these rules with a fixed arrival clock.
+
+The scanner counts end markers like any other unit, but the callback excludes
+them from both buffer sizing and copying. H.264 types 10 and 11 and HEVC types
+36 and 37 cannot end a live stream. A delivery with only these units or no
+start code queues nothing and consumes no offset or timestamp.
+
 **Behaviour that did NOT change:**
 
 - Single-slice 1080p — the overwhelmingly common case — is byte-identical to the old per-NAL path: its access unit is one slice, so the one emitted buffer holds exactly the delivered bytes. Pinned by the `au_single_slice_characterization` ctest case, which was written and proven green BEFORE the aggregation landed.
-- Parameter sets are still consumed from the wire and re-prepended from the cache. They are written immediately **before** the access unit's first IDR slice, never at the head of the buffer, so an AUD stays the very first NAL of its access unit.
+- Parameter sets are written immediately **before** the access unit's first slice, never at the head of the buffer, so an AUD stays the very first NAL of its access unit. Which sets go there is described under [parameter sets](#parameter-sets).
 - The pre-first-IDR gate, the SPS/PPS/VPS bounds clamp, and the write-on-change cache policy are unchanged.
 
-**PTS convention.** An aggregated access unit carries the arrival running-time of the delivery it came from — identically the PTS its **first** slice would have been stamped with under the per-NAL path, since every NAL of one delivery shares a single arrival instant. `GST_BUFFER_OFFSET` is now an access-unit counter rather than a NAL counter; for the single-slice case the sequence is unchanged. The `prev_pts` monotonic clamp no longer fires for slices of one picture (they are aggregated); it still covers a delivery that carried more than one access unit, whose AUs share an arrival `ts`.
+### Parameter sets
+
+Sets that come before a picture's first slice belong to that picture. Later ones, also
+in the same delivery, belong to the next. Until a picture goes out they stay pending, at
+most one copied set of each type. A set is usable if it has at most 1024 bytes with its
+start code, a legal NAL header for the codec, at least one payload byte and no start code
+cut off at its end (`parameter_set_is_complete()`). This checks the framing, not whether a
+decoder can use it. The function takes one unit from the scanner, which has found
+the start code and read the type. It checks neither, so any other caller has to check for
+itself that the unit is the VPS, SPS or PPS it wants.
+
+Zeros behind a live set are padding, because a NAL unit never ends in a zero byte. They do not
+count toward the 1024 bytes, however many there are, but go out as the camera sent them, also
+if the set came in an earlier delivery. A zero right before a three-byte start code makes that
+one a four-byte start code. It belongs to the next set and counts there. A set refused for any
+reason is logged as oversized if it came with more than 1024 bytes, padding included.
+
+Two sets are equal if their NAL units are. A start code of three instead of four bytes, or
+zeros padding the unit, do not make a set new. An update in which nothing else differs
+changes neither the saved sets nor the file, though it goes out with the bytes the camera
+sent. If any set differs, the whole update is saved, never just a part of it. Padding zeros
+are left out of the saved sets. A NAL unit never ends in a zero byte, and in the file they
+would become part of the next set's start code. What goes out with the update itself keeps them.
+
+| What came before the picture | In front of the picture | Saved sets |
+|---|---|---|
+| Every type, each in just one version, none refused, before an IDR | The new sets | Replaced all together and written to the file, if any of them changed |
+| Only sets equal to the saved ones | The saved sets before an IDR. Nothing before another picture, then the next IDR gets them | Unchanged |
+| Anything else, such as one PPS, two different PPS, or an update without an IDR | The usable sets as the camera sent them, also if it is not an IDR | Unchanged, and no longer inserted until the first row applies or a stream starts |
+| Nothing | The saved sets before the first IDR | Unchanged |
+
+Saved, default and new sets are never combined into one update. A refused set does not
+stop the picture or the other sets. A set split off into an earlier delivery is kept, but
+of several different ones of one type just the latest is. Within one delivery all of them
+go out. A flush, a new start, a reopen or a gap in libuvc's frame numbers drops pending
+sets. Pictures held back before the first IDR do not.
+
+A picture counts once it has been copied whole and no flush has come first. Only then do
+the IDR gate, offset, timestamps and saved sets move, in one step under the object lock.
+If the buffer cannot be allocated, mapped or filled, that picture is dropped, nothing
+moves and its sets stay pending for the next one. Without memory to list its NAL units
+a whole delivery is dropped. It counts as a gap in the frame numbers, so pending sets go too. Each reason is logged once per stream as
+`Stream headers: ...`. File errors are logged as `SPS/PPS cache: ...`.
+`tests/test_live_headers.c` checks these rules.
+
+Before the feeder starts, `load_spspps()` takes over a saved header file whole or not
+at all. The file must start with a start code and hold exactly SPS, PPS for H.264 or
+VPS, SPS, PPS for H.265, in that order, in at most 2048 or 3072 bytes. Each set must pass
+the same `parameter_set_is_complete()` check as a live one. Zero bytes after a set are
+legal padding and are kept, and here they count toward the 1024 bytes. Only older releases
+saved them: one in front of a three-byte start code is read as part of it, so in such a file
+a set of exactly 1024 bytes behind a padded one counts as 1025 and is too long. Any other
+file, or a read or close error,
+changes neither the headers in memory nor the file, and is logged once. Only a later write
+replaces it: a whole update has to differ from the sets in memory, and the write has to
+succeed. H.264 starts with the built-in sets for the camera, size and rate, if any, so a camera
+that sends exactly those leaves the unusable file in place. A missing file is normal and not logged. There is no checksum:
+a damaged payload that is still well formed is accepted. A good file does not prove that
+the camera still encodes with those sets, so what the camera sends follows the table
+above.
+
+The source keeps loaded or live sets across same-key restarts. Defaults alone do
+not prevent another read. The built-in sets come from the quirk table by camera, exact
+negotiated size and the frame rate the caps publish (`uvc_quirks_builtin_header()`), never
+for another size or with another rate in them. At 1920x1080 every camera has sets: its own
+entry, else the captured shared ones at 30, 25 and 24 fps, else shared ones that state no
+rate. Those last are made by hand from the 30 fps ones, not captured; nothing is edited at
+run time. The camera is the vid:pid that negotiation reads for its quirk
+row; a reopen reuses it and reads no descriptor to choose them. The rate changes with the
+negotiated interval, also when the camera answers another one at a reopen or when a start
+that failed with a `max-payload` hint is retried without it; both choose the sets again
+before the stream starts. Without an entry H.264 starts with none, and each start, not each
+reopen or such a retry, logs one warning when no saved file supplies them either.
+The writer copies all lengths and bytes under the
+object lock and releases it before file I/O. After a failure, identical complete
+updates at an IDR can retry once a second. A changed update is eligible immediately.
+Writers hold shared directory locks through replacement. Cleanup at load needs an
+exclusive lock and skips busy directories. Neither waits for another lock holder.
+`tests/test_cache_load.c` checks these rules.
+
+**PTS convention.** The first picture uses the delivery's arrival running time.
+Only that first timestamp is clamped against `prev_pts`. Each additional
+picture gets the next nanosecond. Slices of one picture share a timestamp.
+`GST_BUFFER_OFFSET` counts access units, not individual NAL units.
+
+If the clock is earlier than the base, use zero or the previous timestamp
+plus one nanosecond. Reserve room for every picture and the last picture's
+nominal duration when known. If the delivery would end beyond the last valid
+time, use the latest start that fits. If even that start would repeat or
+precede the previous timestamp, reset the clock baseline to the sampled time
+and start this delivery at zero. Each adjustment warns once per delivery.
 
 Regression-guarded by `tests/test_au_alignment.c` (`au_single_slice_characterization`, `au_multi_slice_aud`, `au_aud_less_fallback`).
+
+**Clock resets.** Check the clock generation under the object lock before
+reserving timestamps for the whole delivery. If it changed, sample again
+without repeating parsing. Without a clock there is no new reservation.
+Each published picture moves the base time and previous timestamp, unless the
+clock has changed since. A clock change leaves already reserved pictures
+together. The next reservation uses the new running time.
+A flush retires the queue
+so a late push cannot reach the next stream. See `tests/test_clock_reset.c`.
 
 ---
 

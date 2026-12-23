@@ -24,19 +24,36 @@ Requires supported camera formats and USB access; portability is not hardware qu
 - `libuvch264src/` — canonical Meson plugin sources and capture notes.
 - `tests/` — mock-backed CMake/ctest suite and gated board drills.
 - `scripts/` — pinned dependency build, packaging and CI guards.
-- `patches/` — upstream fallback patches.
 - `docs/` — engineering notes and preserved agent contracts.
 - `.github/` — CI, release workflow and PR checklist.
 
 ## COMMANDS
 
+For the picture ledger keep the CMake build and private libuvc prefix inside the checkout.
+Run all four `uvc_quality_` registrations, including asymmetric camera checks.
+Keep all thirteen `clock_reset_` cases in CTest and the CI inventory guard.
+Keep all twelve `au_hevc_` cases in CTest and the CI inventory guard.
+Keep all four `nal_scan_` cases in both inventories.
+Keep live end-marker filtering covered by both codec tables in `tests/test_nal_scan.c`.
+Keep all twenty-one `cache_publish_` cases in CTest and the CI inventory guard.
+Keep all twenty-seven `cache_session_` cases in both inventories.
+Keep all five `cache_load_` cases in both inventories.
+Keep all forty-six `live_headers_` cases in both inventories.
+Keep all fourteen `stream_control_` cases in both inventories.
+Keep all twenty-two `recovery_budget_` cases in both inventories.
+Keep all fifty-two `frame_rate_` cases in both inventories.
+Keep the fifteen control socket ownership cases, each with its ASan and TSan twin, in both.
+Keep the eleven `ptz_` handle, write and shutdown cases, each with its TSan twin, in both.
+
 ```bash
 bash scripts/check-source-list.sh
 bash tests/build-suite-contract.sh
 bash scripts/check-libuvc-fork.sh
+bash tests/libuvc-pin-contract.sh
 cmake -B build -DENABLE_SANITIZERS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 cmake --build build
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure --no-tests=error
+QUALITY_BUILD=build bash tests/qa/uvc-quality.sh selftest
 bash scripts/check-reproducibility.sh
 bash tests/board/negotiation-matrix-selftest.sh
 ```
@@ -76,7 +93,7 @@ See the build contract for staging and pinned dependency commands.
 - Deep USB recovery stays default-off, privileged and bounded; escalate only after failed reset; veto hubs with sibling devices.
 - Port cycling is not proven VBUS removal. No 4K60 qualification claim; raise pixel-rate caps only on advancing real hardware frames.
 - Keep pinned libuvc, not system libuvc; update only the selected dependency pin with provenance and validation.
-- Preserve one GstBuffer per access unit, `alignment=au`, IDR-gated parameter insertion and AUD-first ordering.
+- Preserve one GstBuffer per access unit, `alignment=au`, IDR-gated insertion of saved parameter sets and AUD-first ordering.
 - `uvc_close()` owns the single libusb close; never call `force_usb_release()` before it.
 - Recovery requires a delivered frame and context refresh; NOT_FOUND means re-enumeration; never re-arm reset on the first recovery frame.
 - Keep readiness polling bounded, not a fixed settle delay; teardown can exceed the retry-loop budget.
