@@ -1,7 +1,7 @@
 # ADR: Migrate from build-time patches to CeraLive/libuvc fork
 
 **Status:** ACCEPTED  
-**Date:** 2026-06-15  
+**Date:** 2026-06-15, upstream policy changed 2026-12-23  
 **Authors:** CeraLive  
 
 ---
@@ -11,11 +11,13 @@
 | Field | Value |
 |-------|-------|
 | `fork-visibility` | **PUBLIC** |
-| `upstream-sync` | **NONE — HARD DIVERGENCE** |
+| `upstream-sync` | **RELEASE TAGS, MERGED INTO THE FORK** |
 
 The public fork can be fetched without credentials.
 
-**upstream-sync: NONE — HARD DIVERGENCE** means CeraLive/libuvc is the canonical source going forward. No tracking branch, no periodic rebase onto upstream, no backport pulls. The upstream repo (`libuvc/libuvc`) has had 2 commits in the 15 months since v0.0.7; it is effectively moribund. CeraLive owns all future fixes. The tradeoff is accepted: we gain a stable, auditable base at the cost of carrying divergence permanently.
+**upstream-sync: RELEASE TAGS** means that CeraLive/libuvc merges upstream's release tags with a merge commit, never squashed and never rebased. Upstream's `main` is not followed between releases. The plugin still builds only CeraLive/libuvc, because the H.265 format, the exact frame interval call and the lost-stream notice exist only there.
+
+Until 2026-12-23 this ADR said never to sync, because upstream had almost no activity after v0.0.7. It has since been revived and released v0.0.8, v0.0.9 and v0.0.10. The fork merged v0.0.10 in its PR #21. Its `docs/upstream/ledger-v0.0.10.md` records what happened to every upstream commit and how to merge the next tag.
 
 ---
 
@@ -35,22 +37,63 @@ stream with. Meson and CMake reject libraries missing any of them.
 
 This is the original upstream `v0.0.7` commit, recorded for provenance only.
 
-Do not use upstream `main` or re-tag from a later upstream commit. The fork base is frozen.
+**Last merged upstream release:** v0.0.10, `0cdcd62f93e4f37bdce5ebd729cd7fcabc402f24`
+
+Do not pin an upstream commit here. Upstream releases reach the plugin through a merge in the fork.
 
 ---
 
 ## Fork URL
 
 > **CURRENT PIN (authoritative):** the build pins the fork at `main` commit
-> `e6620fa` (libuvc PR #19 on top of PR #18). `scripts/check-libuvc-fork.sh` checks
-> the two full commit IDs below against the build script.
+> `5c96317`, the candidate for `ceralive-v0.0.10.1`. `scripts/check-libuvc-fork.sh`
+> checks the two full commit IDs below against the build script.
 
-- **Current release tag:** None used. The build fetches the commit, not a tag or branch.
+- **Current release tag:** None yet. The build fetches the commit, not a tag or branch.
+- **Tag/HEAD commit SHA:** `5c963172300f5f825740a2cf25478ca8f5b92494`
+- **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of HEAD.
+- **Supersedes:** `e6620fa0ba59caa74c21aa180eab0b2b21adaf2b` (PR #19), an ancestor.
+- **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
+- **Hardware:** no camera is qualified with this commit yet. That needs a board session.
+
+**Why this pin moved.** It brings in upstream v0.0.10 and the fork's PRs #20 to #33.
+What matters to the plugin:
+
+- A UVC 1.5 camera with an encoding unit opens. So does one that lists its streaming
+  descriptors after the endpoint.
+- UVC 1.5 cameras get the 48-byte setup request of their specification, without a
+  second try at 34 bytes.
+- A camera may commit a larger payload than it first offered if the mode was asked for
+  by whole frame rate. The exact interval call and the probe behind `max-payload` still
+  refuse that. See `bmaxpayload-analysis.md`.
+- A compressed picture above the camera's own `dwMaxVideoFrameSize` is dropped whole.
+  It was cut at the limit and delivered before.
+- A refused stream start names its cause instead of always being `UVC_ERROR_IO`.
+- Pan, tilt and zoom writes fail when the camera takes none of their bytes. The old
+  pin reported that as success.
+- `uvc_get_spec_version()` reports the camera's UVC version. The plugin does not call
+  it. The guard checks for it because it is only in forks that merged upstream's releases.
+
+The fork's `CHANGELOG.ceralive.md` has the full list.
+
+**Build requirements.** The fork now needs CMake 3.21 and libusb 1.0.21. Trixie and
+Bookworm have both. The old `CMAKE_POLICY_VERSION_MINIMUM` flag is gone, since the
+fork no longer asks for CMake 3.1.
+
+**Pin downstream builds by SHA** (the value `FORK_SHA` carries at `scripts/build-libuvc.sh`):
+
+```
+GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
+GIT_TAG        5c963172300f5f825740a2cf25478ca8f5b92494
+```
+
+### Historical pin: `e6620fa`
+
+- **Release tag:** None. `main` after PR #19.
 - **Tag/HEAD commit SHA:** `e6620fa0ba59caa74c21aa180eab0b2b21adaf2b`
-- **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b` — confirmed ancestor of HEAD.
 - **Supersedes:** `6143e9b3c593bc42e7420ca8a684aac45f68de1f` (PR #17), an ancestor.
 
-**Why this pin moved.** PR #18 lets a frame callback learn that its stream is
+**Why that pin moved.** PR #18 lets a frame callback learn that its stream is
 lost. A stream started with `UVC_STREAM_NOTIFY_LOSS` (0x02) also calls the
 callback once with a NULL frame, on its usual thread, when a poll would report
 the loss: the byte limit, eight stalled requests in a row or the end of the last
@@ -75,13 +118,6 @@ previous event thread's stop flag before restarting it on a reused context.
 It retains PR #7's status transfer cleanup and interface release on close.
 This pin also includes libuvc PRs #8, #9 and #10, so by default libuvc starts
 a small helper process that returns the camera to the kernel driver if the capture process is killed.
-
-**Pin downstream builds by SHA** (the value `FORK_SHA` carries at `scripts/build-libuvc.sh`):
-
-```
-GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        e6620fa0ba59caa74c21aa180eab0b2b21adaf2b
-```
 
 ### Historical pin: `ceralive-v0.0.7.9`
 
@@ -252,6 +288,11 @@ and retains the descriptor guards. Update the build pin and this ADR together
 and rerun the guards and tests. Otherwise restore the previous plugin package
 with its matching library.
 
+To go back from `5c96317` to `e6620fa`, revert the change that moved the pin. That
+also restores the library file name in `tests/package-contract.sh`, the two extra
+checks in `scripts/check-libuvc-fork.sh` and the CMake policy flag, which every older
+fork needs with CMake 4.
+
 ---
 
 ## License
@@ -265,7 +306,7 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 
 1. **SHA pinning:** The fork's default branch HEAD must be pinned in build files by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
-3. **Required API:** The pin guard must reject a matching pin without exact intervals or the lost-stream notice.
+3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version` or version 0.0.10. It must also reject an ADR that documents another commit than the build uses.
 4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.
 5. **Test suite green:** All existing ctest targets must pass against the fork-sourced libuvc, including sanitizer variants.
 
@@ -280,8 +321,8 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 
 ## Divergence Tradeoff
 
-CeraLive owns ALL future fixes to libuvc. There is no upstream-backport path. If upstream libuvc ships a fix we need, we cherry-pick it manually into the fork. If upstream ships a breaking change, we ignore it.
+CeraLive keeps its own changes on top of upstream's releases. Where the two disagree, the fork's `CHANGELOG.ceralive.md` says which behavior it keeps and why.
 
 This is acceptable because:
-- Upstream libuvc has had 2 commits in 15 months since v0.0.7. It's effectively unmaintained.
-- A fork gives us a stable, auditable, CI-tested base with no surprise upstream changes.
+- Upstream releases again, so its fixes arrive with a merge instead of one cherry-pick at a time.
+- Only release tags are merged, and the plugin pins one commit. Nothing from upstream reaches a package without a change to that pin.

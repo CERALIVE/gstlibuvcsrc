@@ -60,7 +60,7 @@ See [frame rate](../../tests/README.md#frame-rate).
 control socket. Keep its fifteen ownership registrations, `GST_CHECKS` filters and
 `SOCKET_CASE` values aligned with CI. See [control socket](../../tests/README.md#control-socket).
 `test_ptz` (the static suite build plus a TSan one) wraps the camera control calls to
-fail, hold and count them. Keep its fifteen handle, write, answer and shutdown registrations,
+fail, hold and count them. Keep its nineteen handle, write, answer and shutdown registrations,
 `GST_CHECKS` filters and `PTZ_CASE` values aligned with CI. See
 [camera controls](../../tests/README.md#camera-controls).
 Keep the four `mock_start_error_` cases and their `START_ERROR` values aligned with CI.

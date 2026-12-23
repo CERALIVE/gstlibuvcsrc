@@ -346,8 +346,26 @@ the bus to begin with.
 
 ## 3. Fork-Backport Provenance Table
 
-The CeraLive `libuvc` fork (tag `ceralive-v0.0.7.9`, SHA
-`ada082b5009e38a89eb7cd6176683b508cd99ff5`) carries a tiered backlog of
+### libuvc 0.0.10 candidate: no camera qualified yet
+
+The build pins fork commit `5c963172300f5f825740a2cf25478ca8f5b92494`, which includes
+upstream v0.0.10. The matrix in §1 and the measurements in §2 were made with older
+commits and do not carry over. Until a board session has run each camera, treat its
+row as unqualified for this pin. Check these on every camera:
+
+| What changed | What to look at |
+|---|---|
+| UVC 1.5 cameras get a 48-byte setup request, with no second try at 34 bytes | The camera's UVC version, and whether it still negotiates |
+| UVC 1.5 cameras with an encoding unit, and cameras that list streaming descriptors after the endpoint, now open | Whether a camera that was refused now offers its formats |
+| A larger payload than first offered is accepted for modes asked for by whole frame rate, but not for exact intervals such as 30000/1001 | The payload size the camera commits, at a whole and at a broadcast rate |
+| A compressed picture above `dwMaxVideoFrameSize` is dropped whole, not cut | The largest picture against the limit the camera states |
+| A refused start names its cause | The bus error when a camera is busy, unplugged or not permitted |
+| A pan, tilt or zoom write that carries no bytes fails | The `PTZ probe:` log line and what each command answers |
+
+### Backports up to `ceralive-v0.0.7.9`
+
+The CeraLive `libuvc` fork at tag `ceralive-v0.0.7.9` (SHA
+`ada082b5009e38a89eb7cd6176683b508cd99ff5`) carried a tiered backlog of
 robustness backports, audited item-by-item against the fork's pre-hardening
 state and finalized in the fork's `CHANGELOG.ceralive.md`. Each backlog ID
 (A1-A14) maps to either a landed fork commit or a skip-equivalent reason.

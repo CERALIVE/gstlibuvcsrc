@@ -350,6 +350,8 @@ The reset releases that write and tries another. `unknown_position` fails the po
 turn after a rejoin, and expects no movement until the camera answers.
 `empty_position` checks empty pan/tilt positions with and without known ranges,
 empty limits and step, and a minimum of `G_MININT32` on one axis.
+The `empty_zoom_` cases leave one zoom question empty (`min`, `max`, `res` or `cur`)
+while pan and tilt answer in full, on a camera whose zoom does not start at 0.
 `short_answer` cuts the last byte off every kind of answer, for pan/tilt and for zoom.
 The `no_terminal_` cases use a camera without a camera terminal and expect pictures, the
 answers of a camera without these controls and not one control request: at `start`, for a

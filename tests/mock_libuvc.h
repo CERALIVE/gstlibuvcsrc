@@ -231,8 +231,8 @@ void mock_uvc_set_ptz_supported(bool supported);
 
 /* Whether the device has a camera terminal (default true), the unit PTZ requests are
  * addressed to. Not the same as mock_uvc_set_ptz_supported(false), where the camera
- * refuses them: here there is nothing to send one to, and the pinned libuvc crashes
- * when asked to. The mock refuses such a request and counts it instead. */
+ * refuses them: here there is nothing to send one to, and libuvc before 0.0.10
+ * crashed when asked to. The mock refuses such a request and counts it instead. */
 void mock_uvc_set_camera_terminal(bool present);
 int mock_uvc_unaddressed_request_count(void);
 

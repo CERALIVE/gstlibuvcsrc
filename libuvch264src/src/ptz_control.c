@@ -375,7 +375,7 @@ static uvc_error_t ptz_transfer(GstLibuvcH264Src *self, gint axis,
     if (devh == NULL)
         return UVC_ERROR_NO_DEVICE;
     /* The unit these requests are addressed to. A camera without one has no such
-     * controls, and the pinned libuvc crashes when asked for them. */
+     * controls, and libuvc before 0.0.10 crashes when asked for them. */
     const uvc_input_terminal_t *terminal = uvc_get_camera_terminal(devh);
     if (terminal == NULL)
         return UVC_ERROR_NOT_SUPPORTED;
@@ -415,14 +415,14 @@ static uvc_error_t ptz_refresh(GstLibuvcH264Src *self, gint axis) {
     const gint last = axis == GST_LIBUVC_PTZ_ZOOM ? axis : GST_LIBUVC_PTZ_TILT;
     GstLibuvcPtzState ptz[GST_LIBUVC_PTZ_AXES];
     int32_t min[GST_LIBUVC_PTZ_AXES] = {0}, max[GST_LIBUVC_PTZ_AXES] = {0};
-    int32_t v[GST_LIBUVC_PTZ_AXES] = {0};
+    int32_t step[GST_LIBUVC_PTZ_AXES], v[GST_LIBUVC_PTZ_AXES] = {0};
     uvc_error_t res = UVC_SUCCESS;
 
     ptz_snapshot(self, ptz);
     if (!ptz[axis].ranged) {
         res = ptz_transfer(self, axis, UVC_GET_MIN, min);
         if (res == UVC_SUCCESS) res = ptz_transfer(self, axis, UVC_GET_MAX, max);
-        if (res == UVC_SUCCESS) res = ptz_transfer(self, axis, UVC_GET_RES, v);
+        if (res == UVC_SUCCESS) res = ptz_transfer(self, axis, UVC_GET_RES, step);
         /* A refusal or a malformed answer means the camera has no such control.
          * Anything else is no answer: ask again with the next command instead of
          * giving the control up. */
