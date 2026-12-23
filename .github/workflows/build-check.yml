@@ -119,6 +119,11 @@ jobs:
 
       - name: Install build + GStreamer dev dependencies
         run: |
+          # Azure served packages at under 225 kB/s on both shards. Prefer the
+          # runner's Ubuntu archive mirrors but keep Azure as a fallback.
+          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
+            sudo sed -i '/^http:\/\/azure\.archive\.ubuntu\.com\//s/priority:1$/priority:4/' /etc/apt/apt-mirrors.txt
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
@@ -177,6 +182,11 @@ jobs:
           if [[ "${{ matrix.shard }}" == capture ]]; then
             mux=(gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
                  gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly)
+          fi
+          # Azure served packages at under 225 kB/s on both shards. Prefer the
+          # runner's Ubuntu archive mirrors but keep Azure as a fallback.
+          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
+            sudo sed -i '/^http:\/\/azure\.archive\.ubuntu\.com\//s/priority:1$/priority:4/' /etc/apt/apt-mirrors.txt
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
