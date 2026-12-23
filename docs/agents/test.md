@@ -75,6 +75,20 @@ cmake -B build && cmake --build build && ctest --test-dir build --output-on-fail
 ctest --test-dir build -R "ptz_properties|ptz_capability_gate"
 ```
 
+### Hosted shards
+
+Both workflows build with sanitizers. Each job checks the full case inventory,
+compares both CTest selections with it, then checks one JUnit report for
+exactly one pass per selected name. Picture runs the four ledger cases at
+-j 4. Capture runs the complement at -j 8. Mock, lifecycle, bounds, ledger
+and mux cases have private writable paths. Only the teardown-order scenario
+records the five waits instead of sleeping through them. Exhaustion runs
+early at cost 40 and keeps real time, as do resume and IDR re-gating.
+
+Release packaging requires both shards on both architectures in the same run.
+Build Check keeps checked Trixie PR packages for three days. These artifacts
+are not release inputs. Only main writes the suite and architecture Docker caches.
+
 **TSan note:** `GST_OBJECT_LOCK` is a `GMutex` implemented with a raw futex in uninstrumented GLib. Under `ignore_noninstrumented_modules=1`, TSan cannot see the happens-before relationship, so it reports correctly-locked PTS/clock accesses as races. These are permanent TSan blind spots (not bugs), baselined in `tsan_pts.suppressions`. The behavioral deadlock/throughput tests (`pts_thread_safety`, `frame_throughput`) provide real regression coverage that the suppressions cannot mask.
 
 **ASAN note:** `detect_leaks=0` is set for the mock-smoke variants (GStreamer one-time global allocs are noisy). The negotiate LSAN test uses `detect_leaks=1` with a targeted `__lsan_do_recoverable_leak_check()` after a warm-up window that swallows GStreamer's one-time globals.

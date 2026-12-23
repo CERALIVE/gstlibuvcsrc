@@ -1424,10 +1424,37 @@ GST_START_TEST (test_reconnect_exhaustion)
 
 GST_END_TEST;
 
+/* RECONNECT_MAX_RETRIES (5) and the 1,2,4,8,16 s schedule are private to the
+ * element; EXPECTED_RETRIES pins that contract and must track the element's
+ * RECONNECT_MAX_RETRIES define. */
+#define EXPECTED_RETRIES 5
+
+static guint recorded_backoffs[16];
+static gint recorded_backoff_count;
+
+static gint64
+record_and_skip_backoff (GstLibuvcH264Src * self, gint attempt, guint backoff_s)
+{
+  (void) self;
+  (void) attempt;
+  if (recorded_backoff_count < (gint) G_N_ELEMENTS (recorded_backoffs))
+    recorded_backoffs[recorded_backoff_count] = backoff_s;
+  recorded_backoff_count++;
+  return 0;
+}
+
 GST_START_TEST (test_reconnect_teardown_order)
 {
   ExhaustionResult res;
+  recorded_backoff_count = 0;
+  gst_libuvc_h264_src_set_reconnect_backoff_hook (record_and_skip_backoff);
   run_exhaustion_scenario (&res);
+  gst_libuvc_h264_src_set_reconnect_backoff_hook (NULL);
+
+  const guint expected[] = { 1, 2, 4, 8, 16 };
+  fail_unless_equals_int (recorded_backoff_count, G_N_ELEMENTS (expected));
+  for (guint i = 0; i < G_N_ELEMENTS (expected); i++)
+    fail_unless_equals_int (recorded_backoffs[i], expected[i]);
 
   /* Same exhaustion contract as test_reconnect_exhaustion. */
   fail_if (res.other_error,
@@ -1475,25 +1502,6 @@ GST_END_TEST;
 /* reopen fails, so all RECONNECT_MAX_RETRIES backoffs run and reconnect()    */
 /* returns FALSE.                                                            */
 /* ------------------------------------------------------------------------- */
-
-/* RECONNECT_MAX_RETRIES (5) and the 1,2,4,8,16 s schedule are private to the
- * element; EXPECTED_RETRIES pins that contract and must track the element's
- * RECONNECT_MAX_RETRIES define. */
-#define EXPECTED_RETRIES 5
-
-static guint recorded_backoffs[16];
-static gint recorded_backoff_count;
-
-static gint64
-record_and_skip_backoff (GstLibuvcH264Src * self, gint attempt, guint backoff_s)
-{
-  (void) self;
-  (void) attempt;
-  if (recorded_backoff_count < (gint) G_N_ELEMENTS (recorded_backoffs))
-    recorded_backoffs[recorded_backoff_count] = backoff_s;
-  recorded_backoff_count++;
-  return 0;
-}
 
 /* Same port and placeholder serial, but the USB address may change. The
  * distinct peer shares the serial and the requested address on another bus. */
@@ -2210,8 +2218,7 @@ reconnect_suite (void)
   tcase_add_test (tc_interrupt, test_reconnect_backoff_interrupt);
   suite_add_tcase (s, tc_interrupt);
 
-  /* Exhaustion + teardown-order both run the full ~36 s detect+backoff cycle, so
-   * they get a generous per-case timeout. GST_CHECKS selects one per run. */
+  /* Exhaustion keeps the real clock. Only teardown order records the waits. */
   TCase *tc_exhaust = tcase_create ("reconnect_exhaustion");
   tcase_set_timeout (tc_exhaust, 90);
   tcase_add_test (tc_exhaust, test_reconnect_exhaustion);

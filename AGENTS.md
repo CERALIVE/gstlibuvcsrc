@@ -29,6 +29,8 @@ Requires supported camera formats and USB access; portability is not hardware qu
 
 ## COMMANDS
 
+Keep both hosted shards on `tests/ci-suite.sh` and the case filters in `tests/ci_inventory.py`.
+
 For the picture ledger keep the CMake build and private libuvc prefix inside the checkout.
 Run all four `uvc_quality_` registrations, including asymmetric camera checks.
 Keep all thirteen `clock_reset_` cases in CTest and the CI inventory guard.

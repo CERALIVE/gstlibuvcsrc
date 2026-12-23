@@ -70,7 +70,7 @@ build_so() {
 	# Force a fresh compile+link of the plugin .so: remove the artifact so the
 	# linker re-runs even though CMake sees no input change.
 	rm -f "${SO_PATH}"
-	cmake --build "${BUILD_DIR}" --target gstlibuvch264src >/dev/null 2>&1 \
+	cmake --build "${BUILD_DIR}" --parallel --target gstlibuvch264src >/dev/null 2>&1 \
 		|| die "build of target gstlibuvch264src failed"
 	[ -f "${SO_PATH}" ] || die "plugin .so not produced at ${SO_PATH}"
 }

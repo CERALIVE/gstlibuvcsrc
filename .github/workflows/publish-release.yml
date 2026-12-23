@@ -70,9 +70,64 @@ jobs:
           echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
           echo "Version: ${VERSION} (Channel: ${CHANNEL})"
 
+  test:
+    name: Test (${{ matrix.config.arch }}, ${{ matrix.shard }})
+    runs-on: ${{ matrix.config.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [picture, capture]
+        config:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-latest
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install build + GStreamer dev dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            git \
+            pkg-config \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libjpeg-dev \
+            libusb-1.0-0-dev \
+            ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            ccache
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-functional-${{ hashFiles('**/*.c', '**/*.h', '**/CMakeLists.txt', 'scripts/build-libuvc.sh', 'libuvch264src/src/sources.txt') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-functional-
+
+      # ENABLE_SANITIZERS is load-bearing: without it ctest runs only the plain
+      # variants, dropping all ASan (SPS/PPS overflow) and TSan (frame/PTS race)
+      # coverage. Keep it on so the full hardware-independent suite is gated.
+      - name: Configure and build (with sanitizers)
+        run: |
+          cmake -B build -DENABLE_SANITIZERS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --parallel
+
+      - name: Verify inventory and run shard
+        run: bash tests/ci-suite.sh ${{ matrix.shard }}
+
   build:
     name: Build (${{ matrix.config.arch }})
-    needs: calculate-version
+    needs: [calculate-version, test]
     runs-on: ${{ matrix.config.runner }}
     strategy:
       matrix:
@@ -85,14 +140,6 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Test before packaging
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libusb-1.0-0-dev libjpeg-dev
-          cmake -B test-build -DENABLE_SANITIZERS=ON
-          cmake --build test-build --parallel 2
-          ctest --test-dir test-build --output-on-failure
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -102,8 +149,8 @@ jobs:
           context: .
           outputs: build
           platforms: linux/${{ matrix.config.arch }}
-          cache-from: type=gha,scope=${{ matrix.config.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.config.arch }}
+          cache-from: type=gha,scope=trixie-${{ matrix.config.arch }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=trixie-{0}', matrix.config.arch) || '' }}
 
       - name: Create packages
         env:
