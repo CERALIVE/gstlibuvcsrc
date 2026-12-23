@@ -85,7 +85,10 @@ exactly one pass per selected name. Picture runs the four ledger cases at
 Every registration gets a separate directory under `build/test-state/` for
 HOME, the GStreamer registry and TMPDIR. The check in `tests/ci_results.py`
 rejects missing, repeated, relative or shared paths before either shard runs.
-This includes the plain and ASan NAL parser cases: their entry point calls
+Keep path assignments in the CMake registration loop. Do not override them
+with `ENVIRONMENT_MODIFICATION`, command-line assignments or env wrappers.
+The socket fixtures set their runtime directory inside the test.
+The plain and ASan NAL parser cases also need private paths: their entry point calls
 `gst_init` even though the parser itself needs no pipeline. Socket and PTZ
 fixtures create short, private runtime directories with random names so a
 long checkout path cannot overflow the Unix socket address. Neither uses

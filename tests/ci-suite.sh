@@ -13,6 +13,7 @@ esac
 scratch=$(mktemp -d "$PWD/build/$1.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 list() { ctest --test-dir build --show-only=json-v1 "$@"; }
+python3 -B tests/ci_results_test.py
 list > "$scratch/full.json"
 python3 tests/ci_inventory.py < "$scratch/full.json"
 list "${picture[@]}" > "$scratch/picture.json"

@@ -1,10 +1,16 @@
 """Check CTest's selections, then compare the selected shard with its JUnit."""
 
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
+
+PATH_KEYS = ("HOME", "GST_REGISTRY", "TMPDIR")
+OVERRIDES = ("XDG_RUNTIME_DIR", "GST_REGISTRY_1_0")
+PROTECTED = PATH_KEYS + OVERRIDES
+COMMAND_KEY = re.compile(r"\b(" + "|".join(PROTECTED) + r")\b")
 
 
 def check_paths(tests: list[dict]) -> None:
@@ -12,13 +18,27 @@ def check_paths(tests: list[dict]) -> None:
     errors: list[str] = []
     for test in tests:
         name = test["name"]
-        env = [
-            entry
-            for prop in test.get("properties", [])
-            if prop["name"] == "ENVIRONMENT"
-            for entry in prop["value"]
-        ]
-        for key in ("HOME", "GST_REGISTRY", "TMPDIR"):
+        # Catch accidental CMake registration overrides, not deliberate changes inside test code.
+        env = []
+        for prop in test.get("properties", []):
+            if prop["name"] == "ENVIRONMENT":
+                env.extend(prop["value"])
+                forbidden = OVERRIDES
+            elif prop["name"] == "ENVIRONMENT_MODIFICATION":
+                forbidden = PROTECTED
+            else:
+                continue
+            for entry in prop["value"]:
+                key = entry.partition("=")[0]
+                if key in forbidden:
+                    errors.append(f"{name}: {prop['name']} cannot override {key}")
+        for arg in test.get("command", []):
+            if Path(arg).name == "env" or (
+                arg not in PROTECTED and COMMAND_KEY.search(arg)
+            ):
+                errors.append(f"{name}: command must not override test paths")
+                break
+        for key in PATH_KEYS:
             paths = [v.split("=", 1)[1] for v in env if v.startswith(key + "=")]
             if len(paths) != 1 or not Path(paths[0]).is_absolute():
                 errors.append(f"{name}: need one absolute {key}, got {paths}")
