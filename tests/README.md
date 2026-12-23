@@ -334,6 +334,11 @@ The reset releases that write and tries another. `unknown_position` fails the po
 turn after a rejoin, and expects no movement until the camera answers.
 `empty_position` checks empty pan/tilt positions with and without known ranges,
 empty limits and step, and a minimum of `G_MININT32` on one axis.
+`short_answer` cuts the last byte off every kind of answer, for pan/tilt and for zoom.
+The `no_terminal_` cases use a camera without a camera terminal and expect pictures, the
+answers of a camera without these controls and not one control request: at `start`, for a
+`command` of every kind that comes first on its handle, and after a `rejoin` in place of
+a camera that could move.
 `race_stop` counts transfers after withdrawal during a probe, a write and a
 socket query. `race_stop` and `race_rejoin` hold a
 command in its transfer while the camera is closed, and the close while commands
@@ -351,6 +356,13 @@ schedules are not covered, and `tsan.suppressions` still hides anything with `st
 `shutdown` checks object lock acquisition on path reads, edits, bind and unbind.
 It reopens while the pad's events fall due again, then while its sink starts
 flushing. Its TSan build fails if the caps check reads either flag without that pad's lock.
+
+## Start errors
+
+Run `ctest --test-dir build/qa -R '^mock_start_error_' --output-on-failure --no-tests=error`.
+Each case refuses the stream start for one reason and expects that reason first on the bus:
+`no_device` as `RESOURCE/NOT_FOUND`, `no_mem` as `NO_SPACE_LEFT`, `busy` as `BUSY` and
+`access` as `OPEN_READ_WRITE`. `test_error_map` covers the other codes without a pipeline.
 
 ## Cache publication
 

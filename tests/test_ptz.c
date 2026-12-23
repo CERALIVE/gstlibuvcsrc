@@ -16,6 +16,8 @@
  *                            it is moved, and no command touches a closed one.
  *   the "write" cases        a failed movement stays a control problem: no bus
  *                            error, and pictures keep coming.
+ *   the "no_terminal" cases  a camera without a camera terminal plays, and gets no
+ *                            control request at all.
  *
  * Results are captured while the pipeline is live and only asserted after
  * teardown: with CK_FORK=no a failing fail_unless longjmps out and would
@@ -212,6 +214,7 @@ static gint met;                /* transfers on a closed handle, closes during o
 static gint hold;               /* the next such request stops at held/release */
 static gint fail_req, fail_skip, fail_times, failed;
 static gint empty;              /* a failing read is an empty answer instead */
+static gint cut;                /* ... or one without its last byte */
 static gint warned[AXES];       /* every warning that names the axis */
 static gint misnamed;           /* ... but not the expected error */
 static const gchar *expected_error;
@@ -289,18 +292,30 @@ begin_transfer (uvc_device_handle_t * devh, gint req)
     uvc_error_t res = begin_transfer (devh, req); \
     if (res == UVC_SUCCESS) \
       res = __real_##call args; \
-    else if (g_atomic_int_get (&empty)) \
-      res = UVC_SUCCESS;        /* what libuvc makes of it: no output written */ \
     g_atomic_int_add (&busy, -1); \
     return res; \
   }
-TRANSFER (uvc_get_pantilt_abs, req, (devh, pan, tilt, req),
-    int32_t * pan, int32_t * tilt, enum uvc_req_code req)
 TRANSFER (uvc_set_pantilt_abs, UVC_SET_CUR, (devh, pan, tilt),
     int32_t pan, int32_t tilt)
-TRANSFER (uvc_get_zoom_abs, req, (devh, zoom, req),
-    uint16_t * zoom, enum uvc_req_code req)
 TRANSFER (uvc_set_zoom_abs, UVC_SET_CUR, (devh, zoom), uint16_t zoom)
+
+/* Every read goes through this one, which returns how many bytes the camera sent. */
+int __real_uvc_get_ctrl (uvc_device_handle_t *, uint8_t, uint8_t, void *, int,
+    enum uvc_req_code);
+int
+__wrap_uvc_get_ctrl (uvc_device_handle_t * devh, uint8_t unit, uint8_t ctrl,
+    void *data, int len, enum uvc_req_code req)
+{
+  int res = begin_transfer (devh, req);
+  if (res == UVC_SUCCESS)
+    res = __real_uvc_get_ctrl (devh, unit, ctrl, data, len, req);
+  else if (g_atomic_int_get (&empty))
+    res = 0;
+  else if (g_atomic_int_get (&cut))
+    res = __real_uvc_get_ctrl (devh, unit, ctrl, data, len, req) - 1;
+  g_atomic_int_add (&busy, -1);
+  return res;
+}
 
 /* Opening finds the next camera, or the same one after somebody moved it. */
 uvc_error_t __real_uvc_open (uvc_device_t *, uvc_device_handle_t **);
@@ -676,8 +691,8 @@ GST_START_TEST (test_ptz_unknown_position)
 
 GST_END_TEST;
 
-/* libuvc reports an empty answer as success and writes no position. Nothing may
- * move on it either, with the ranges still to be asked for or already known. */
+/* An empty answer is a finished transfer without a position in it. Nothing may move
+ * on it either, with the ranges still to be asked for or already known. */
 GST_START_TEST (test_ptz_empty_position)
 {
   static const Camera next = { {-900, -900, 0}, {900, 900, 90}, {70, 80, 9} };
@@ -734,6 +749,81 @@ GST_START_TEST (test_ptz_empty_position)
       && answers ("PAN_TILT 10 20", "OK pan=10 tilt=20");
   stop_element (NULL);
   fail_unless (ok && wide_ok, "wrong treatment of an empty answer or range limit");
+}
+
+GST_END_TEST;
+
+/* Half an answer is no position either, though a zoom does not need one. A limit or
+ * step that is cut off leaves the camera without that control. */
+GST_START_TEST (test_ptz_short_answer)
+{
+  static const Camera next = { {-900, -900, 0}, {900, 900, 90}, {70, 80, 9} };
+  static const gint requests[] = {
+    UVC_GET_CUR, UVC_GET_MIN, UVC_GET_MAX, UVC_GET_RES
+  };
+  static const gint zoomed[] = { 70, 80, 44 };
+  gboolean ok = plays ();
+  for (guint i = 0; i < G_N_ELEMENTS (requests); i++)
+    for (gint zoom = FALSE; zoom <= TRUE; zoom++) {
+      gboolean position = requests[i] == UVC_GET_CUR, moves = position && zoom;
+      gboolean back = rejoin ((gpointer) &next) != NULL && plays ();
+      fail_requests (requests[i], 0, G_MAXINT);
+      g_atomic_int_set (&cut, TRUE);
+      gboolean told = zoom ? answers ("ZOOM 44",
+          moves ? "OK zoom=44" : "ERROR: zoom not supported")
+          : answers ("PAN_TILT 500 600", position ?
+          "ERROR: pan/tilt transfer failed" : "ERROR: pan/tilt not supported");
+      g_atomic_int_set (&cut, FALSE);
+      gboolean right = camera_at (moves ? zoomed : next.at)
+          && g_atomic_int_get (&writes) == moves && g_atomic_int_get (&failed) > 0;
+      g_print ("short %#x zoom=%d: back=%d told=%d right=%d\n", requests[i], zoom,
+          back, told, right);
+      ok = ok && back && told && right;
+    }
+  stop_element (NULL);
+  fail_unless (ok, "an answer that was cut off was taken for a whole one");
+}
+
+GST_END_TEST;
+
+/* A camera without a camera terminal has nothing to send these requests to: not when it
+ * starts, not for a command of any kind that comes first on its handle, and not when it
+ * takes the place of a camera that could move. It plays and says it cannot move. */
+GST_START_TEST (test_ptz_no_terminal)
+{
+  static const gchar *const commands[][2] = {
+    {"ZOOM 1", "ERROR: zoom not supported"},
+    {"PAN_TILT 1 1", "ERROR: pan/tilt not supported"},
+    {"GET_CAPABILITIES", "CAPABILITIES:"},
+    {"GET_POSITION", "OK pan=0 tilt=0 zoom=0"},
+  };
+  GstLibuvcH264Src *self = (GstLibuvcH264Src *) camera;
+  const gchar *when = g_getenv ("PTZ_CASE");
+  gboolean rejoined = g_str_equal (when, "rejoin");
+  gboolean first = g_str_equal (when, "command");
+  gboolean ok = !rejoined || (plays () && set_ptz (1000, 2000, 50));
+  g_atomic_pointer_set (&next_camera, NULL);    /* opening it must not place it */
+  mock_uvc_set_camera_terminal (false);
+  ok = (!rejoined || rejoin (NULL) != NULL) && plays () && ok;
+  g_print ("no terminal %s: playing=%d requests=%d\n", when, ok,
+      mock_uvc_unaddressed_request_count ());
+
+  for (guint i = 0; i < G_N_ELEMENTS (commands) && (first || rejoined); i++) {
+    if (first)                  /* as after a rejoin: nothing is known yet */
+      gst_libuvc_h264_src_ptz_set_handle (self, g_atomic_pointer_get (&open_handle));
+    ok = answers (commands[i][0], commands[i][1]) && ok;
+  }
+  if (first) {
+    gst_libuvc_h264_src_ptz_set_handle (self, g_atomic_pointer_get (&open_handle));
+    ok = !set_ptz (1, 1, 1) && ok;
+    gst_libuvc_h264_src_ptz_set_handle (self, g_atomic_pointer_get (&open_handle));
+    g_object_set (camera, "pan", 1, "tilt", 1, "zoom", 1, NULL);
+  }
+  ok = plays () && ok;
+  stop_element (NULL);
+  gint requests = mock_uvc_unaddressed_request_count ();
+  fail_unless (requests == 0, "%d requests had no camera terminal to go to", requests);
+  fail_unless (ok, "a camera without a camera terminal must play and refuse to move");
 }
 
 GST_END_TEST;
@@ -1027,6 +1117,8 @@ ptz_suite (void)
   tcase_add_test (faults, test_ptz_reset);
   tcase_add_test (faults, test_ptz_unknown_position);
   tcase_add_test (faults, test_ptz_empty_position);
+  tcase_add_test (faults, test_ptz_short_answer);
+  tcase_add_test (faults, test_ptz_no_terminal);
   tcase_add_test (faults, test_ptz_race);
   tcase_add_test (faults, test_ptz_shutdown);
   tcase_add_test (faults, test_ptz_write);

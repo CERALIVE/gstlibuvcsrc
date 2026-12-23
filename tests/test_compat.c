@@ -14,7 +14,8 @@
  *      then fail to LINK if a definition is dropped. The table also pins symbols
  *      the element might stop calling, so the contract is enforced independently
  *      of current call sites. Opaque types and enum constants are pinned the same
- *      way (a struct-tag rename or a renumbered enum trips the static checks).
+ *      way: a renamed one does not compile. A renumbered one does, so the frame
+ *      format values the element selects codecs by are compared at run time.
  *
  *   2. CAPS CONTRACT. Both factory names register (libuvch264src primary +
  *      libuvch26xsrc dual-codec alias), the element is a GstPushSrc, the documented
@@ -92,8 +93,10 @@ static void *const compat_syms_streaming[] = {
   COMPAT_SYM (uvc_stop_streaming),
 };
 
-/* PTZ: pan/tilt/zoom get + set. */
+/* PTZ: pan/tilt/zoom get + set. The element reads through uvc_get_ctrl(). */
 static void *const compat_syms_ptz[] = {
+  COMPAT_SYM (uvc_get_camera_terminal),
+  COMPAT_SYM (uvc_get_ctrl),
   COMPAT_SYM (uvc_get_pantilt_abs),
   COMPAT_SYM (uvc_set_pantilt_abs),
   COMPAT_SYM (uvc_get_zoom_abs),
@@ -160,13 +163,15 @@ compat_assert_types_present (void)
 
 /* uvc_error_t constants the error map depends on, plus the UVC_FRAME_FORMAT_*
  * codes the dual-codec negotiation selects and the UVC_GET_* request codes the
- * PTZ probe issues. Listed so a renumbered/renamed enumerator trips the build. */
+ * PTZ probe issues. Listed so a renamed enumerator trips the build. A renumbered one
+ * still compiles: test_compat_api_surface checks the values that must not move. */
 static const int compat_enum_contract[] = {
   UVC_SUCCESS,
   UVC_ERROR_NO_DEVICE,
   UVC_ERROR_ACCESS,
   UVC_ERROR_BUSY,
   UVC_ERROR_NOT_SUPPORTED,
+  UVC_ERROR_NO_MEM,
   UVC_FRAME_FORMAT_H264,
   UVC_FRAME_FORMAT_H265,
   UVC_GET_CUR,
@@ -345,13 +350,14 @@ GST_START_TEST (test_compat_api_surface)
   compat_assert_types_present ();
 
   fail_unless (UVC_SUCCESS == 0, "UVC_SUCCESS must remain 0");
-  fail_unless (G_N_ELEMENTS (compat_enum_contract) == 11,
+  fail_unless (G_N_ELEMENTS (compat_enum_contract) == 12,
       "uvc enum contract size changed: %u",
       (guint) G_N_ELEMENTS (compat_enum_contract));
-  /* UVC_FRAME_FORMAT_H264 and _H265 are the dual-codec negotiation keys; a
-   * renumber would silently break codec selection, so pin them distinct. */
-  fail_unless (UVC_FRAME_FORMAT_H264 != UVC_FRAME_FORMAT_H265,
-      "H264/H265 frame-format codes collapsed to the same value");
+  /* UVC_FRAME_FORMAT_H264 and _H265 are the dual-codec negotiation keys. A library
+   * that renumbers them breaks a plugin built against another version, silently. */
+  fail_unless (UVC_FRAME_FORMAT_H264 == 8 && UVC_FRAME_FORMAT_H265 == 9,
+      "H264/H265 frame-format codes moved: %d/%d, want 8/9",
+      UVC_FRAME_FORMAT_H264, UVC_FRAME_FORMAT_H265);
 }
 
 GST_END_TEST;

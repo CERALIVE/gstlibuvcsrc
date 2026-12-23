@@ -420,12 +420,12 @@ add_gstcheck_multicase_test(test_device_select
 # -----------------------------------------------------------------------------
 function(add_ptz_variant suffix sanitizer)
   add_static_gstcheck_exe(test_ptz${suffix} SOURCE test_ptz.c SANITIZER "${sanitizer}"
-    WRAP uvc_open uvc_close uvc_get_pantilt_abs uvc_set_pantilt_abs uvc_get_zoom_abs
-      uvc_set_zoom_abs g_mutex_lock g_mutex_unlock)
+    WRAP uvc_open uvc_close uvc_get_ctrl uvc_set_pantilt_abs uvc_set_zoom_abs
+      g_mutex_lock g_mutex_unlock)
 
   set(_ptz_cases "")
   foreach(scenario properties capability_gate rejoin reset unknown_position
-      empty_position capture_failure shutdown)
+      empty_position short_answer capture_failure shutdown)
     list(APPEND _ptz_cases
       "ptz_${scenario}${suffix}:test_ptz_${scenario}")
   endforeach()
@@ -436,6 +436,10 @@ function(add_ptz_variant suffix sanitizer)
   foreach(scenario native action socket)
     list(APPEND _ptz_cases
       "ptz_write_${scenario}${suffix}:test_ptz_write:PTZ_CASE=${scenario}")
+  endforeach()
+  foreach(scenario start rejoin command)
+    list(APPEND _ptz_cases
+      "ptz_no_terminal_${scenario}${suffix}:test_ptz_no_terminal:PTZ_CASE=${scenario}")
   endforeach()
   add_gstcheck_multicase_test(test_ptz${suffix} "${sanitizer}" "${_ptz_cases}")
 endfunction()
@@ -1460,6 +1464,10 @@ set(_transfer_buffers_cases
   "transfer_buffers_reconnect_reapply:test_transfer_buffers_reconnect_reapply"
   "transfer_buffers_io_error:test_transfer_buffers_start_streaming_io_error"
 )
+foreach(scenario no_device no_mem busy access)
+  list(APPEND _transfer_buffers_cases
+    "mock_start_error_${scenario}:test_start_error:START_ERROR=${scenario}")
+endforeach()
 add_gstcheck_multicase_test(test_transfer_buffers
   "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_cases}")
 

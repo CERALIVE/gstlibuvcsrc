@@ -8,7 +8,8 @@
  *   uvc_unref_device / uvc_get_format_descs / uvc_get_stream_ctrl_format_size
  *   uvc_start_streaming / uvc_stop_streaming / uvc_strerror
  *   uvc_get_libusb_handle   (returns NULL so force_usb_release() no-ops)
- *   PTZ: uvc_set/get_pantilt_abs, uvc_set/get_zoom_abs
+ *   PTZ: uvc_get_camera_terminal, uvc_get_ctrl, uvc_set_pantilt_abs, uvc_set_zoom_abs
+ * and uvc_get_pantilt_abs / uvc_get_zoom_abs, which only test_compat.c references.
  *
  * The plugin opts in with UVC_STREAM_NOTIFY_LOSS, so libuvc delivers one NULL
  * frame when it detects irreversible stream loss. LOST models that notice.
@@ -53,6 +54,7 @@
 #define MOCK_MAX_DEVICES 16
 #define MOCK_MAX_LISTS 8
 #define MOCK_FRAME_BUF_CAP 8192
+#define MOCK_CAMERA_TERMINAL 3 /* bTerminalID */
 
 struct uvc_context {
   uvc_device_t *devices[MOCK_MAX_DEVICES];
@@ -175,6 +177,8 @@ static int32_t g_pan_min = -180000, g_pan_max = 180000, g_pan_cur = 0;
 static int32_t g_tilt_min = -90000, g_tilt_max = 90000, g_tilt_cur = 0;
 static uint16_t g_zoom_min = 0, g_zoom_max = 100, g_zoom_cur = 0;
 static bool g_ptz_supported = true; /* false -> uvc_*_abs() return NOT_SUPPORTED */
+static bool g_camera_terminal = true;
+static int g_unaddressed_requests = 0; /* PTZ requests without a camera terminal */
 
 /* Per-device USB descriptor, indexed by enumeration position; read back by the
  * element's selector matchers via uvc_get_device_descriptor()/bus_number/
@@ -270,6 +274,8 @@ void mock_uvc_reset(void) {
   g_tilt_min = -90000; g_tilt_max = 90000; g_tilt_cur = 0;
   g_zoom_min = 0; g_zoom_max = 100; g_zoom_cur = 0;
   g_ptz_supported = true;
+  g_camera_terminal = true;
+  g_unaddressed_requests = 0;
   memset(g_dev_vid, 0, sizeof(g_dev_vid));
   memset(g_dev_pid, 0, sizeof(g_dev_pid));
   memset(g_dev_serial, 0, sizeof(g_dev_serial));
@@ -424,6 +430,19 @@ void mock_uvc_set_ptz_supported(bool supported) {
   pthread_mutex_lock(&g_lock);
   g_ptz_supported = supported;
   pthread_mutex_unlock(&g_lock);
+}
+
+void mock_uvc_set_camera_terminal(bool present) {
+  pthread_mutex_lock(&g_lock);
+  g_camera_terminal = present;
+  pthread_mutex_unlock(&g_lock);
+}
+
+int mock_uvc_unaddressed_request_count(void) {
+  pthread_mutex_lock(&g_lock);
+  int n = g_unaddressed_requests;
+  pthread_mutex_unlock(&g_lock);
+  return n;
 }
 
 void mock_uvc_get_last_pantilt(int32_t *pan, int32_t *tilt) {
@@ -1420,12 +1439,29 @@ static uint16_t ptz_pick_u16(enum uvc_req_code req, uint16_t cur, uint16_t mn,
   }
 }
 
+/* Whether the camera answers this PTZ request. Call with g_lock held. */
+static bool ptz_answers_locked(void) {
+  if (!g_camera_terminal)
+    g_unaddressed_requests++;
+  return g_camera_terminal && g_ptz_supported;
+}
+
+const uvc_input_terminal_t *uvc_get_camera_terminal(uvc_device_handle_t *devh) {
+  static const uvc_input_terminal_t terminal = {
+      .bTerminalID = MOCK_CAMERA_TERMINAL, .wTerminalType = UVC_ITT_CAMERA};
+  (void)devh;
+  pthread_mutex_lock(&g_lock);
+  bool present = g_camera_terminal;
+  pthread_mutex_unlock(&g_lock);
+  return present ? &terminal : NULL;
+}
+
 uvc_error_t uvc_set_pantilt_abs(uvc_device_handle_t *devh, int32_t pan,
                                 int32_t tilt) {
   if (!devh)
     return UVC_ERROR_NO_DEVICE;
   pthread_mutex_lock(&g_lock);
-  if (!g_ptz_supported) {
+  if (!ptz_answers_locked()) {
     pthread_mutex_unlock(&g_lock);
     return UVC_ERROR_NOT_SUPPORTED;
   }
@@ -1440,7 +1476,7 @@ uvc_error_t uvc_get_pantilt_abs(uvc_device_handle_t *devh, int32_t *pan,
   if (!devh || !pan || !tilt)
     return UVC_ERROR_NO_DEVICE;
   pthread_mutex_lock(&g_lock);
-  if (!g_ptz_supported) {
+  if (!ptz_answers_locked()) {
     pthread_mutex_unlock(&g_lock);
     return UVC_ERROR_NOT_SUPPORTED;
   }
@@ -1454,7 +1490,7 @@ uvc_error_t uvc_set_zoom_abs(uvc_device_handle_t *devh, uint16_t focal_length) {
   if (!devh)
     return UVC_ERROR_NO_DEVICE;
   pthread_mutex_lock(&g_lock);
-  if (!g_ptz_supported) {
+  if (!ptz_answers_locked()) {
     pthread_mutex_unlock(&g_lock);
     return UVC_ERROR_NOT_SUPPORTED;
   }
@@ -1468,11 +1504,32 @@ uvc_error_t uvc_get_zoom_abs(uvc_device_handle_t *devh, uint16_t *focal_length,
   if (!devh || !focal_length)
     return UVC_ERROR_NO_DEVICE;
   pthread_mutex_lock(&g_lock);
-  if (!g_ptz_supported) {
+  if (!ptz_answers_locked()) {
     pthread_mutex_unlock(&g_lock);
     return UVC_ERROR_NOT_SUPPORTED;
   }
   *focal_length = ptz_pick_u16(req_code, g_zoom_cur, g_zoom_min, g_zoom_max);
   pthread_mutex_unlock(&g_lock);
   return UVC_SUCCESS;
+}
+
+/* The two getters above as the camera sends them: little-endian bytes and their count. */
+int uvc_get_ctrl(uvc_device_handle_t *devh, uint8_t unit, uint8_t ctrl, void *data,
+                 int len, enum uvc_req_code req_code) {
+  bool is_zoom = ctrl == UVC_CT_ZOOM_ABSOLUTE_CONTROL;
+  int size = is_zoom ? 2 : 8;
+  int32_t pan = 0, tilt = 0;
+  uint16_t zoom = 0;
+  uvc_error_t res = is_zoom ? uvc_get_zoom_abs(devh, &zoom, req_code)
+                            : uvc_get_pantilt_abs(devh, &pan, &tilt, req_code);
+  if (res != UVC_SUCCESS)
+    return res;
+  if (unit != MOCK_CAMERA_TERMINAL || len != size ||
+      (!is_zoom && ctrl != UVC_CT_PANTILT_ABSOLUTE_CONTROL))
+    return UVC_ERROR_PIPE; /* not a request this camera knows */
+
+  uint64_t bits = is_zoom ? zoom : (uint64_t)(uint32_t)tilt << 32 | (uint32_t)pan;
+  for (int i = 0; i < size; i++)
+    ((uint8_t *)data)[i] = (uint8_t)(bits >> (8 * i));
+  return size;
 }

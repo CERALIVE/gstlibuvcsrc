@@ -32,6 +32,11 @@ gst_libuvc_h264_src_post_error (GstElement * element, uvc_error_t err,
           ("%s: insufficient permissions to access the UVC device", ctx),
           ("uvc_error_t=%d (%s)", err, detail));
       break;
+    case UVC_ERROR_NO_MEM:
+      GST_ELEMENT_ERROR (element, RESOURCE, NO_SPACE_LEFT,
+          ("%s: not enough USB transfer memory", ctx),
+          ("uvc_error_t=%d (%s)", err, detail));
+      break;
     default:
       GST_ELEMENT_ERROR (element, RESOURCE, FAILED,
           ("%s: UVC operation failed", ctx),
