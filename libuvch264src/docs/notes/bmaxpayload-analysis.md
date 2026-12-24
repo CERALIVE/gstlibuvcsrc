@@ -28,7 +28,7 @@ device state and can wedge constrained Rockchip targets with `LIBUSB_ERROR_NO_ME
 or `UVC_ERROR_INVALID_MODE`. The verdict is conditional on Task 12 implementing
 every clause of §5.
 
-### With libuvc 0.0.10 (fork commit `5c96317`)
+### With libuvc 0.0.10 (fork commit `01bb4af`)
 
 The verdict and the contract in §5 stand. The line numbers below are those of the
 library this note was written against. Two things work differently now:

@@ -46,11 +46,11 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 ## Fork URL
 
 > **CURRENT PIN (authoritative):** the build pins the fork at `main` commit
-> `5c96317`, the candidate for `ceralive-v0.0.10.1`. `scripts/check-libuvc-fork.sh`
+> `01bb4af`, the candidate for `ceralive-v0.0.10.1`. `scripts/check-libuvc-fork.sh`
 > checks the two full commit IDs below against the build script.
 
 - **Current release tag:** None yet. The build fetches the commit, not a tag or branch.
-- **Tag/HEAD commit SHA:** `5c963172300f5f825740a2cf25478ca8f5b92494`
+- **Tag/HEAD commit SHA:** `01bb4afc9ebf6a4345654549293b551320601822`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of HEAD.
 - **Supersedes:** `e6620fa0ba59caa74c21aa180eab0b2b21adaf2b` (PR #19), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
@@ -90,7 +90,7 @@ fork no longer asks for CMake 3.1.
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        5c963172300f5f825740a2cf25478ca8f5b92494
+GIT_TAG        01bb4afc9ebf6a4345654549293b551320601822
 ```
 
 ### Historical pin: `e6620fa`
@@ -294,7 +294,7 @@ and retains the descriptor guards. Update the build pin and this ADR together
 and rerun the guards and tests. Otherwise restore the previous plugin package
 with its matching library.
 
-To go back from `5c96317` to `e6620fa`, revert the change that moved the pin. That
+To go back from `01bb4af` to `e6620fa`, revert the entire pin PR. That
 also restores the library file name in `tests/package-contract.sh`, the two extra
 checks in `scripts/check-libuvc-fork.sh` and the CMake policy flag, which every older
 fork needs with CMake 4.

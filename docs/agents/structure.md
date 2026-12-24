@@ -74,7 +74,7 @@ gstlibuvcsrc/
 
 > `libuvc/` is not vendored in-tree.
 > `scripts/build-libuvc.sh` clones the CeraLive fork at the hardened SHA
-> (`5c96317` on `main`, the 0.0.10 candidate, which includes upstream v0.0.10;
+> (`01bb4af` on `main`, the 0.0.10 candidate, which includes upstream v0.0.10;
 > see the [fork ADR](../../libuvch264src/docs/notes/libuvc-fork-adr.md)). It also
 > offers an opt-in lost-stream notice:
 > a stream started with `UVC_STREAM_NOTIFY_LOSS` calls the frame callback once

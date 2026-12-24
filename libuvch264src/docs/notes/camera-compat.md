@@ -348,7 +348,7 @@ the bus to begin with.
 
 ### libuvc 0.0.10 candidate: no camera qualified yet
 
-The build pins fork commit `5c963172300f5f825740a2cf25478ca8f5b92494`, which includes
+The build pins fork commit `01bb4afc9ebf6a4345654549293b551320601822`, which includes
 upstream v0.0.10. The matrix in §1 and the measurements in §2 were made with older
 commits and do not carry over. Until a board session has run each camera, treat its
 row as unqualified for this pin. Check these on every camera:
