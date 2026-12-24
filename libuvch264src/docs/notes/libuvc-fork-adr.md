@@ -56,7 +56,7 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
 - **Hardware:** no camera is qualified with this commit yet. That needs a board session.
 
-**Why this pin moved.** It brings in upstream v0.0.10 and the fork's PRs #20 to #33.
+**Why this pin moved.** It brings in upstream v0.0.10 and the fork's PRs #20 to #34.
 What matters to the plugin:
 
 - An encoding unit no longer makes the library refuse a UVC 1.5 camera. The unit is
@@ -79,6 +79,11 @@ What matters to the plugin:
   pin reported that as success.
 - `uvc_get_spec_version()` reports the camera's UVC version. The plugin does not call
   it. The guard checks for it because it is only in forks that merged upstream's releases.
+- CERALIVE/libuvc #34 (`01bb4af`): `uvc_get_format_descs()` returns `NULL` instead
+  of crashing when the camera's control header links no video stream. libuvc reads
+  each status or button callback and its context together under a lock, then calls
+  it after releasing the lock. Still-image size queries now send `GET_MAX` to the
+  selected streaming interface. Before, an empty request block sent it to interface 0.
 
 The fork's `CHANGELOG.ceralive.md` has the full list.
 
