@@ -1,5 +1,47 @@
 # CHANGELOG — gstlibuvch264src
 
+## Unreleased
+
+Changes on main since v2026.9.0.
+
+- A camera selected by its USB address (`index="bus:<bus>:<addr>"`) is opened at that address only. Other cameras are no longer opened while looking for it.
+- Unplugging a camera selected that way during a stream is now reported at once, without the wait of up to 8 seconds. A cable that drops out briefly now raises the error too.
+- DJI Osmo Pocket 3: fewer garbled pictures after a change of picture size. It can still happen on the first start or after replugging. The first picture can take up to 1.2 seconds longer.
+- The wrong built-in H.264 header is no longer used for other sizes or frame rates. It could give a green picture or wrong timing.
+- Better picture timing, especially for H.265.
+- When the library reports a lost stream, recovery now starts at once instead of after 5 seconds without a picture.
+- If the optional `max-payload` setting stops a camera from streaming, it is now also retried without it after a reconnect or port reset, not only at first start.
+- A camera refused before streaming starts now says why (unplugged, busy, no permission, out of memory, unsupported mode).
+- A camera without pan, tilt and zoom support no longer crashes the plugin.
+- A pan, tilt or zoom move that sends no data is now reported as failed.
+- The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy.
+- With the new libuvc, a picture larger than the camera's stated limit is dropped instead of cut short. A UVC 1.5 camera that refuses the longer setup request cannot be used.
+- The LGPL-2.1 license text is included in the repository.
+
+Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size change was tried on this board with the previous libuvc, not yet with the new one. The change that reports an unplug at once has not been tested on a board. With the new libuvc, other cameras, modes and boards are untested.
+
+## v2026.9.0 (2026-09-16)
+
+- The element is now called `libuvcsrc`. The old names `libuvch264src` and `libuvch26xsrc` still work.
+- The package is now `gstreamer1.0-libuvcsrc` and replaces `gstreamer1.0-libuvch264src`.
+- Packages are built for Debian 13 (Trixie).
+
+## v2026.8.0 (2026-08-27)
+
+- A camera that is connected but sends no video gets one USB port reset before it is reported as lost. New properties: `auto-port-reset`, `reset-settle-max-ms` and `reset-rearm-frames`.
+- An optional deeper USB recovery step, `deep-port-recovery`, is off by default.
+- Each output buffer now holds one complete picture.
+- A mode change that fails with "invalid mode" is retried once.
+- DJI Osmo Pocket 3: 4K is limited to 30 fps, because its advertised higher rates deliver no video.
+- Applications can ask which modes the plugin will actually accept (`deliverable-caps`).
+- Updated libuvc with stricter checks of what the camera reports about itself.
+
+## v2026.7.0 (2026-07-10)
+
+- New optional `transfer-buffers` property.
+- Clearer messages when a camera cannot be negotiated or an error occurs.
+- Fixes for crashes when stopping or reconnecting a camera whose stream did not shut down in time.
+
 ## v2026.6.2 — Hardening release (2026-06)
 
 ### What
