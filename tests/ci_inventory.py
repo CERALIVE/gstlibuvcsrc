@@ -102,8 +102,11 @@ for case, setting in socket + ptz:
         if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
             setting in p["value"] for p in tests[0]["properties"]):
             sys.exit("Missing control case: " + name)
-for case in "no_device no_mem busy access".split():
-    name = "mock_start_error_" + case
+refusals = "no_device no_mem busy access".split()
+steps = "init find open negotiate fallback".split()
+for case in (refusals + [step + "/" + error for step in steps for error in refusals]
+             + ["negotiate/invalid_mode", "fallback/invalid_mode"]):
+    name = "mock_start_error_" + case.replace("/", "_")
     tests = [t for t in inventory if t["name"] == name]
     if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
         "START_ERROR=" + case in p["value"] for p in tests[0]["properties"]):

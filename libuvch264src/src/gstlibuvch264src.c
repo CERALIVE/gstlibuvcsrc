@@ -735,23 +735,23 @@ static int gst_libuvc_h264_src_probe_stream_ctrl(GstLibuvcH264Src *self,
  * device-negotiated dwMaxPayloadTransferSize. This is the graceful fallback
  * target whenever an override is refused or wedges stream start
  * (bmaxpayload-analysis.md §5.4): the stream comes up on the device value rather
- * than failing. Returns FALSE only if the clean re-negotiation itself fails (a
- * genuine device error, not a payload mismatch) or the deadline (0 = none) leaves
- * no time for it; ctrl is then not a mode the device agreed to, and the caller
- * must not start on it. */
-static gboolean gst_libuvc_h264_src_negotiate_clean_payload(GstLibuvcH264Src *self,
+ * than failing. Returns libuvc's error if the clean re-negotiation itself fails (a
+ * genuine device error, not a payload mismatch), or UVC_ERROR_TIMEOUT if the
+ * deadline (0 = none) leaves no time for it; ctrl is then not a mode the device
+ * agreed to, and the caller must not start on it. */
+static uvc_error_t gst_libuvc_h264_src_negotiate_clean_payload(GstLibuvcH264Src *self,
         uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format,
         gint width, gint height, gint fps, guint32 interval, gint64 deadline) {
   if (deadline_passed(deadline))
-    return FALSE;
+    return UVC_ERROR_TIMEOUT;
   int res = gst_libuvc_h264_src_probe_stream_ctrl(self, ctrl, format, width, height, fps,
                                                   interval, PROBE_POLICY_RETRY, deadline);
   if (res < 0) {
     GST_WARNING_OBJECT(self, "max-payload fallback: clean re-negotiation failed: %s",
                        uvc_strerror(res));
-    return FALSE;
+    return res;
   }
-  return TRUE;
+  return UVC_SUCCESS;
 }
 
 /* Apply the opt-in max-payload override to the just-negotiated stream control
@@ -764,10 +764,10 @@ static gboolean gst_libuvc_h264_src_negotiate_clean_payload(GstLibuvcH264Src *se
  * silent-divergence trap). On any re-probe failure or read-back mismatch it
  * reverts to the device-negotiated value (graceful fallback); a refused hint alone
  * never fails the stream. One that comes back with another frame interval counts as
- * refused: it must not cost the rate either. Returns FALSE when that fallback fails as
- * well, or when the deadline (0 = none) leaves no time to probe. hinted tells whether
- * ctrl carries an accepted override. */
-static gboolean gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
+ * refused: it must not cost the rate either. Returns the fallback's error when that
+ * fails as well, or UVC_ERROR_TIMEOUT when the deadline (0 = none) leaves no time to
+ * probe. hinted tells whether ctrl carries an accepted override. */
+static uvc_error_t gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
         uvc_stream_ctrl_t *ctrl, enum uvc_frame_format format,
         gint width, gint height, gint fps, guint32 interval, gint64 deadline,
         gboolean *hinted) {
@@ -777,7 +777,7 @@ static gboolean gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
 
   *hinted = FALSE;
   if (requested == 0)
-    return TRUE;
+    return UVC_SUCCESS;
 
   guint clamped = requested;
   if (clamped < MAX_PAYLOAD_MIN_LEGAL)
@@ -789,7 +789,7 @@ static gboolean gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
                        requested, MAX_PAYLOAD_MIN_LEGAL, MAX_PAYLOAD_MAX, clamped);
   /* The lock and the warning can have taken the rest of the time. */
   if (deadline_passed(deadline))
-    return FALSE;
+    return UVC_ERROR_TIMEOUT;
 
   guint32 device_default = ctrl->dwMaxPayloadTransferSize;
   guint32 agreed = ctrl->dwFrameInterval;
@@ -814,7 +814,7 @@ static gboolean gst_libuvc_h264_src_apply_max_payload(GstLibuvcH264Src *self,
       "max-payload applied: requested %u, device committed %u (was %u)",
       clamped, committed, device_default);
   *hinted = TRUE;
-  return TRUE;
+  return UVC_SUCCESS;
 }
 
 /* Make ctrl what the next start uses. */
@@ -1462,18 +1462,21 @@ static gboolean gst_libuvc_h264_negotiate(GstBaseSrc * basesrc) {
     uvc_stream_ctrl_t ctrl;
     gboolean hinted;
     gint framerate = (gint) (TICKS_PER_SECOND / interval);
-    int res = gst_libuvc_h264_src_probe_stream_ctrl(self, &ctrl, frame_format,
-                                                    width, height, framerate, interval,
-                                                    probe_policy, 0);
+    uvc_error_t res = gst_libuvc_h264_src_probe_stream_ctrl(self, &ctrl, frame_format,
+                                                            width, height, framerate,
+                                                            interval, probe_policy, 0);
     if (res < 0) {
         GST_ERROR_OBJECT(self, "Unable to get stream control: %s", uvc_strerror(res));
+        gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res, "negotiating caps");
         goto out;
     }
 
     // Opt-in max-payload override (Task 12). Unset leaves negotiation unchanged;
     // a set value is probe/committed with read-back and falls back gracefully.
-    if (!gst_libuvc_h264_src_apply_max_payload(self, &ctrl, frame_format, width, height,
-                                               framerate, interval, 0, &hinted)) {
+    uvc_error_t refusal = gst_libuvc_h264_src_apply_max_payload(self, &ctrl, frame_format,
+        width, height, framerate, interval, 0, &hinted);
+    if (refusal != UVC_SUCCESS) {
+        gst_libuvc_h264_src_post_error(GST_ELEMENT(self), refusal, "negotiating caps");
         goto out;
     }
 
@@ -1954,12 +1957,13 @@ static void set_opened_index(GstLibuvcH264Src *self, const gchar *index) {
  * the old address can by then be another one's. A list that could not be read says
  * nothing about the camera.
  *
- * out_enum_failed distinguishes "no devices at all" from "none matched", so the
- * caller can keep posting the two different errors it always posted. */
+ * out_error says why nothing was found: libuvc's error when the search failed,
+ * UVC_ERROR_NO_DEVICE when it listed no camera, and UVC_SUCCESS when it listed some
+ * and none matched. */
 static gboolean gst_libuvc_h264_src_resolve_device(
     GstLibuvcH264Src *self, const GstLibuvcDeviceSelector *selector,
     gint64 deadline, gboolean strict, uvc_device_t **out_dev, long *out_ordinal,
-    gboolean *out_enum_failed, gboolean *out_gone) {
+    uvc_error_t *out_error, gboolean *out_gone) {
   guint interval_ms = RESET_POLL_INITIAL_MS;
   gint attempt = 0;
 
@@ -1980,8 +1984,8 @@ static gboolean gst_libuvc_h264_src_resolve_device(
             *out_ordinal = i;
           }
           uvc_free_device_list(dev_list, 1);
-          if (out_enum_failed != NULL) {
-            *out_enum_failed = FALSE;
+          if (out_error != NULL) {
+            *out_error = UVC_SUCCESS;
           }
           return TRUE;
         }
@@ -1990,8 +1994,8 @@ static gboolean gst_libuvc_h264_src_resolve_device(
     gboolean gone = selector->type == UVC_SEL_BUS_ADDR && rc >= 0 && dev_list != NULL;
     if (dev_list != NULL)
       uvc_free_device_list(dev_list, 1);
-    if (out_enum_failed != NULL) {
-      *out_enum_failed = !enum_ok;
+    if (out_error != NULL) {
+      *out_error = rc < 0 ? rc : enum_ok ? UVC_SUCCESS : UVC_ERROR_NO_DEVICE;
     }
     if (out_gone != NULL && gone) {
       *out_gone = TRUE;
@@ -2079,15 +2083,13 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
         + (gint64) budget_ms * G_TIME_SPAN_MILLISECOND;
   }
 
-  gboolean enum_failed = FALSE;
+  uvc_error_t search_error = UVC_SUCCESS;
   if (!gst_libuvc_h264_src_resolve_device(self, &selector, resolve_deadline, FALSE,
                                           &self->uvc_dev, &device_ordinal,
-                                          &enum_failed, NULL)) {
-    if (enum_failed) {
-      GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
-          ("No UVC devices found"),
-          ("%s found no enumerable UVC device", selector.type == UVC_SEL_BUS_ADDR
-              ? "uvc_get_device_list" : "uvc_find_devices"));
+                                          &search_error, NULL)) {
+    if (search_error != UVC_SUCCESS) {
+      gst_libuvc_h264_src_post_error(GST_ELEMENT(self), search_error,
+          "Searching for UVC devices");
     } else {
       GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
           ("No UVC device matching \"%s\"", index),
@@ -2100,9 +2102,9 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
 
   res = uvc_open(self->uvc_dev, &self->uvc_devh);
   if (res < 0) {
-    GST_ELEMENT_ERROR(self, RESOURCE, OPEN_READ_WRITE,
-        ("Unable to open UVC device at index %ld", device_ordinal),
-        ("uvc_open failed: %s", uvc_strerror(res)));
+    g_autofree gchar *context =
+        g_strdup_printf("Unable to open UVC device at index %ld", device_ordinal);
+    gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res, context);
     uvc_unref_device(self->uvc_dev);
     self->uvc_dev = NULL;
     uvc_exit(self->uvc_ctx);
@@ -2368,10 +2370,10 @@ static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
     return res;
 
   uvc_stream_ctrl_t ctrl;
-  if (!gst_libuvc_h264_src_negotiate_clean_payload(self, &ctrl,
+  if (gst_libuvc_h264_src_negotiate_clean_payload(self, &ctrl,
           self->frame_format, self->negotiated_width,
           self->negotiated_height, self->negotiated_framerate,
-          self->negotiated_interval, deadline)
+          self->negotiated_interval, deadline) != UVC_SUCCESS
       || deadline_passed(deadline)
       || !gst_libuvc_h264_src_follow_answer(self, &ctrl))
     return res;
@@ -2450,9 +2452,9 @@ static gboolean gst_libuvc_h264_src_reopen_once(
           self->negotiated_width, self->negotiated_height, self->negotiated_framerate,
           self->negotiated_interval, PROBE_POLICY_RETRY, deadline) < 0
       || deadline_passed(deadline)
-      || !gst_libuvc_h264_src_apply_max_payload(self, &ctrl, self->frame_format,
+      || gst_libuvc_h264_src_apply_max_payload(self, &ctrl, self->frame_format,
           self->negotiated_width, self->negotiated_height, self->negotiated_framerate,
-          self->negotiated_interval, deadline, &hinted)
+          self->negotiated_interval, deadline, &hinted) != UVC_SUCCESS
       || deadline_passed(deadline)
       || !gst_libuvc_h264_src_follow_answer(self, &ctrl)) {
     gst_libuvc_h264_src_close_handle(self);

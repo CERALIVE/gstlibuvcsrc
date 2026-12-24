@@ -22,6 +22,11 @@ gst_libuvc_h264_src_post_error (GstElement * element, uvc_error_t err,
           ("%s: UVC device is busy (in use by another process)", ctx),
           ("uvc_error_t=%d (%s)", err, detail));
       break;
+    case UVC_ERROR_INVALID_MODE:
+      GST_ELEMENT_ERROR (element, RESOURCE, SETTINGS,
+          ("%s: the UVC device refused the requested video mode", ctx),
+          ("uvc_error_t=%d (%s)", err, detail));
+      break;
     case UVC_ERROR_NOT_SUPPORTED:
       GST_ELEMENT_ERROR (element, RESOURCE, SETTINGS,
           ("%s: requested mode/operation not supported by the UVC device", ctx),
