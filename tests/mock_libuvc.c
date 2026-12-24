@@ -170,6 +170,9 @@ static int g_reopen_fail_next = 0;
  * past the param/refcount checks (successes AND injected failures). After
  * g_uvc_open_fail_after successful opens, every further open returns
  * UVC_ERROR_NO_DEVICE; -1 (default) never fails. */
+static uvc_error_t g_failure[MOCK_UVC_STEP_COUNT];
+static int g_failure_after[MOCK_UVC_STEP_COUNT];
+
 static int g_uvc_open_attempts = 0;
 static int g_uvc_open_fail_after = -1;
 
@@ -233,6 +236,31 @@ static void apply_env_overrides_locked(void) {
 /* Control API (mock_libuvc.h).                                               */
 /* -------------------------------------------------------------------------- */
 
+/* Call with g_lock held. */
+static uvc_error_t injected_failure_locked(mock_uvc_step_t step) {
+  if (g_failure[step] == UVC_SUCCESS)
+    return UVC_SUCCESS;
+  if (g_failure_after[step] > 0) {
+    g_failure_after[step]--;
+    return UVC_SUCCESS;
+  }
+  return g_failure[step];
+}
+
+static uvc_error_t injected_failure(mock_uvc_step_t step) {
+  pthread_mutex_lock(&g_lock);
+  uvc_error_t err = injected_failure_locked(step);
+  pthread_mutex_unlock(&g_lock);
+  return err;
+}
+
+void mock_uvc_set_failure(mock_uvc_step_t step, uvc_error_t err, int after) {
+  pthread_mutex_lock(&g_lock);
+  g_failure[step] = err;
+  g_failure_after[step] = after;
+  pthread_mutex_unlock(&g_lock);
+}
+
 void mock_uvc_reset(void) {
   pthread_mutex_lock(&g_lock);
   g_device_count = 1;
@@ -255,6 +283,7 @@ void mock_uvc_reset(void) {
   g_uvc_close_count = 0;
   g_uvc_open_attempts = 0;
   g_uvc_open_fail_after = -1;
+  memset(g_failure, 0, sizeof(g_failure));
   g_payload_mode = MOCK_UVC_PAYLOAD_ACCEPT;
   g_probe_call_count = 0;
   g_format_size_call_count = 0;
@@ -815,6 +844,10 @@ uvc_error_t uvc_init(uvc_context_t **ctx, struct libusb_context *usb_ctx) {
   apply_env_overrides_locked();
   pthread_mutex_unlock(&g_lock);
 
+  uvc_error_t refused = injected_failure(MOCK_UVC_STEP_INIT);
+  if (refused != UVC_SUCCESS)
+    return refused;
+
   uvc_context_t *c = calloc(1, sizeof(*c));
   if (!c)
     return UVC_ERROR_NO_MEM;
@@ -835,6 +868,10 @@ void uvc_exit(uvc_context_t *ctx) {
 uvc_error_t uvc_get_device_list(uvc_context_t *ctx, uvc_device_t ***devs) {
   if (!ctx)
     return UVC_ERROR_INVALID_PARAM;
+
+  uvc_error_t refused = injected_failure(MOCK_UVC_STEP_FIND);
+  if (refused != UVC_SUCCESS)
+    return refused;
 
   pthread_mutex_lock(&g_lock);
   int n = g_device_count;
@@ -1002,9 +1039,12 @@ uvc_error_t uvc_open(uvc_device_t *dev, uvc_device_handle_t **devh) {
     g_reopen_fail_next--;
     inject_fail = true;
   }
+  uvc_error_t refused = injected_failure_locked(MOCK_UVC_STEP_OPEN);
   pthread_mutex_unlock(&g_lock);
   if (inject_fail)
     return UVC_ERROR_NO_DEVICE;
+  if (refused != UVC_SUCCESS)
+    return refused;
 
   uvc_device_handle_t *h = calloc(1, sizeof(*h));
   if (!h)
@@ -1211,6 +1251,13 @@ static uvc_error_t mock_negotiate(uvc_device_handle_t *devh, uvc_stream_ctrl_t *
 
   pthread_mutex_lock(&g_lock);
   g_format_size_call_count++;
+
+  uvc_error_t refused = injected_failure_locked(MOCK_UVC_STEP_NEGOTIATE);
+  if (refused != UVC_SUCCESS) {
+    g_last_format_size_result = refused;
+    pthread_mutex_unlock(&g_lock);
+    return refused;
+  }
 
   /* One-shot injection, ahead of the stale-readback model: these are the error
    * codes a probe retry must propagate rather than absorb. */

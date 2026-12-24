@@ -385,8 +385,8 @@ GST_START_TEST (test_transfer_buffers_start_streaming_io_error)
 
 GST_END_TEST;
 
-/* A start refused for a known reason must reach the application as that reason. libuvc
- * names it since 0.0.10; before, most of them were UVC_ERROR_IO. */
+/* A camera refused for a known reason must reach the application as that reason, at
+ * whichever step it is refused. */
 GST_START_TEST (test_start_error)
 {
   static const struct
@@ -399,18 +399,50 @@ GST_START_TEST (test_start_error)
     {"no_mem", UVC_ERROR_NO_MEM, GST_RESOURCE_ERROR_NO_SPACE_LEFT},
     {"busy", UVC_ERROR_BUSY, GST_RESOURCE_ERROR_BUSY},
     {"access", UVC_ERROR_ACCESS, GST_RESOURCE_ERROR_OPEN_READ_WRITE},
+    {"invalid_mode", UVC_ERROR_INVALID_MODE, GST_RESOURCE_ERROR_SETTINGS},
   };
+  static const struct
+  {
+    const gchar *name;
+    mock_uvc_step_t step;
+  } steps[] = {
+    {"init", MOCK_UVC_STEP_INIT},
+    {"find", MOCK_UVC_STEP_FIND},
+    {"open", MOCK_UVC_STEP_OPEN},
+    {"negotiate", MOCK_UVC_STEP_NEGOTIATE},
+    /* The camera refuses the max-payload hint, then the mode without it. */
+    {"fallback", MOCK_UVC_STEP_NEGOTIATE},
+  };
+  /* "<error>" refuses the stream start, "<step>/<error>" an earlier step. */
+  const gchar *spec = g_getenv ("START_ERROR");
+  fail_unless (spec != NULL, "START_ERROR is not set");
+  const gchar *slash = strchr (spec, '/');
+  g_autofree gchar *step = slash ? g_strndup (spec, slash - spec) : NULL;
+  const gchar *wanted = slash ? slash + 1 : spec;
   guint i = 0;
-  while (i < G_N_ELEMENTS (cases)
-      && g_strcmp0 (cases[i].name, g_getenv ("START_ERROR")) != 0)
+  while (i < G_N_ELEMENTS (cases) && g_strcmp0 (cases[i].name, wanted) != 0)
     i++;
   fail_unless (i < G_N_ELEMENTS (cases), "unknown START_ERROR");
 
   load_core_elements ();
   register_element ();
   mock_uvc_reset ();
-  mock_uvc_set_start_streaming_result (cases[i].refusal);
-  GstElement *pipeline = build_pipeline (NULL);
+  gboolean fallback = g_strcmp0 (step, "fallback") == 0;
+  if (step == NULL) {
+    mock_uvc_set_start_streaming_result (cases[i].refusal);
+  } else {
+    guint j = 0;
+    while (j < G_N_ELEMENTS (steps) && g_strcmp0 (steps[j].name, step) != 0)
+      j++;
+    fail_unless (j < G_N_ELEMENTS (steps), "unknown START_STEP");
+    if (fallback)
+      mock_uvc_set_payload_mode (MOCK_UVC_PAYLOAD_REJECT);
+    mock_uvc_set_failure (steps[j].step, cases[i].refusal, fallback ? 1 : 0);
+  }
+  GstElement *src = NULL;
+  GstElement *pipeline = build_pipeline (&src);
+  if (fallback)
+    g_object_set (src, "max-payload", 32768u, NULL);
   GstBus *bus = gst_element_get_bus (pipeline);
   gst_element_set_state (pipeline, GST_STATE_PLAYING);
   GstMessage *msg =
@@ -421,13 +453,18 @@ GST_START_TEST (test_start_error)
 
   fail_unless (msg != NULL, "a refused start must reach the bus");
   GError *error = NULL;
-  gst_message_parse_error (msg, &error, NULL);
+  gchar *debug = NULL;
+  gst_message_parse_error (msg, &error, &debug);
   gst_message_unref (msg);
-  gboolean named = g_error_matches (error, GST_RESOURCE_ERROR, cases[i].code);
+  /* The code alone can match by chance; the libuvc code says it is this refusal. */
+  g_autofree gchar *token = g_strdup_printf ("uvc_error_t=%d ", cases[i].refusal);
+  gboolean named = g_error_matches (error, GST_RESOURCE_ERROR, cases[i].code)
+      && debug != NULL && strstr (debug, token) != NULL;
   g_print ("%s: got %s %d: %s\n", cases[i].name,
       g_quark_to_string (error->domain), error->code, error->message);
   g_error_free (error);
-  fail_unless (named, "%s: want code %d", cases[i].name, cases[i].code);
+  g_free (debug);
+  fail_unless (named, "%s: want code %d and %s", cases[i].name, cases[i].code, token);
 }
 
 GST_END_TEST;

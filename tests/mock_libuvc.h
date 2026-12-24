@@ -302,6 +302,19 @@ int mock_uvc_transfer_buffers_call_count(void);
  * BEFORE starting (0 = never applied). */
 uint8_t mock_uvc_last_started_transfer_buffers(void);
 
+/* The libuvc calls a camera can refuse before anything streams. */
+typedef enum {
+  MOCK_UVC_STEP_INIT = 0,   /* uvc_init() */
+  MOCK_UVC_STEP_FIND,       /* uvc_get_device_list(), also behind uvc_find_devices() */
+  MOCK_UVC_STEP_OPEN,       /* uvc_open() */
+  MOCK_UVC_STEP_NEGOTIATE,  /* both uvc_get_stream_ctrl_format_size*() calls */
+  MOCK_UVC_STEP_COUNT,
+} mock_uvc_step_t;
+
+/* Let `after` calls of this step through, then fail every later one with `err`.
+ * UVC_SUCCESS disarms it, as does mock_uvc_reset(). */
+void mock_uvc_set_failure(mock_uvc_step_t step, uvc_error_t err, int after);
+
 /* Force the NEXT uvc_start_streaming() to fail with this error, modelling the
  * A2 zero-transfer error path (a transfer count that submits no transfers).
  * UVC_SUCCESS (the default) starts normally. */
