@@ -1472,13 +1472,16 @@ add_gstcheck_multicase_test(test_transfer_buffers
   "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_cases}")
 
 # Refused payload hints, buffer counts, starts and caps.
-add_static_gstcheck_exe(test_stream_control WRAP uvc_init uvc_get_stream_ctrl_format_size
+set(_stream_control_wrap uvc_init uvc_get_stream_ctrl_format_size
   uvc_probe_stream_ctrl uvc_set_transfer_buffers uvc_start_streaming)
+add_static_gstcheck_exe(test_stream_control WRAP ${_stream_control_wrap})
 set(_stream_control_cases
   "stream_control_normal:test_stream_control_normal"
   "stream_control_restart:test_stream_control_restart"
   "stream_control_start_refused:test_stream_control_start_refused"
   "stream_control_reopen_refused:test_stream_control_reopen_refused"
+  "stream_control_rejoin_start_refused:test_stream_control_rejoin_start_refused"
+  "stream_control_reset_start_refused:test_stream_control_reset_start_refused"
   "stream_control_fallback:test_stream_control_fallback"
   "stream_control_unrelated:test_stream_control_unrelated"
   "stream_control_count_refused:test_stream_control_count_refused"
@@ -1492,6 +1495,14 @@ set(_stream_control_cases
 )
 add_gstcheck_multicase_test(test_stream_control
   "${STATIC_SUITE_SANITIZER}" "${_stream_control_cases}")
+if(ENABLE_SANITIZERS)
+  # The standard suppression file hides the loss decision in create().
+  add_static_gstcheck_exe(test_reconnect_toggle_tsan SOURCE test_stream_control.c
+    SANITIZER thread WRAP ${_stream_control_wrap})
+  add_gstcheck_multicase_test(test_reconnect_toggle_tsan ""
+    "reconnect_toggle_tsan:test_reconnect_toggle" APPEND_ENV
+    "TSAN_OPTIONS=halt_on_error=1:ignore_noninstrumented_modules=1")
+endif()
 
 # Rate choice and the camera's answer to it.
 add_static_gstcheck_exe(test_frame_rate)

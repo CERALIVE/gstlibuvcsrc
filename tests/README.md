@@ -204,6 +204,8 @@ Run `ctest --test-dir build/qa -R '^stream_control_' --output-on-failure --no-te
 with, and a refused hint. `restart` sets both hints back to 0 between sessions.
 `start_refused` first forces `uvc_init` to fail and checks that the source posts
 the initialization error on the bus with the library detail.
+`rejoin_start_refused` and `reset_start_refused` require a picture at the camera's
+own payload on the first reopen when the accepted hint prevents a start.
 `start_refused` and `reopen_refused` fail the negotiation that follows a refused
 hint, at start and on the first reopened handle. `fallback` fails the start on
 an accepted hint, then fails the retry's negotiation as well. `unrelated` fails
@@ -215,8 +217,12 @@ reopens a camera that does not answer GET_MAX. The `live_` cases send a
 RECONFIGURE event to a running source: `same` with nothing changed, `hint` after
 both settings were edited, and `mode` from a sink that no longer takes the
 current size. Each then restarts the camera with the latest request. `resume`
-plays again after recovery gave up and closed the camera. Only this
-executable wraps the libuvc negotiation, buffer count and start calls.
+plays again after recovery gave up and closed the camera. This fixture
+wraps the libuvc negotiation, buffer count and start calls.
+
+`reconnect_toggle_tsan` uses the same fixture with ThreadSanitizer. One thread
+enables reconnect while another handles a loss. Either setting may win, but
+the read and write must be synchronized. This case does not suppress `create()`.
 
 ## Recovery budget
 
