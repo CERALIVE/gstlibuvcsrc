@@ -217,8 +217,12 @@ reopens a camera that does not answer GET_MAX. The `live_` cases send a
 RECONFIGURE event to a running source: `same` with nothing changed, `hint` after
 both settings were edited, and `mode` from a sink that no longer takes the
 current size. Each then restarts the camera with the latest request. `resume`
-plays again after recovery gave up and closed the camera. Only this
-executable wraps the libuvc negotiation, buffer count and start calls.
+plays again after recovery gave up and closed the camera. This fixture
+wraps the libuvc negotiation, buffer count and start calls.
+
+`reconnect_toggle_tsan` uses the same fixture with ThreadSanitizer. One thread
+enables reconnect while another handles a loss. Either setting may win, but
+the read and write must be synchronized. This case does not suppress `create()`.
 
 ## Recovery budget
 

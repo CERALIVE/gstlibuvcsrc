@@ -509,7 +509,7 @@ static void gst_libuvc_h264_src_init(GstLibuvcH264Src *self) {
   self->frames_since_reset = 0;
   self->deep_port_recovery = FALSE;
   self->deep_recovery_used = FALSE;
-  self->reconnect_enabled = FALSE;
+  g_atomic_int_set(&self->reconnect_enabled, FALSE);
   self->max_payload = MAX_PAYLOAD_DEFAULT;
   self->max_payload_effective = 0;
   self->transfer_buffers = TRANSFER_BUFFERS_DEFAULT;
@@ -1571,7 +1571,7 @@ static void gst_libuvc_h264_src_set_property(GObject *object, guint prop_id,
       break;
     }
     case PROP_RECONNECT:
-      self->reconnect_enabled = g_value_get_boolean(value);
+      g_atomic_int_set(&self->reconnect_enabled, g_value_get_boolean(value));
       break;
     case PROP_MAX_PAYLOAD:
       /* Read on the negotiate/reconnect streaming thread by the apply helper;
@@ -1652,7 +1652,7 @@ static void gst_libuvc_h264_src_get_property(GObject *object, guint prop_id,
       GST_OBJECT_UNLOCK(self);
       break;
     case PROP_RECONNECT:
-      g_value_set_boolean(value, self->reconnect_enabled);
+      g_value_set_boolean(value, g_atomic_int_get(&self->reconnect_enabled));
       break;
     case PROP_MAX_PAYLOAD:
       GST_OBJECT_LOCK(self);
@@ -2890,9 +2890,8 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
                            DISCONNECT_TIMEOUT_COUNT);
       }
 
-      // Opt-in reconnect: try to resume before erroring. Default off, so a
-      // disconnect always surfaces as a RESOURCE/READ error downstream.
-      if (self->reconnect_enabled) {
+      // Sample once per loss. A later change does not cancel a running recovery.
+      if (g_atomic_int_get(&self->reconnect_enabled)) {
         if (gst_libuvc_h264_src_climb_ladder(self, &self->reconnect_attempts)) {
           self->consecutive_timeouts = 0;
           continue;

@@ -58,7 +58,8 @@ Read this property back after `PAUSED` to discover the resolved path. While the 
 Opt-in bounded-backoff teardown/reopen on a lost or silent stream. Default is **off**:
 the default `auto-port-reset=true` first attempts one-shot wedge recovery before
 `GST_ELEMENT_ERROR(RESOURCE, READ)`. With `reconnect=true`, the reconnect ladder
-runs instead. See DISCONNECT / RECONNECT BEHAVIOR.
+runs instead. The source reads this setting once per loss. Changing it does not
+cancel a recovery already in progress. See DISCONNECT / RECONNECT BEHAVIOR.
 
 ### `max-payload` (uint, range 0..4194304, default `0`)
 

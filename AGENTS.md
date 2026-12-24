@@ -44,6 +44,7 @@ Keep all twenty-seven `cache_session_` cases in both inventories.
 Keep all five `cache_load_` cases in both inventories.
 Keep all forty-six `live_headers_` cases in both inventories.
 Keep all sixteen `stream_control_` cases in both inventories.
+Keep `reconnect_toggle_tsan` free of `create()` suppressions.
 Keep all twenty-two `recovery_budget_` cases in both inventories.
 Keep all fifty-two `frame_rate_` cases in both inventories.
 Keep the fifteen control socket ownership cases, each with its ASan and TSan twin, in both.
