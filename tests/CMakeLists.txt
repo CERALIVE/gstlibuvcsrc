@@ -1524,7 +1524,7 @@ endforeach()
 
 # Recovery waits and reconnect tries on a counter instead of a clock.
 add_static_gstcheck_exe(test_recovery_budget WRAP g_get_monotonic_time
-  g_cond_wait_until g_async_queue_timeout_pop uvc_find_devices uvc_open
+  g_cond_wait_until g_async_queue_timeout_pop uvc_find_devices uvc_get_device_list uvc_open
   uvc_get_stream_ctrl_format_size uvc_get_stream_ctrl_format_size_interval uvc_probe_stream_ctrl uvc_start_streaming
   uvc_get_device_descriptor buffer_has_picture)
 set(_recovery_budget_cases
@@ -1542,6 +1542,7 @@ set(_recovery_budget_cases
   "recovery_budget_credit:test_recovery_budget_credit"
   "recovery_budget_late:test_recovery_budget_late"
   "recovery_budget_lookup:test_recovery_budget_lookup"
+  "recovery_budget_unplug:test_recovery_budget_unplug"
   "recovery_budget_wait:test_recovery_budget_wait"
   "recovery_budget_resumed:test_recovery_budget_resumed"
   "recovery_budget_reset_noise:test_recovery_budget_reset_noise"

@@ -1948,12 +1948,18 @@ static void set_opened_index(GstLibuvcH264Src *self, const gchar *index) {
  * strict also stops reading candidates at the deadline, because reading one opens it.
  * start() does without: its deadline ends the polling, never a look it has begun.
  *
+ * out_gone, if passed, is set once a list that could be read no longer has the exact
+ * USB address asked for, and that ends the polling: a camera that comes back, plugged in
+ * again or re-enumerated by the reset, is a new device for a new start to look up, and
+ * the old address can by then be another one's. A list that could not be read says
+ * nothing about the camera.
+ *
  * out_enum_failed distinguishes "no devices at all" from "none matched", so the
  * caller can keep posting the two different errors it always posted. */
 static gboolean gst_libuvc_h264_src_resolve_device(
     GstLibuvcH264Src *self, const GstLibuvcDeviceSelector *selector,
     gint64 deadline, gboolean strict, uvc_device_t **out_dev, long *out_ordinal,
-    gboolean *out_enum_failed) {
+    gboolean *out_enum_failed, gboolean *out_gone) {
   guint interval_ms = RESET_POLL_INITIAL_MS;
   gint attempt = 0;
 
@@ -1981,10 +1987,15 @@ static gboolean gst_libuvc_h264_src_resolve_device(
         }
       }
     }
+    gboolean gone = selector->type == UVC_SEL_BUS_ADDR && rc >= 0 && dev_list != NULL;
     if (dev_list != NULL)
       uvc_free_device_list(dev_list, 1);
     if (out_enum_failed != NULL) {
       *out_enum_failed = !enum_ok;
+    }
+    if (out_gone != NULL && gone) {
+      *out_gone = TRUE;
+      return FALSE;
     }
 
     if (deadline == 0 || deadline_passed(deadline)) {
@@ -2071,7 +2082,7 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   gboolean enum_failed = FALSE;
   if (!gst_libuvc_h264_src_resolve_device(self, &selector, resolve_deadline, FALSE,
                                           &self->uvc_dev, &device_ordinal,
-                                          &enum_failed)) {
+                                          &enum_failed, NULL)) {
     if (enum_failed) {
       GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
           ("No UVC devices found"),
@@ -2278,11 +2289,12 @@ void gst_libuvc_h264_src_set_reset_poll_hook(GstLibuvcResetPollHook hook) {
  * time. libusb_reset_device() issues exactly that, so the recovery needs no
  * sysfs write and no privilege this process does not already have.
  *
- * LIBUSB_ERROR_NOT_FOUND is a SUCCESS for our purpose: libusb returns it when
- * the reset re-enumerated the device, which is precisely the outcome we want.
- * It only means the caller must reopen from a fresh enumeration -- which is what
- * gst_libuvc_h264_src_reconnect() does. Any other status means the port reset
- * itself did not happen, so the device really is unreachable. */
+ * LIBUSB_ERROR_NOT_FOUND counts as a SUCCESS here: libusb returns it when the
+ * reset re-enumerated the device, and the caller must reopen from a fresh
+ * enumeration. libusb also returns it for a device that was unplugged a moment
+ * ago, before it has seen the removal itself, so only that enumeration tells the
+ * two apart. Any other status means the port reset itself did not happen, so the
+ * device really is unreachable. */
 gboolean gst_libuvc_h264_src_reset_silent_device(GstLibuvcH264Src *self) {
   gint rc;
 
@@ -2397,6 +2409,8 @@ static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
  * which is NOT by itself proof the device is delivering; see
  * gst_libuvc_h264_src_await_first_picture().
  *
+ * `gone` is resolve_device()'s out_gone; the ladder passes NULL and keeps its rungs.
+ *
  * `deadline` (0 = none) bounds the WHOLE call, not just the resolve: libuvc's
  * open and format negotiation are synchronous USB control transfers with their
  * own timeouts, and on a device that is still re-enumerating they can each block
@@ -2405,10 +2419,10 @@ static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
  * sequence run minutes past its budget. */
 static gboolean gst_libuvc_h264_src_reopen_once(
     GstLibuvcH264Src *self, const GstLibuvcDeviceSelector *selector,
-    gint64 deadline) {
+    gint64 deadline, gboolean *gone) {
   uvc_device_t *selected = NULL;
   if (!gst_libuvc_h264_src_resolve_device(self, selector, deadline, TRUE,
-                                          &selected, NULL, NULL)) {
+                                          &selected, NULL, NULL, gone)) {
     return FALSE;
   }
 
@@ -2524,7 +2538,7 @@ static gboolean gst_libuvc_h264_src_climb_ladder(GstLibuvcH264Src *self,
     (*attempt)++;
     GST_DEBUG_OBJECT(self, "Reconnect attempt %d/%d (after %u s backoff)",
                      *attempt, RECONNECT_MAX_RETRIES, backoff_s);
-    if (gst_libuvc_h264_src_reopen_once(self, &selector, 0)) {
+    if (gst_libuvc_h264_src_reopen_once(self, &selector, 0, NULL)) {
       return TRUE;
     }
   }
@@ -2801,7 +2815,13 @@ static gboolean gst_libuvc_h264_src_settle_until_frame(
   guint retry_ms = RESET_POLL_INITIAL_MS;
   while (!g_atomic_int_get(&self->flushing)
          && !deadline_passed(deadline)) {
-    if (!gst_libuvc_h264_src_reopen_once(self, selector, deadline)) {
+    gboolean gone = FALSE;
+    if (!gst_libuvc_h264_src_reopen_once(self, selector, deadline, &gone)) {
+      if (gone) {
+        GST_WARNING_OBJECT(self,
+            "Wedge recovery: the camera left its USB address; not waiting for it");
+        break;
+      }
       // MEASURED on hardware: the first reopen after a real port reset routinely
       // fails - the device is listed again but still refuses uvc_open() or the
       // format negotiation while it finishes coming back. Inside the budget that
@@ -2945,9 +2965,10 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
         // gst_libuvc_h264_src_reset_silent_device). With reconnect off we still
         // owe the wedged case ONE port reset plus a single reopen, because
         // "the device was removed" is factually wrong for a device that is still
-        // on the bus — and a reset is the only thing that recovers it. A
-        // genuinely absent device fails the reset, so this costs an unplugged
-        // device nothing and cannot mask a real disconnect. Deliberately ONE
+        // on the bus — and a reset is the only thing that recovers it. This
+        // cannot mask a real disconnect: an unplugged device fails the reset, or
+        // its exact USB address is missing right after it. Only another selector
+        // waits the budget out, as a new address can match it. Deliberately ONE
         // NOT the opt-in path's retry ladder: `reconnect` stays the property
         // that buys 1/2/4/8/16 s. The recovery below is bounded by TIME
         // (`reset-settle-max-ms`) and ends on delivered frames, not attempts.

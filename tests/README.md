@@ -260,7 +260,11 @@ back, which must not turn up afterwards.
 `credit` flushes the picture itself, once found and once ready to hand on, and
 expects the same camera and count to go on. `late` brings it a microsecond before
 the five seconds end and then at the end. `lookup` spends the reset budget while
-searching and expects no further camera to be read or opened. `wait` makes looking
+searching and expects no further camera to be read or opened. `unplug` loses a
+camera with the reset answer libusb gives for an unplug and a re-enumeration alike.
+A selected USB address gone from the list must end the recovery there without opening
+the camera next to it. A camera that is still listed, a list that could not be read, or
+a camera selected by its serial number must keep the budget. `wait` makes looking
 at the clock take time and expects no wait past the end. `resumed` plays on after a
 pause with a camera that sends units but no picture, or one too late.
 `reset_noise` checks that the same traffic cannot extend either of two
@@ -272,7 +276,7 @@ reset reopen's second ends and gets to it late. `forced` starts again without a 
 and without time to poll, and expects one search. `log` lets a log line take the last
 of the reset budget and expects the probe after it not to start. `success` pauses from
 another thread while the success is being logged. Only this executable wraps
-the clock, both waits, the picture check and the libuvc open and negotiation calls.
+the clock, both waits, the picture check and the libuvc list, open and negotiation calls.
 
 ## Frame rate
 

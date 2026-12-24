@@ -19,8 +19,8 @@ A malformed selector posts `GST_ELEMENT_ERROR(RESOURCE, SETTINGS)` rather
 than starting ordinal 0. Default/ordinal, VID/PID and serial retain legacy
 enumeration and first-match behavior, including for duplicate serials. Only
 `bus:` selects without probing USB strings. An exact bus session retries only
-its original locator; if it disappears, a new start must supply a current
-address. A reused address does not prove physical identity.
+its original locator; if it disappears, the wedge recovery ends at once and a new
+start must supply a current address. A reused address does not prove physical identity.
 
 ### `pan` / `tilt` (int, range ±648000, default 0)
 
@@ -77,7 +77,7 @@ The effective value is forgotten when the device handle closes. If libuvc refuse
 
 ### `reset-settle-max-ms` (uint, range 0..120000, default `8000`)
 
-Budget, in milliseconds, for the element's **own** readiness loop after a port reset — re-enumeration polling, the reopen retries, and the wait for the first real frame. It is a budget, not a delay: the recovery returns the instant frames are actually flowing, so a device that comes back quickly is not made to wait. When it is spent the element stops starting new attempts and falls through to the usual `RESOURCE/READ` disconnect error. Also bounds the re-enumeration poll on a `start()` that had to force-clean a previous session.
+Budget, in milliseconds, for the element's **own** readiness loop after a port reset — re-enumeration polling, the reopen retries, and the wait for the first real frame. It is a budget, not a delay: the recovery returns the instant frames are actually flowing, so a device that comes back quickly is not made to wait. When it is spent the element stops starting new attempts and falls through to the usual `RESOURCE/READ` disconnect error. With an exact `bus:` selector that happens as soon as the address is gone from the device list. Also bounds the re-enumeration poll on a `start()` that had to force-clean a previous session.
 
 **It does not bound the total.** `uvc_stop_streaming()` and `uvc_close()` are synchronous and libuvc exposes no interruption seam, so on a device that is still re-enumerating the teardown between attempts can push the total well past this value — measured **21880 ms and 21893 ms against an 8000 ms budget** on two independent hardware runs. Size it for the fast path; the worst-case tail is teardown-bound, not policy-bound. See DISCONNECT / RECONNECT BEHAVIOR.
 

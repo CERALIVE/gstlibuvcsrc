@@ -251,7 +251,9 @@ to re-enumerate, reopens, and waits for a real frame — because a successful
 so only a delivered frame proves recovery. With `reconnect=false`, the default
 `auto-port-reset=true` enables this attempt; disabling it skips the reset. USB
 access still requires appropriate permissions. A genuinely unplugged device surfaces the usual
-`RESOURCE/READ` error (the reset simply fails).
+`RESOURCE/READ` error. With an exact `bus:` selector that happens at once: the reset fails, or
+the address is missing from the device list after it. With any other selector it can take
+`reset-settle-max-ms`, because the camera could come back under a new address.
 
 Nothing here is timed against a particular camera: recovery finishes as soon as
 frames actually flow. `reset-settle-max-ms` (default 8000) budgets the element's
@@ -710,7 +712,8 @@ already holds the device.
 When one camera must not be probed, use an exact `index="bus:<bus>:<addr>"`.
 Only this selector avoids opening other cameras to read their USB strings.
 Reconnect and USB reset retry the original address without falling back to
-another selector. If the address changes, resolve it again before starting a
+another selector. After a USB reset, an address that is gone ends the recovery
+with an error. If the address changes, resolve it again before starting a
 new capture. A USB address is not a permanent camera ID.
 
 ## License
