@@ -1473,6 +1473,14 @@ set(_transfer_buffers_cases
 foreach(scenario no_device no_mem busy access)
   list(APPEND _transfer_buffers_cases
     "mock_start_error_${scenario}:test_start_error:START_ERROR=${scenario}")
+  foreach(step init find open negotiate fallback)
+    list(APPEND _transfer_buffers_cases
+      "mock_start_error_${step}_${scenario}:test_start_error:START_ERROR=${step}/${scenario}")
+  endforeach()
+endforeach()
+foreach(step negotiate fallback)
+  list(APPEND _transfer_buffers_cases
+    "mock_start_error_${step}_invalid_mode:test_start_error:START_ERROR=${step}/invalid_mode")
 endforeach()
 add_gstcheck_multicase_test(test_transfer_buffers
   "${STATIC_SUITE_SANITIZER}" "${_transfer_buffers_cases}")

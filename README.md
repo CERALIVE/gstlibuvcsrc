@@ -702,6 +702,19 @@ GST_DEBUG=libuvch264src:5 \
   gst-launch-1.0 libuvch264src index=0 ! fakesink 2>&1 | head -40
 ```
 
+A camera that is refused before or at stream start (library initialisation, device
+search, open, mode negotiation or start) posts one `RESOURCE` error on the bus that
+names the reason. The debug text carries libuvc's code as `uvc_error_t=<n>`.
+
+| Reason | Bus error |
+|---|---|
+| Unplugged, or no camera found | `NOT_FOUND` |
+| In use by another process | `BUSY` |
+| Insufficient permissions | `OPEN_READ_WRITE` |
+| Out of memory | `NO_SPACE_LEFT` |
+| Mode or operation refused by the camera | `SETTINGS` |
+| Anything else | `FAILED` |
+
 Useful selectors when `index=0` resolves to the wrong device (see **Properties**):
 `index="vid:pid"`, `index="serial:<sn>"`, or `index="bus:<bus>:<addr>"`. A
 malformed selector fails `start()` loudly with a `RESOURCE/SETTINGS` error rather

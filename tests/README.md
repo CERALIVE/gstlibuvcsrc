@@ -382,9 +382,13 @@ flushing. Its TSan build fails if the caps check reads either flag without that 
 ## Start errors
 
 Run `ctest --test-dir build/qa -R '^mock_start_error_' --output-on-failure --no-tests=error`.
-Each case refuses the stream start for one reason and expects that reason first on the bus:
-`no_device` as `RESOURCE/NOT_FOUND`, `no_mem` as `NO_SPACE_LEFT`, `busy` as `BUSY` and
-`access` as `OPEN_READ_WRITE`. `test_error_map` covers the other codes without a pipeline.
+Each case refuses the camera for one reason and expects that reason first on the bus, with
+libuvc's code in the debug text: `no_device` as `RESOURCE/NOT_FOUND`, `no_mem` as
+`NO_SPACE_LEFT`, `busy` as `BUSY`, `access` as `OPEN_READ_WRITE` and `invalid_mode` as
+`SETTINGS`. `mock_start_error_<reason>` refuses the stream start.
+`mock_start_error_<step>_<reason>` refuses `init`, the device search (`find`), `open`,
+`negotiate` or the renegotiation after a refused max-payload hint (`fallback`), using
+`mock_uvc_set_failure()`. `test_error_map` covers the other codes without a pipeline.
 
 ## Cache publication
 

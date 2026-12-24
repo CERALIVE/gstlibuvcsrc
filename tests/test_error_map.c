@@ -78,6 +78,14 @@ GST_START_TEST (test_not_supported_maps_to_settings)
 
 GST_END_TEST;
 
+GST_START_TEST (test_invalid_mode_maps_to_settings)
+{
+  expect_resource_error (UVC_ERROR_INVALID_MODE, GST_RESOURCE_ERROR_SETTINGS,
+      FALSE);
+}
+
+GST_END_TEST;
+
 GST_START_TEST (test_access_maps_to_open_read_write)
 {
   expect_resource_error (UVC_ERROR_ACCESS, GST_RESOURCE_ERROR_OPEN_READ_WRITE,
@@ -128,6 +136,7 @@ error_map_suite (void)
   tcase_add_test (tc, test_no_device_maps_to_not_found);
   tcase_add_test (tc, test_busy_maps_to_busy);
   tcase_add_test (tc, test_not_supported_maps_to_settings);
+  tcase_add_test (tc, test_invalid_mode_maps_to_settings);
   tcase_add_test (tc, test_access_maps_to_open_read_write);
   tcase_add_test (tc, test_no_mem_maps_to_no_space_left);
   tcase_add_test (tc, test_unmapped_codes_fall_back_to_failed);
