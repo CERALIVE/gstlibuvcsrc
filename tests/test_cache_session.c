@@ -25,6 +25,7 @@
 #define AUD "\0\0\0\1\x46\x01\x10"
 #define IDR "\0\0\0\1\x26\x01\x80"
 #define AVC_IDR "\0\0\0\1\x65\x88"
+#define AVC_P "\0\0\0\1\x41\x9a"
 /* Real bytes of a DJI Osmo Pocket 3 (2ca3:0023), captured on the ROCK on 2026-12-21. Name
  * and SHA-256 of each file in tests/corpus/pocket3; tests/README.md says where it was cut. */
 #define SETS_2160 "pocket3-2160-sets.h264", \
@@ -90,7 +91,9 @@ static char path_avc[4096];
 static gchar *home, *old_home;
 static guint warnings;
 static gboolean start_fails;    /* the next uvc_start_streaming(), once */
-static GBytes *first_picture;   /* sent as soon as a stream starts, if set */
+static GBytes *leftover;        /* sent as soon as a stream starts, if set */
+static GBytes *first_picture;   /* sent after it, if set */
+static gboolean hold_ends;      /* the wait after a size change is over between the two */
 
 static void
 cache_path (char *path, const char *index, int height)
@@ -109,6 +112,18 @@ no_delay (GstLibuvcH264Src *s, gint attempt, guint seconds)
 }
 
 static void
+new_source (void)
+{
+  self = g_object_new (GST_TYPE_LIBUVC_H264_SRC, "index", A, NULL);
+  src = GST_BASE_SRC (self);
+  klass = GST_BASE_SRC_GET_CLASS (src);
+  /* Negotiation needs a pad that takes caps. An inactive one refuses them. */
+  GST_PAD_MODE (GST_BASE_SRC_PAD (src)) = GST_PAD_MODE_PUSH;
+  GST_PAD_UNSET_FLUSHING (GST_BASE_SRC_PAD (src));
+  self->clock = gst_system_clock_obtain ();
+}
+
+static void
 setup (void)
 {
   mock_uvc_reset ();
@@ -118,13 +133,7 @@ setup (void)
   mock_uvc_set_device_descriptor (1, 1, 2, "CAM-B", 1, 8);
   mock_uvc_set_frame_mode (MOCK_UVC_FRAME_SILENT);
   gst_libuvc_h264_src_set_reconnect_backoff_hook (no_delay);
-  self = g_object_new (GST_TYPE_LIBUVC_H264_SRC, "index", A, NULL);
-  src = GST_BASE_SRC (self);
-  klass = GST_BASE_SRC_GET_CLASS (src);
-  /* Negotiation needs a pad that takes caps. An inactive one refuses them. */
-  GST_PAD_MODE (GST_BASE_SRC_PAD (src)) = GST_PAD_MODE_PUSH;
-  GST_PAD_UNSET_FLUSHING (GST_BASE_SRC_PAD (src));
-  self->clock = gst_system_clock_obtain ();
+  new_source ();
   old_home = g_strdup (g_getenv ("HOME"));
   home = g_dir_make_tmp ("cache-session-XXXXXX", NULL);
   fail_unless (home && g_setenv ("HOME", home, TRUE));
@@ -374,6 +383,18 @@ start (enum uvc_frame_format format)
   fail_unless (self->frame_format == format);
 }
 
+/* The camera's next open, by a new element as in the engine. */
+static void
+next_open (gint width, gint height)
+{
+  klass->stop (src);
+  gst_clear_object (&self->clock);
+  gst_object_unref (self);
+  new_source ();
+  mock_uvc_set_geometry (width, height, INTERVAL_30);
+  start (AVC);
+}
+
 static void
 send_frame (const void *data, gsize size)
 {
@@ -386,7 +407,8 @@ send_frame (const void *data, gsize size)
 static GBytes *
 take_bytes (GstBuffer * buf)
 {
-  fail_unless (buf && !g_async_queue_length (self->frame_queue));
+  gint more = g_async_queue_length (self->frame_queue);
+  fail_unless (buf && !more, "%d more pictures came out", more);
   GstMapInfo map;
   fail_unless (gst_buffer_map (buf, &map, GST_MAP_READ));
   GBytes *au = g_bytes_new (map.data, map.size);
@@ -414,23 +436,35 @@ __wrap_uvc_start_streaming (uvc_device_handle_t * devh, uvc_stream_ctrl_t * ctrl
     return UVC_ERROR_NO_MEM;
   }
   uvc_error_t res = __real_uvc_start_streaming (devh, ctrl, cb, user, flags);
+  if (res == UVC_SUCCESS && leftover)
+    send_frame (g_bytes_get_data (leftover, NULL), g_bytes_get_size (leftover));
+  if (hold_ends)
+    self->resize_deadline = g_get_monotonic_time ();
   if (res == UVC_SUCCESS && first_picture)
     send_frame (g_bytes_get_data (first_picture, NULL), g_bytes_get_size (first_picture));
   return res;
 }
 
-/* The first access unit create() gives out when its first start fails and the camera sends
- * `in` once the retry has started it. */
+/* The one access unit create() gives out when the camera sends `old`, if any, and then `in` as
+ * soon as it has started. */
+static GBytes *
+first_out (GBytes * old, GBytes * in)
+{
+  GstBuffer *buf = NULL;
+  leftover = old;
+  first_picture = in;
+  GstFlowReturn flow = GST_PUSH_SRC_GET_CLASS (src)->create (GST_PUSH_SRC (src), &buf);
+  leftover = first_picture = NULL;
+  fail_unless (flow == GST_FLOW_OK && !start_fails, "%s", gst_flow_get_name (flow));
+  return take_bytes (buf);
+}
+
+/* The same when the first start fails and the retry starts the camera. */
 static GBytes *
 retried_start (GBytes * in)
 {
-  GstBuffer *buf = NULL;
   start_fails = TRUE;
-  first_picture = in;
-  GstFlowReturn flow = GST_PUSH_SRC_GET_CLASS (src)->create (GST_PUSH_SRC (src), &buf);
-  first_picture = NULL;
-  fail_unless (flow == GST_FLOW_OK && !start_fails, "%s", gst_flow_get_name (flow));
-  return take_bytes (buf);
+  return first_out (NULL, in);
 }
 
 static void
@@ -1138,11 +1172,131 @@ GST_START_TEST (test_session_builtin_retry)
   expect_front (first, idr, sets);
   fail_unless (warnings == 1, "%u warnings after the retry", warnings);
   klass->stop (src);
+  /* Plugged in again, so nothing waits for its restart at the new size: test_session_resize. */
+  mock_uvc_set_device_descriptor (0, 0x2ca3, 0x0023, "CAM-A", 1, 9);
   mock_uvc_set_camera ("1280x720@200000", 0, 0);
   start (AVC);
   g_autoptr (GBytes) bare = retried_start (idr);
   expect_front (bare, idr, NULL);
   fail_unless (warnings == 3, "%u warnings after the retry without an entry", warnings);
+}
+GST_END_TEST;
+
+/* Opens the Pocket 3 at `width` x `height`, where it sends its own sets, and gives out that
+ * first access unit. */
+static GBytes *
+open_pocket3 (gint width, gint height)
+{
+  GBytes *au = pocket3_au (width, height, 30);
+  pocket3 (width, height, INTERVAL_30);
+  start (AVC);
+  g_autoptr (GBytes) first = first_out (NULL, au);
+  expect_front (first, au, NULL);
+  return au;
+}
+
+/* What the Pocket 3 can send first after a size change: an IDR and a P picture of the old one,
+ * without sets. */
+static GBytes *
+leftover_of (GBytes * au)
+{
+  g_autoptr (GBytes) idr = idr_of (au);
+  g_autoptr (GBytes) p = g_bytes_new_static (AVC_P, sizeof AVC_P - 1);
+  return after_sets (idr, p);
+}
+
+/* Pictures of the old size never go out, because they would get the sets of the new one: the
+ * first picture is the camera's own start at the new size, as it came. Opened again at that
+ * size the camera sends no sets, and its first picture does not wait. */
+GST_START_TEST (test_session_resize)
+{
+  g_autoptr (GBytes) small = open_pocket3 (1280, 720);
+  g_autoptr (GBytes) old = leftover_of (small);
+  g_autoptr (GBytes) au = pocket3_au (3840, 2160, 30);
+  g_autoptr (GBytes) sets = sets_of (au);
+  g_autoptr (GBytes) idr = idr_of (au);
+  next_open (3840, 2160);
+  g_autoptr (GBytes) first = first_out (old, au);
+  expect_front (first, au, NULL);
+  CHECK_FRONT (idr, NULL);
+  next_open (3840, 2160);
+  g_autoptr (GBytes) again = first_out (NULL, idr);
+  expect_front (again, idr, sets);
+}
+GST_END_TEST;
+
+/* From 4K to 720p the Pocket 3 can send one 1080p picture in between, with its own 1080p sets.
+ * Neither that picture nor its sets go out. */
+GST_START_TEST (test_session_resize_between)
+{
+  g_autoptr (GBytes) large = open_pocket3 (3840, 2160);
+  g_autoptr (GBytes) between = pocket3_au (1920, 1080, 30);
+  g_autoptr (GBytes) au = pocket3_au (1280, 720, 30);
+  next_open (1280, 720);
+  g_autoptr (GBytes) first = first_out (between, au);
+  expect_front (first, au, NULL);
+}
+GST_END_TEST;
+
+/* A camera that never sends its own sets waits 1.2 s at most. Then the next IDR goes out with
+ * the built-in ones, as it does without a size change. */
+GST_START_TEST (test_session_resize_bound)
+{
+  const gint64 limit = 1200 * G_TIME_SPAN_MILLISECOND;
+  g_autoptr (GBytes) small = open_pocket3 (1280, 720);
+  g_autoptr (GBytes) old = leftover_of (small);
+  g_autoptr (GBytes) au = pocket3_au (3840, 2160, 30);
+  g_autoptr (GBytes) sets = sets_of (au);
+  g_autoptr (GBytes) idr = idr_of (au);
+  next_open (3840, 2160);
+  hold_ends = TRUE;
+  g_autoptr (GBytes) first = first_out (old, idr);
+  hold_ends = FALSE;
+  expect_front (first, idr, sets);
+  next_open (1280, 720);
+  gint64 before = g_get_monotonic_time ();
+  g_autoptr (GBytes) back = first_out (NULL, small);
+  fail_unless (self->resize_deadline >= before + limit &&
+      self->resize_deadline <= g_get_monotonic_time () + limit, "another limit");
+}
+GST_END_TEST;
+
+/* A first start that fails does not count as the camera's last size: the retry still waits. */
+GST_START_TEST (test_session_resize_retry)
+{
+  g_autoptr (GBytes) small = open_pocket3 (1280, 720);
+  g_autoptr (GBytes) old = leftover_of (small);
+  g_autoptr (GBytes) au = pocket3_au (3840, 2160, 30);
+  next_open (3840, 2160);
+  klass->stop (src);
+  g_object_set (self, "max-payload", 32768u, NULL);
+  start (AVC);
+  start_fails = TRUE;
+  g_autoptr (GBytes) first = first_out (old, au);
+  expect_front (first, au, NULL);
+}
+GST_END_TEST;
+
+/* Nothing waits on a camera that is not known to restart, nor on a Pocket 3 whose last size is
+ * not known because it was plugged in again: the first IDR goes out with the built-in sets. */
+GST_START_TEST (test_session_resize_other)
+{
+  g_autoptr (GBytes) au = pocket3_au (1920, 1080, 30);
+  g_autoptr (GBytes) sets = sets_of (au);
+  g_autoptr (GBytes) idr = idr_of (au);
+  geometry (1280, 720, INTERVAL_30);
+  start (AVC);
+  g_autoptr (GBytes) small = first_out (NULL, idr);
+  expect_front (small, idr, NULL);
+  next_open (1920, 1080);
+  g_autoptr (GBytes) other = first_out (NULL, idr);
+  expect_front (other, idr, sets);
+  klass->stop (src);
+  g_bytes_unref (open_pocket3 (1280, 720));
+  mock_uvc_set_device_descriptor (0, 0x2ca3, 0x0023, "CAM-A", 1, 9);
+  next_open (1920, 1080);
+  g_autoptr (GBytes) replugged = first_out (NULL, idr);
+  expect_front (replugged, idr, sets);
 }
 GST_END_TEST;
 
@@ -1179,6 +1333,11 @@ cache_session_suite (void)
   tcase_add_test (tc, test_session_builtin_rate);
   tcase_add_test (tc, test_session_builtin_answer);
   tcase_add_test (tc, test_session_builtin_retry);
+  tcase_add_test (tc, test_session_resize);
+  tcase_add_test (tc, test_session_resize_between);
+  tcase_add_test (tc, test_session_resize_bound);
+  tcase_add_test (tc, test_session_resize_retry);
+  tcase_add_test (tc, test_session_resize_other);
   suite_add_tcase (suite, tc);
   return suite;
 }

@@ -45,8 +45,16 @@ G_BEGIN_DECLS
  *                       too low only costs resolution while a cap set too high
  *                       costs the whole stream. Negotiation drops every
  *                       advertised rate above it. See quirks.c for the per-row
- *                       evidence and the bar for moving the number. */
+ *                       evidence and the bar for moving the number.
+ *
+ *   QUIRK_RESTARTS_ON_RESIZE  Opened at another picture size, the device restarts
+ *                       its encoder and sends its own SPS and PPS with the first
+ *                       IDR of the new size, but can first send pictures left over
+ *                       from the old one. The source holds those back, for a
+ *                       limited time. Only for a camera seen to send its sets on
+ *                       every such restart: any other one would just start late. */
 #define QUIRK_MAX_PIXEL_RATE (1u << 1)
+#define QUIRK_RESTARTS_ON_RESIZE (1u << 2)
 
 /* An H.264 SPS and PPS for one picture size and frame rate, each behind a four-byte
  * start code, byte for byte as a camera sends them. The rate is the reduced fraction
@@ -122,6 +130,10 @@ const uvc_quirk_header_t *quirks_builtin_header_in(const uvc_quirk_entry_t *tabl
 const uvc_quirk_header_t *uvc_quirks_builtin_header(guint16 vid, guint16 pid,
                                                     gint width, gint height,
                                                     gint rate_num, gint rate_den);
+
+/* The headers of the camera's own row, one per mode, and how many there are. NULL without. */
+G_GNUC_INTERNAL
+const uvc_quirk_header_t *uvc_quirks_own_headers(guint16 vid, guint16 pid, gsize *count);
 
 /* Does any camera in the table rule out these fixed caps? */
 G_GNUC_INTERNAL

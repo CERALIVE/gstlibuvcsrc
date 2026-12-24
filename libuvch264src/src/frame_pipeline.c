@@ -1,6 +1,7 @@
 #include <string.h>
 #include "gstlibuvch264src_internal.h"
 #include "frame_pipeline.h"
+#include "quirks.h"
 #include "spspps_cache.h"
 
 nal_unit_type_t convert_unit_type(enum uvc_frame_format format, int type) {
@@ -526,6 +527,23 @@ static gboolean update_is_saved(GstLibuvcH264Src *self, const GstLibuvcHeaderUpd
     return TRUE;
 }
 
+/* TRUE for an IDR that the camera made at its last picture size: until the deadline that is
+ * any without the camera's own header, or with one that it sends at another size. */
+static gboolean is_leftover(GstLibuvcH264Src *self, GstLibuvcHeaderUpdate *update) {
+    if (self->had_idr || g_get_monotonic_time() >= self->resize_deadline) return FALSE;
+
+    const GstLibuvcHeader *sps = find_set(update, UNIT_SPS);
+    if (!sps) return TRUE;
+    gsize count;
+    const uvc_quirk_header_t *own = uvc_quirks_own_headers(self->negotiated_vid,
+                                                           self->negotiated_pid, &count);
+    for (gsize i = 0; i < count; i++)
+        if ((own[i].width != self->negotiated_width || own[i].height != self->negotiated_height) &&
+            same_set(own[i].sps, own[i].sps_length, sps->bytes, sps->len))
+            return TRUE;
+    return FALSE;
+}
+
 typedef enum {
     SETS_NONE,
     SETS_REPEATED,  /* the saved ones again, without an IDR: owed to the next IDR */
@@ -897,6 +915,14 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
             payload_len += unit->len;
         }
         gboolean has_slice = slice < end;
+
+        /* Not a keyframe of this stream, so the gate below stays shut and its sets go too. */
+        if (has_idr && is_leftover(self, &stage.update)) {
+            GST_INFO_OBJECT(self, "Dropped a keyframe of the camera's last picture size");
+            has_idr = FALSE;
+            clear_header_update(&stage.update);
+            g_byte_array_set_size(stage.wire, 0);
+        }
 
         /* Drop everything ahead of the first keyframe so downstream never sees an
            undecodable leading fragment, and drop an AU that carried nothing but

@@ -298,9 +298,16 @@ static const uvc_quirk_header_t g_every_camera_headers[] = {
  * INVALID_MODE retry across every transition class and recorded G1 with zero
  * failures, so negotiate() now applies that retry to every device. No row flag
  * is needed; successful first probes still stop after one attempt.
+ *
+ * QUIRK_RESTARTS_ON_RESIZE: in the raw captures of 2026-12-21, 14 of 26 opens at another
+ * size began with 1 to 11 pictures of a different one. From 4K to 720p that can be a 1080p
+ * picture under the camera's own 1080p sets. All 26 then got the new size's sets from the
+ * camera, 1.16 s after the start at the latest. Behind the new size's header the leftovers
+ * made the ROCK's decoder time out and reset: after 13 of 21 size changes on 2026-12-23, and
+ * after none of 46 opens at the same size.
  * --------------------------------------------------------------------------- */
 static const uvc_quirk_entry_t g_uvc_quirk_table[] = {
-    { 0x2ca3, 0x0023, QUIRK_MAX_PIXEL_RATE, 248832000u,
+    { 0x2ca3, 0x0023, QUIRK_MAX_PIXEL_RATE | QUIRK_RESTARTS_ON_RESIZE, 248832000u,
       g_pocket3_headers, G_N_ELEMENTS(g_pocket3_headers) },
 };
 
@@ -382,6 +389,14 @@ const uvc_quirk_header_t *uvc_quirks_builtin_header(guint16 vid, guint16 pid,
     gsize n = 0;
     const uvc_quirk_entry_t *table = quirks_active_table(&n);
     return quirks_builtin_header_in(table, n, vid, pid, width, height, rate_num, rate_den);
+}
+
+const uvc_quirk_header_t *uvc_quirks_own_headers(guint16 vid, guint16 pid, gsize *count) {
+    gsize n = 0;
+    const uvc_quirk_entry_t *table = quirks_active_table(&n);
+    const uvc_quirk_entry_t *row = quirks_find_row(table, n, vid, pid);
+    *count = row != NULL ? row->h264_header_count : 0;
+    return row != NULL ? row->h264_headers : NULL;
 }
 
 /* The integer rate a caps fraction represents, rounded UP. A non-integral rate

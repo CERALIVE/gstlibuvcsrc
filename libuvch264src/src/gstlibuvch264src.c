@@ -43,6 +43,11 @@ enum {
  * pop timeouts with no frame. */
 #define DISCONNECT_TIMEOUT_COUNT 5
 
+/* How long pictures of the camera's last size are held back after a start at another one. On
+ * the ROCK every decoder reset after a size change began within 1.17 s of the open. More would
+ * eat into the 2 s in which the engine wants a picture from a camera it checks. */
+#define RESIZE_HOLD_MS 1200
+
 /* Opt-in in-element reconnect: bounded exponential backoff 1,2,4,8,16 s. */
 #define RECONNECT_MAX_RETRIES 5
 /* Frames a port-reset recovery must deliver before the one-shot re-arms
@@ -2307,10 +2312,39 @@ gboolean gst_libuvc_h264_src_reset_silent_device(GstLibuvcH264Src *self) {
   return TRUE;
 }
 
-/* With the notice, frame_callback() hands create() a lost stream at once. */
+/* Note the picture size a camera starts at and return the one before, 0 if unknown. Kept for
+ * the process, because the engine makes a new element for every open. The key is the USB
+ * address, so a camera that was plugged in again counts as unknown. */
+static guint swap_last_size(guint camera, guint size) {
+  static GMutex lock;
+  static GHashTable *sizes;
+
+  g_mutex_lock(&lock);
+  if (!sizes)
+    sizes = g_hash_table_new(NULL, NULL);
+  guint last = GPOINTER_TO_UINT(g_hash_table_lookup(sizes, GUINT_TO_POINTER(camera)));
+  g_hash_table_insert(sizes, GUINT_TO_POINTER(camera), GUINT_TO_POINTER(size));
+  g_mutex_unlock(&lock);
+  return last;
+}
+
+/* With the notice, frame_callback() hands create() a lost stream at once. A camera that
+ * restarts for another picture size gets the deadline for that before its first picture. */
 static uvc_error_t gst_libuvc_h264_src_start_once(GstLibuvcH264Src *self) {
-  return uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl, frame_callback, self,
-                             UVC_STREAM_NOTIFY_LOSS);
+  const gboolean restarts = (uvc_quirks_lookup(self->negotiated_vid, self->negotiated_pid) &
+                             QUIRK_RESTARTS_ON_RESIZE) != 0;
+  const guint camera = (guint) uvc_get_bus_number(self->uvc_dev) << 8 |
+                       uvc_get_device_address(self->uvc_dev);
+  const guint size = (guint) self->negotiated_width << 16 | (guint) self->negotiated_height;
+  const guint last = restarts ? swap_last_size(camera, size) : 0;
+
+  self->resize_deadline = last && last != size
+      ? g_get_monotonic_time() + RESIZE_HOLD_MS * G_TIME_SPAN_MILLISECOND : 0;
+  uvc_error_t res = uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl, frame_callback, self,
+                                        UVC_STREAM_NOTIFY_LOSS);
+  if (res < 0 && restarts)
+    swap_last_size(camera, last);  /* it never ran at the new one */
+  return res;
 }
 
 /* A camera can accept the hint but fail to start on this link. Give each

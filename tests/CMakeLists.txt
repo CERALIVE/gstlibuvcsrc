@@ -1078,7 +1078,8 @@ foreach(scenario avc hevc codec selector geometry reopen restart reload setter b
                  builtin_2160 builtin_1080 builtin_unmatched builtin_other builtin_live
                  builtin_nocache builtin_file builtin_modes builtin_rate builtin_answer
                  builtin_retry builtin_shared builtin_no_rate builtin_shared_live
-                 builtin_no_rate_reopen builtin_no_rate_change)
+                 builtin_no_rate_reopen builtin_no_rate_change resize resize_between
+                 resize_bound resize_retry resize_other)
   list(APPEND _session_cases "cache_session_${scenario}:test_session_${scenario}")
 endforeach()
 add_gstcheck_multicase_test(test_cache_session
@@ -1163,10 +1164,10 @@ add_gstcheck_multicase_test(test_nal_scan
 # NAL parser unit tests (Task 15). Pure C against the real parser in
 # frame_pipeline.c: no UVC device or mock feeder. The TU
 # is linked whole, so frame_callback()'s only element-internal references (the
-# debug category and store_spspps) are satisfied by stubs in test_nal_parse.c;
-# the parser functions under test touch neither. Twelve argv-selected suites; the
-# ASAN variant is the teeth for the bounds suite (over-read on truncated /
-# oversized / merged NAL buffers).
+# debug category, store_spspps and the camera's own headers) are satisfied by stubs
+# in test_nal_parse.c; the parser functions under test touch none of them. Twelve
+# argv-selected suites; the ASAN variant is the teeth for the bounds suite
+# (over-read on truncated / oversized / merged NAL buffers).
 # -----------------------------------------------------------------------------
 function(add_nal_parse_variant variant sanitizer)
   if(variant STREQUAL "")
@@ -1262,6 +1263,7 @@ if(ENABLE_FUZZERS)
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fuzz_nal.c
             ${CMAKE_SOURCE_DIR}/libuvch264src/src/frame_pipeline.c
             ${CMAKE_SOURCE_DIR}/libuvch264src/src/frame_pipeline.h
+            ${CMAKE_SOURCE_DIR}/libuvch264src/src/quirks.h
             ${CMAKE_SOURCE_DIR}/libuvch264src/src/spspps_cache.h
     COMMENT "Building libFuzzer NAL harness (clang -fsanitize=fuzzer,address)"
     VERBATIM)
