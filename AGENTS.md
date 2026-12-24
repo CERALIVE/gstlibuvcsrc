@@ -45,7 +45,7 @@ Keep all five `cache_load_` cases in both inventories.
 Keep all forty-six `live_headers_` cases in both inventories.
 Keep all sixteen `stream_control_` cases in both inventories.
 Keep `reconnect_toggle_tsan` free of `create()` suppressions.
-Keep all twenty-two `recovery_budget_` cases in both inventories.
+Keep all twenty-three `recovery_budget_` cases in both inventories.
 Keep all fifty-two `frame_rate_` cases in both inventories.
 Keep the fifteen control socket ownership cases, each with its ASan and TSan twin, in both.
 Keep the nineteen `ptz_` handle, write, answer and shutdown cases, each with its TSan twin, in both.
@@ -102,7 +102,7 @@ See the build contract for staging and pinned dependency commands.
 - Keep pinned libuvc, not system libuvc; update only the selected dependency pin with provenance and validation.
 - Preserve one GstBuffer per access unit, `alignment=au`, IDR-gated insertion of saved parameter sets and AUD-first ordering.
 - `uvc_close()` owns the single libusb close; never call `force_usb_release()` before it.
-- Recovery requires a delivered frame and context refresh; NOT_FOUND means re-enumeration; never re-arm reset on the first recovery frame.
+- Recovery requires a delivered frame and context refresh; NOT_FOUND means re-enumeration or an unplug, and an exact `bus:` address missing from a readable list ends the wait; never re-arm reset on the first recovery frame.
 - Keep readiness polling bounded, not a fixed settle delay; teardown can exceed the retry-loop budget.
 - Control sockets stay opt-in, per-instance and private; never use a world-accessible fallback.
 - Keep quirk knowledge table-driven and filtering shared by negotiate/deliverable APIs; unknown caps are NULL, not EMPTY.

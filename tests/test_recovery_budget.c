@@ -2,6 +2,7 @@
  * Time is a counter here: only waits and slowed camera calls move it. */
 #include <string.h>
 #include <gst/check/gstcheck.h>
+#include <libusb-1.0/libusb.h>
 
 #undef GST_CAT_DEFAULT
 #include "frame_pipeline.h"
@@ -34,6 +35,8 @@ static gint waits, stop_at;     /* stop_at interrupts that wait */
 static gint nonpictures;        /* units the recovery search actually rejected */
 static gboolean resume, armed;  /* the interruption is already over; slow applies */
 static gint calls[CALLS], late, resets, starts;
+static gint reset_answer;       /* what libusb says about the port reset */
+static gint then_listed;        /* how many cameras a wait leaves listed, 0 for no change */
 static Slow slow;
 static Feed feed[4];
 static void (*camera)(void);    /* plans the feed of every reopened session */
@@ -67,6 +70,8 @@ gboolean __wrap_g_cond_wait_until(GCond *cond, GMutex *mutex, gint64 until) {
   g_mutex_unlock(mutex);
   gboolean woken = interrupted();
   g_mutex_lock(mutex);
+  if (then_listed)
+    mock_uvc_set_device_count(then_listed);
   if (!woken)
     now = until;
   return woken;
@@ -156,6 +161,7 @@ static uvc_error_t call(Call which) {
   }
 CAMERA_CALL(LIST, uvc_find_devices, (uvc_context_t *c, uvc_device_t ***list, int v, int p,
     const char *s), (c, list, v, p, s))
+CAMERA_CALL(LIST, uvc_get_device_list, (uvc_context_t *c, uvc_device_t ***list), (c, list))
 CAMERA_CALL(OPEN, uvc_open, (uvc_device_t *d, uvc_device_handle_t **h), (d, h))
 CAMERA_CALL(FORMAT, uvc_get_stream_ctrl_format_size, (uvc_device_handle_t *h,
     uvc_stream_ctrl_t *c, enum uvc_frame_format f, int x, int y, int r), (h, c, f, x, y, r))
@@ -178,7 +184,7 @@ static gint reset_port(GstLibuvcH264Src *s) {
   deadline = now + budget * MS;
   resets++;
   arm();
-  return 0;
+  return reset_answer;
 }
 
 /* Only the first reopen delivers anything: as many pictures as kind says. */
@@ -194,8 +200,9 @@ static void setup(void) {
   deadline = stopped = each_call = lag = each_look = 0;
   flush_on = -1;
   nonpictures = 0;
-  waits = stop_at = late = resets = starts = kind = looks = 0;
+  waits = stop_at = late = resets = starts = kind = looks = then_listed = 0;
   resume = armed = FALSE;
+  reset_answer = LIBUSB_SUCCESS;
   slow = (Slow) {0};
   delays = g_string_new(NULL);
   out = g_string_new(NULL);
@@ -630,6 +637,52 @@ GST_START_TEST(test_recovery_budget_lookup) {
 }
 GST_END_TEST;
 
+/* libusb answers a reset of an unplugged camera as it does one that re-enumerated the
+ * camera. An exact address that left the list, at once or while it would not open, ends
+ * the recovery there and opens no other camera. One that is still listed, a list that
+ * could not be read, or a selector that a new address can match is no proof of an unplug:
+ * that camera keeps its budget. */
+static const struct {
+  const gchar *index;
+  Slow slow;
+  gint listed, then; /* cameras after the loss and after a wait; the lost one is the second */
+  gint64 took;
+  gint opens;
+  gboolean back;
+} lost[] = {
+  {"bus:1:8", {0}, 1, 1, 0, 0, FALSE},
+  {"bus:1:8", {OPEN, 1, UVC_ERROR_NO_DEVICE}, 2, 1, 525 * MS, 1, FALSE},
+  {"bus:1:8", {OPEN, 1, UVC_ERROR_NO_DEVICE}, 2, 2, 535 * MS, 2, TRUE},
+  {"bus:1:8", {LIST, 1, UVC_ERROR_IO}, 2, 2, 535 * MS, 1, TRUE},
+  {"serial:camera", {0}, 1, 2, 35 * MS, 1, TRUE},
+};
+
+GST_START_TEST(test_recovery_budget_unplug) {
+  mock_uvc_set_device_count(2);
+  mock_uvc_set_device_descriptor(0, 1, 2, "other", 1, 7);
+  mock_uvc_set_device_descriptor(1, 1, 2, "camera", 1, 8);
+  g_object_set(self, "index", lost[__i__].index, NULL);
+  kind = 1;
+  play(FALSE, FALSE, then_silent);
+  reset_answer = LIBUSB_ERROR_NOT_FOUND;
+  slow = lost[__i__].slow;
+  mock_uvc_set_device_count(lost[__i__].listed);
+  then_listed = lost[__i__].then;
+  gint64 began = now;
+  frame_callback(NULL, self);
+  if (lost[__i__].back) {
+    fail_unless_equals_int(capture(1), GST_FLOW_OK);
+  } else {
+    gives_up();
+  }
+  fail_unless_equals_int64(now - began, lost[__i__].took);
+  fail_unless_equals_int(calls[OPEN], lost[__i__].opens);
+  fail_unless_equals_int(mock_uvc_opened_device_index(), 1);
+  fail_unless_equals_string(out->str, lost[__i__].back ? "PP" : "P");
+  fail_unless_equals_int(resets, 1);
+}
+GST_END_TEST;
+
 /* Time passes between looking at the clock and waiting. No wait, for the camera or
  * for it to open, may be planned past the end because of that. */
 GST_START_TEST(test_recovery_budget_wait) {
@@ -813,6 +866,7 @@ static Suite *recovery_budget_suite(void) {
   tcase_add_loop_test(tc, test_recovery_budget_credit, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_late, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_lookup, 0, 7);
+  tcase_add_loop_test(tc, test_recovery_budget_unplug, 0, G_N_ELEMENTS(lost));
   tcase_add_loop_test(tc, test_recovery_budget_wait, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_resumed, 0, 2);
   tcase_add_test(tc, test_recovery_budget_reset_noise);
