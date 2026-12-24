@@ -61,6 +61,18 @@ would become part of the next set's start code. What goes out with the update it
 | Anything else, such as one PPS, two different PPS, or an update without an IDR | The usable sets as the camera sent them, also if it is not an IDR | Unchanged, and no longer inserted until the first row applies or a stream starts |
 | Nothing | The saved sets before the first IDR | Unchanged |
 
+One rule comes first. A camera whose quirk row has `QUIRK_RESTARTS_ON_RESIZE` restarts its
+encoder at another picture size, but can still send pictures of the old one. If it last
+started at another size in this process, an IDR does not open the gate until it brings an SPS
+that the row does not list for another size. Until then the IDR is dropped with its sets, and
+the gate drops the pictures behind it. After `RESIZE_HOLD_MS`, counted from the start, the
+table applies to any IDR again, so a camera that sends no sets is late but never stuck. The
+last size is kept per USB address and only for these cameras. A start that fails does not
+count. The deadline only decides about an IDR without the camera's sets: a restart that comes
+later still opens the gate. So the first picture after such a start is the camera's restart,
+which took up to 1.16 s in the captures; a consumer that gives a camera less time to deliver
+can give up on it. The `cache_session_resize*` cases check these rules.
+
 Saved, default and new sets are never combined into one update. A refused set does not
 stop the picture or the other sets. A set split off into an earlier delivery is kept, but
 of several different ones of one type just the latest is. Within one delivery all of them

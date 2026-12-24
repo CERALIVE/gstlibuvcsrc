@@ -177,6 +177,10 @@ struct _GstLibuvcH264Src {
    * start(); only touched on the feeder thread. */
   guint64 frame_offset;
   gboolean had_idr;
+  /* Monotonic time until which the first IDR has to bring the camera's own header: the
+   * camera last ran at another picture size and can still send pictures of that. 0 if it
+   * did not. Set before each start, then only read by the feeder. */
+  gint64 resize_deadline;
   gboolean send_sps_pps;
   /* Kept from one delivery to the next. Guarded by GST_OBJECT_LOCK, because a flush drops
    * it while the feeder runs. */

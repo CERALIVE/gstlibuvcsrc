@@ -496,6 +496,15 @@ states 30 fps to anything that reads it instead of the caps, such as a file repl
 Headers the camera sends always win: they go out as sent and replace the built-in ones
 for the session and in the saved file.
 
+After a change of resolution the Pocket 3 can first send a few pictures of the old one, and
+from 4K to 720p a 1080p picture with its own 1080p header. A decoder given the new
+resolution's header with such pictures shows garbage, and the RK3588 hardware decoder
+resets. So when a Pocket 3 starts at another resolution than it last did in the same
+process, the source drops those pictures and begins with the first one that has the camera's
+own header for the new resolution. If none comes within 1.2 seconds, the next IDR goes out
+with the built-in header as usual. A start at the same resolution does not wait. Neither does
+any other camera.
+
 Limits:
 
 - The Pocket 3 entries hold for firmware 01.06.10.04 on the one camera measured. A
@@ -510,6 +519,10 @@ Limits:
 - Saved and live headers stay keyed by resolution, not rate. After a rate change at the
   same resolution, headers the camera sent at the old rate stay in front until it sends
   new ones; the Pocket 3 does on every rate change.
+- The first start in a process, and the first after the Pocket 3 is plugged in again, does not
+  know the last resolution and does not wait, so a few pictures of another one can still come
+  first. A firmware that sends another 1080p header can still get that one picture through
+  between 4K and 720p.
 - A header cannot repair pictures the camera itself sends wrong. After a fast same-mode
   reopen the Pocket 3 can first send a short burst of stale pictures, and after a replug
   or power cycle data that is not video. Both are separate follow-ups.

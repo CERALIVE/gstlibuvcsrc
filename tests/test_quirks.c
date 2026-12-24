@@ -453,8 +453,8 @@ GST_START_TEST (test_quirks_osmo_row_healthy_probe_once_and_still_caps)
 
   uvc_quirk_limits_t limits;
   uvc_quirks_limits (OSMO_VID, OSMO_PID, &limits);
-  fail_unless (limits.flags == QUIRK_MAX_PIXEL_RATE,
-      "the shipped %04x:%04x row must carry only the pixel-rate cap",
+  fail_unless (limits.flags == (QUIRK_MAX_PIXEL_RATE | QUIRK_RESTARTS_ON_RESIZE),
+      "the shipped %04x:%04x row must carry only the pixel-rate cap and the restart",
       OSMO_VID, OSMO_PID);
 
   GstElement *pipeline = build_pipeline ();

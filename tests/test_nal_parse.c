@@ -5,9 +5,9 @@
  * directly against crafted byte buffers - no UVC device or mock feeder.
  * main initializes GStreamer for debug logging. frame_pipeline.c also defines
  * frame_callback(), whose only element-internal references are the debug
- * category and store_spspps(); both
- * are stubbed below so the parser TU links standalone (the parser functions
- * under test touch neither). Examples of argv-selected suites:
+ * category, store_spspps() and the camera's own headers. They are stubbed
+ * below so the parser TU links standalone (the parser functions under test
+ * touch none of them). Examples of argv-selected suites:
  *
  *   multislice  >10 slice NALs in one frame are ALL parsed, none dropped (L2)
  *   startcode   3-byte (00 00 01) and offset-shifted frames parse (L3)
@@ -25,6 +25,7 @@
 #include <libuvc/libuvc.h>
 
 #include "frame_pipeline.h"
+#include "quirks.h"
 #include "spspps_cache.h"
 
 /* frame_pipeline.c pulls these in through frame_callback(), which this test
@@ -33,6 +34,9 @@
 GST_DEBUG_CATEGORY(gst_libuvc_h264_src_debug);
 void spspps_key_snapshot(GstLibuvcH264Src *self, spspps_key_t *key) { (void)self; (void)key; }
 void store_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) { (void)self; (void)key; }
+const uvc_quirk_header_t *uvc_quirks_own_headers(guint16 vid, guint16 pid, gsize *count) {
+    (void)vid; (void)pid; *count = 0; return NULL;
+}
 
 static int g_failures;
 

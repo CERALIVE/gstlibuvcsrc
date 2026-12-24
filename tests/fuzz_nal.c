@@ -13,9 +13,9 @@
  * buffer; ASan is the oracle, and the exact-size input copy is its teeth.
  *
  * frame_pipeline.c pulls in frame_callback(), whose only element-internal
- * references (the debug category and the SPS/PPS store) are stubbed here exactly
- * as tests/test_nal_parse.c does, so the parser TU links standalone without the
- * GObject element or the SPS/PPS cache TU.
+ * references (the debug category, the SPS/PPS store and the quirk table) are
+ * stubbed here exactly as tests/test_nal_parse.c does, so the parser TU links
+ * standalone without the GObject element or the SPS/PPS cache TU.
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -24,11 +24,15 @@
 #include <libuvc/libuvc.h>
 
 #include "frame_pipeline.h"
+#include "quirks.h"
 #include "spspps_cache.h"
 
 GST_DEBUG_CATEGORY(gst_libuvc_h264_src_debug);
 void spspps_key_snapshot(GstLibuvcH264Src *self, spspps_key_t *key) { (void) self; (void) key; }
 void store_spspps(GstLibuvcH264Src *self, const spspps_key_t *key) { (void) self; (void) key; }
+const uvc_quirk_header_t *uvc_quirks_own_headers(guint16 vid, guint16 pid, gsize *count) {
+    (void) vid; (void) pid; *count = 0; return NULL;
+}
 
 static void run_one_format(enum uvc_frame_format fmt, unsigned char *buf, gsize len)
 {
