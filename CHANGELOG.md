@@ -11,13 +11,14 @@ Changes on main since v2026.9.0.
 - Better picture timing, especially for H.265.
 - When the library reports a lost stream, recovery now starts at once instead of after 5 seconds without a picture.
 - If the optional `max-payload` setting stops a camera from streaming, it is now also retried without it after a reconnect or port reset, not only at first start.
+- A camera refused before streaming starts now says why (unplugged, busy, no permission, out of memory, unsupported mode).
 - A camera without pan, tilt and zoom support no longer crashes the plugin.
 - A pan, tilt or zoom move that sends no data is now reported as failed.
 - The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy.
 - With the new libuvc, a picture larger than the camera's stated limit is dropped instead of cut short. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - The LGPL-2.1 license text is included in the repository.
 
-Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size and unplug changes above have not been tested on a board. Other cameras, modes and boards are untested.
+Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size change was tried on this board with the previous libuvc, not yet with the new one. The change that reports an unplug at once has not been tested on a board. With the new libuvc, other cameras, modes and boards are untested.
 
 ## v2026.9.0 (2026-09-16)
 
