@@ -346,12 +346,14 @@ the bus to begin with.
 
 ## 3. Fork-Backport Provenance Table
 
-### libuvc 0.0.10 candidate: no camera qualified yet
+### libuvc 0.0.10 candidate: one camera mode checked
 
 The build pins fork commit `01bb4afc9ebf6a4345654549293b551320601822`, which includes
 upstream v0.0.10. The matrix in §1 and the measurements in §2 were made with older
-commits and do not carry over. Until a board session has run each camera, treat its
-row as unqualified for this pin. Check these on every camera:
+commits and do not carry over. Only the DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps,
+has had a short check with this pin. The [fork ADR](libuvc-fork-adr.md) lists what passed
+and what was not run. Treat every other row and mode as unqualified. Check these on
+every camera:
 
 | What changed | What to look at |
 |---|---|

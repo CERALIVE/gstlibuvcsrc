@@ -54,7 +54,8 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of HEAD.
 - **Supersedes:** `e6620fa0ba59caa74c21aa180eab0b2b21adaf2b` (PR #19), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
-- **Hardware:** no camera is qualified with this commit yet. That needs a board session.
+- **Hardware:** one camera in one mode passed a short check on one board. See "Board check"
+  below. No other camera, mode or board is qualified with this commit.
 
 **Why this pin moved.** It brings in upstream v0.0.10 and the fork's PRs #20 to #34.
 What matters to the plugin:
@@ -86,6 +87,42 @@ What matters to the plugin:
   selected streaming interface. Before, an empty request block sent it to interface 0.
 
 The fork's `CHANGELOG.ceralive.md` has the full list.
+
+**Board check, 2026-12-24.** A DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps, on a
+ROCK 5B+. Each check was tried once with each package:
+
+- **Original:** the package that was on the board, with fork commit `e6620fa` and a
+  plugin from before plugin PRs #36 and #38.
+- **Candidate:** the package that the checks of plugin PR #37 built with `01bb4af`,
+  before that branch was rebased onto plugin PR #39.
+
+| Check | Original | Candidate |
+|---|---|---|
+| Stream for 10 minutes | Passed, no stalls | Passed, no stalls |
+| Stop and start five times | Passed, two lost-source events | Passed, two lost-source events |
+| Unplug while live | Black picture, stream stayed up | Same |
+| Replug into the same port | **Failed.** The picture stayed black with `device_busy`. Stop then failed too and needed a service restart | Passed. The picture came back |
+| Camera back with the kernel driver after Stop | Not possible after the failed replug | Passed |
+| Negotiated caps and reported pan, tilt and zoom ranges | Recorded | Identical |
+| Switch to an MJPEG webcam, which does not use this plugin, and back | Not run | Passed |
+
+The replug result is one try with each package, and the plugin changed along with
+libuvc. It does not show which change made the difference, or that a replug always works.
+
+The candidate logged `dropped an oversized parameter set` once, the original did not.
+The camera's data was not captured, so the cause is unknown.
+
+**Not run:**
+
+- a second H.264 or H.265 camera (none was available)
+- other resolutions and frame rates, and resolution switches
+- layouts with two cameras
+- the Orange Pi
+- a forced kill of the capture process
+- USB traffic checks
+- the frame rate measured at the receiver
+- the new plugin with the old library
+- the branch after its rebase onto plugin PR #39
 
 **Build requirements.** The fork now needs CMake 3.21 and libusb 1.0.21. Trixie and
 Bookworm have both. The old `CMAKE_POLICY_VERSION_MINIMUM` flag is gone, since the
