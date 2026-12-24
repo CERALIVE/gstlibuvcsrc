@@ -52,17 +52,11 @@ done
 command -v cmake     >/dev/null 2>&1 || die "cmake not found on PATH"
 command -v sha256sum >/dev/null 2>&1 || die "sha256sum not found on PATH"
 
-# Host CMake 4.x removed pre-3.5 policy compat; the vendored libuvc keeps
-# cmake_minimum_required(VERSION 3.1). Forward the compat flag so configure of
-# the vendored dep does not hard-error (matches build-libuvc.sh).
-CMAKE_COMPAT="-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
-
 log "build dir   = ${BUILD_DIR}"
 
 # --- Configure once ---------------------------------------------------------
 log "=== configure ==="
-cmake -B "${BUILD_DIR}" -S "${REPO_ROOT}" \
-	${CMAKE_COMPAT} >/dev/null || die "cmake configure failed"
+cmake -B "${BUILD_DIR}" -S "${REPO_ROOT}" >/dev/null || die "cmake configure failed"
 
 SO_PATH="${BUILD_DIR}/gstreamer-1.0/${SO_NAME}"
 

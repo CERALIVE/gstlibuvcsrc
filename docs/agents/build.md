@@ -44,8 +44,10 @@ The `Dockerfile` pins both the base image and the libuvc source:
 debian:trixie-slim@sha256:d7e12182ce18b85b93007c1dedf31f2d29e01ccf3182cc4017c709b6259bc132
 ```
 
-`scripts/build-libuvc.sh` pins fork commit `e6620fa` on `main`.
-The fork guard also requires its lost-stream notice flag, `UVC_STREAM_NOTIFY_LOSS` (0x02).
+`scripts/build-libuvc.sh` pins fork commit `01bb4af` on `main`, the libuvc 0.0.10 candidate.
+It needs CMake 3.21 and libusb 1.0.21 or newer.
+The fork guard also requires its lost-stream notice flag, `UVC_STREAM_NOTIFY_LOSS` (0x02),
+`uvc_get_spec_version` and version 0.0.10.
 CMake and Meson require `uvc_set_transfer_buffers`,
 `uvc_get_stream_ctrl_format_size_interval` and `UVC_STREAM_NOTIFY_LOSS`.
 Check the loaded library as well.
@@ -64,7 +66,10 @@ and the three `libuvc.so*` entries. Never export a distro `/usr` as the payload.
 `scripts/build-deb.sh` packages that tree with `dpkg-deb`, checks the GLIBC 2.41
 ceiling and the libuvc ELF dependency `libjpeg.so.62`, and declares the Trixie
 runtime dependencies.
-`tests/package-contract.sh` checks the exact payload and old-name compatibility.
+`tests/package-contract.sh` checks the exact payload, old-name compatibility and that
+`libuvc.so` and `libuvc.so.0` both resolve to `libuvc.so.0.0.10`.
+`tests/package-contract-selftest.sh` breaks those links in copies of the package and
+expects the check to refuse them.
 `GST_PLUGIN_DEFINE` names CeraLive and this repository as package/origin: this is
 a diagnostic metadata judgement, with no change to registration or media behavior.
 

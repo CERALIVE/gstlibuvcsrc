@@ -28,6 +28,23 @@ device state and can wedge constrained Rockchip targets with `LIBUSB_ERROR_NO_ME
 or `UVC_ERROR_INVALID_MODE`. The verdict is conditional on Task 12 implementing
 every clause of §5.
 
+### With libuvc 0.0.10 (fork commit `01bb4af`)
+
+The verdict and the contract in §5 stand. The line numbers below are those of the
+library this note was written against. Two things work differently now:
+
+- **The payload check depends on who asks.** When the mode is chosen
+  (`uvc_get_stream_ctrl_format_size()` or its exact interval variant), the starting
+  value comes from the camera's `GET_MAX`. The first call, which the element uses
+  wherever a whole frame rate finds the interval it wants, accepts any payload the
+  camera commits. The exact interval call and `uvc_probe_stream_ctrl()`, which
+  `max-payload` uses, still return `UVC_ERROR_INVALID_MODE` for a payload above the
+  one they were given, unless that one is 0. All three accept a smaller payload.
+  The element itself falls back when the camera commits anything but the hint.
+- **A start that runs out of memory says so.** If the first transfer is refused,
+  `uvc_start_streaming()` returns `UVC_ERROR_NO_MEM` instead of `UVC_ERROR_IO`. With a
+  hint in effect, the element falls back to the camera's own payload in both cases.
+
 ---
 
 ## 1. Current negotiated value source (do not break this)
@@ -59,7 +76,8 @@ control block with what the **device** returned. The host's proposed value in th
 (libuvc does not set the payload itself in the format-size path, so the device's
 preferred/maximum value flows back). `uvc_probe_stream_ctrl` then verifies the
 round-trip with `_uvc_stream_params_negotiated` (`stream.c:597-603`), which
-compares `dwMaxPayloadTransferSize` for equality and re-probes on mismatch.
+compared `dwMaxPayloadTransferSize` for equality and re-probed on mismatch. The fork
+has not required equality since its backport of upstream `047920b`; see above.
 
 **Net:** today the element never touches the payload field. The device is the
 single source of truth. **Any tuning feature must preserve this as the default

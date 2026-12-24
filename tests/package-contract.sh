@@ -18,6 +18,18 @@ expected=$(printf '%s\n' \
   "./usr/lib/$triplet/gstreamer-1.0/libgstlibuvch264src.so" \
   "./usr/lib/$triplet/libuvc.so" \
   "./usr/lib/$triplet/libuvc.so.0" \
-  "./usr/lib/$triplet/libuvc.so.0.0.7" | sort)
+  "./usr/lib/$triplet/libuvc.so.0.0.10" | sort)
 test "$actual" = "$expected" || { echo 'Unexpected payload' >&2; exit 1; }
-printf 'PASS: package identity, compatibility, Trixie dependency and exact payload\n'
+# The names alone would also pass with links that lead nowhere or to another file.
+unpacked=$(mktemp -d)
+trap 'rm -rf "$unpacked"' EXIT
+dpkg-deb -x "$deb" "$unpacked"
+lib="$unpacked/usr/lib/$triplet"
+test ! -L "$lib/libuvc.so.0.0.10" || { echo 'libuvc.so.0.0.10 is a link' >&2; exit 1; }
+for link in libuvc.so.0 libuvc.so; do
+  if ! test -L "$lib/$link" || ! test "$lib/$link" -ef "$lib/libuvc.so.0.0.10"; then
+    echo "$link does not resolve to libuvc.so.0.0.10" >&2
+    exit 1
+  fi
+done
+printf 'PASS: package identity, compatibility, Trixie dependency, exact payload and library links\n'

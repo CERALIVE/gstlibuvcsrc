@@ -385,8 +385,8 @@ GST_START_TEST (test_transfer_buffers_start_streaming_io_error)
 
 GST_END_TEST;
 
-/* A start refused for a known reason must reach the application as that reason. The
- * pinned libuvc calls most of them UVC_ERROR_IO, newer versions name them. */
+/* A start refused for a known reason must reach the application as that reason. libuvc
+ * names it since 0.0.10; before, most of them were UVC_ERROR_IO. */
 GST_START_TEST (test_start_error)
 {
   static const struct
@@ -423,11 +423,11 @@ GST_START_TEST (test_start_error)
   GError *error = NULL;
   gst_message_parse_error (msg, &error, NULL);
   gst_message_unref (msg);
-  fail_unless (g_error_matches (error, GST_RESOURCE_ERROR, cases[i].code),
-      "%s: got %s %d, want code %d: %s", cases[i].name,
-      g_quark_to_string (error->domain), error->code, cases[i].code,
-      error->message);
+  gboolean named = g_error_matches (error, GST_RESOURCE_ERROR, cases[i].code);
+  g_print ("%s: got %s %d: %s\n", cases[i].name,
+      g_quark_to_string (error->domain), error->code, error->message);
   g_error_free (error);
+  fail_unless (named, "%s: want code %d", cases[i].name, cases[i].code);
 }
 
 GST_END_TEST;

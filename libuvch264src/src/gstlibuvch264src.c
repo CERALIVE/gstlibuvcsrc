@@ -706,10 +706,10 @@ static int gst_libuvc_h264_src_probe_stream_ctrl(GstLibuvcH264Src *self,
         GstLibuvcProbePolicy policy, gint64 deadline) {
     int res;
 
-    /* libuvc ignores a failed GET_MAX and then sends what it finds here, which
-     * after a refused hint would be that hint again. From a blank block, a camera
-     * without GET_MAX answers with more payload than it was asked for. libuvc
-     * calls that INVALID_MODE, and the retry starts from the camera's answer. */
+    /* Discard any previous payload hint before negotiating this mode. Both
+     * libuvc helpers clear all but the interface number before each optional
+     * GET_MAX, so a retry never reuses the previous reply. Only the exact
+     * interval helper treats a nonzero GET_MAX payload as a ceiling. */
     *ctrl = (uvc_stream_ctrl_t) {0};
 
     if (policy == PROBE_POLICY_DOUBLE) {

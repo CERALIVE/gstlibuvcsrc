@@ -437,6 +437,10 @@ function(add_ptz_variant suffix sanitizer)
     list(APPEND _ptz_cases
       "ptz_write_${scenario}${suffix}:test_ptz_write:PTZ_CASE=${scenario}")
   endforeach()
+  foreach(scenario min max res cur)
+    list(APPEND _ptz_cases
+      "ptz_empty_zoom_${scenario}${suffix}:test_ptz_empty_zoom:PTZ_CASE=${scenario}")
+  endforeach()
   foreach(scenario start rejoin command)
     list(APPEND _ptz_cases
       "ptz_no_terminal_${scenario}${suffix}:test_ptz_no_terminal:PTZ_CASE=${scenario}")

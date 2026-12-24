@@ -20,7 +20,7 @@ set -euo pipefail
 
 # --- Pinned coordinates — the ONLY place the pin lives ----------------
 FORK_URL="https://github.com/CeraLive/libuvc.git"
-FORK_SHA="e6620fa0ba59caa74c21aa180eab0b2b21adaf2b"      # main: opt-in lost-stream notice for frame callbacks
+FORK_SHA="01bb4afc9ebf6a4345654549293b551320601822"      # main: 0.0.10 candidate, not released
 log() { printf '[build-libuvc] %s\n' "$*"; }
 die() { printf '[build-libuvc] ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -72,11 +72,9 @@ git fetch --depth 1 origin "$FORK_SHA"
 git checkout -q -f FETCH_HEAD
 
 # --- Configure + build + install --------------------------------------------
-# CMAKE_POLICY_VERSION_MINIMUM=3.5: the fork keeps
-# cmake_minimum_required(VERSION 3.1), which CMake 4.x hard-errors on without
-# this. CMAKE_BUILD_TYPE=Release matches the production image's optimisation.
+# The fork needs CMake 3.21 or newer. CMAKE_BUILD_TYPE=Release matches the
+# production image's optimisation.
 cmake . \
-	-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DBUILD_SHARED_LIBS=ON \
 	-DBUILD_EXAMPLE=OFF \

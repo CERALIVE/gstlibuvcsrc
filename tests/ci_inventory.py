@@ -93,7 +93,7 @@ for group, cases in (("occupied", "live prelisten stale file symlink"),
 ptz = [("ptz_" + case, "GST_CHECKS=test_ptz_" + case) for case in
        "rejoin reset unknown_position empty_position short_answer capture_failure shutdown".split()]
 for group, cases in (("race", "stop rejoin"), ("write", "native action socket"),
-                     ("no_terminal", "start rejoin command")):
+                     ("empty_zoom", "min max res cur"), ("no_terminal", "start rejoin command")):
     ptz += [("ptz_" + group + "_" + case, "PTZ_CASE=" + case) for case in cases.split()]
 for case, setting in socket + ptz:
     twins = ("_asan", "_tsan") if case.startswith("socket_") else ("_tsan",)

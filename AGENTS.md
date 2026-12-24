@@ -48,7 +48,7 @@ Keep `reconnect_toggle_tsan` free of `create()` suppressions.
 Keep all twenty-two `recovery_budget_` cases in both inventories.
 Keep all fifty-two `frame_rate_` cases in both inventories.
 Keep the fifteen control socket ownership cases, each with its ASan and TSan twin, in both.
-Keep the fifteen `ptz_` handle, write, answer and shutdown cases, each with its TSan twin, in both.
+Keep the nineteen `ptz_` handle, write, answer and shutdown cases, each with its TSan twin, in both.
 Keep all four `mock_start_error_` cases in both inventories.
 
 ```bash
@@ -68,7 +68,8 @@ Production: Dockerfile builds pinned libuvc, then `meson setup build ./libuvch26
 `meson compile` and `meson install --no-rebuild` from `build/`.
 CI builds amd64/arm64 on Trixie and Bookworm; production packaging is Trixie only:
 `VERSION=0.0.0 ARCH=amd64 bash scripts/build-deb.sh`, then
-`bash tests/package-contract.sh dist/gstreamer1.0-libuvcsrc_0.0.0_amd64.deb`.
+`bash tests/package-contract.sh dist/gstreamer1.0-libuvcsrc_0.0.0_amd64.deb` and
+`bash tests/package-contract-selftest.sh` on the same file.
 See the build contract for staging and pinned dependency commands.
 
 ## WHERE TO LOOK

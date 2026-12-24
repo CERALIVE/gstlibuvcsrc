@@ -14,15 +14,17 @@
 #      to delegate to the script (i.e. NOT carry a second, drift-prone SHA).
 #
 #   2. CAPABILITY PRESENCE: the fork at the pinned SHA is MISSING any of the
-#      five CeraLive capabilities checked here. The CeraLive/libuvc fork
-#      is a HARD DIVERGENCE (ADR: upstream-sync NONE), so this is a
-#      capability-PRESENCE check, NOT an upstream-drift check:
+#      seven capabilities checked here. The fork merges upstream's release tags
+#      and keeps its own changes on top (see the ADR), so this checks what the
+#      pinned commit provides, not how far it is from upstream:
 #        a. UVC_FRAME_FORMAT_H265            in include/  (H.265 format enum)
 #        b. 0x0150                           in src/      (UVC 1.5 bcdUVC case)
 #        c. LIBUVC_AUTO_DETACH_KERNEL_DRIVER in CMakeLists.txt (configurable
 #                                                          auto-detach option)
 #        d. uvc_get_stream_ctrl_format_size_interval in public header and source
 #        e. UVC_STREAM_NOTIFY_LOSS (0x02)    in public header and source
+#        f. uvc_get_spec_version             in public header and source
+#        g. project version 0.0.10           in CMakeLists.txt
 #
 # The fork is PUBLIC (ADR: fork-visibility PUBLIC) — the clone uses NO
 # credentials, deploy keys, or tokens. A failure to clone without auth is itself
@@ -213,9 +215,25 @@ else
 	bad "MISSING capability: UVC_STREAM_NOTIFY_LOSS (0x02) in header or source"
 fi
 
+# 2f. Upstream added this one after v0.0.7, so it shows that the merge is in the pin.
+spec='^[[:space:]]*uint16_t[[:space:]]+uvc_get_spec_version[[:space:]]*\('
+if grep -Eq "$spec" "${WORK}/include/libuvc/libuvc.h" &&
+   grep -Eq "$spec" "${WORK}/src/device.c"; then
+	ok "capability: uvc_get_spec_version in header and source"
+else
+	bad "MISSING capability: uvc_get_spec_version in header or source"
+fi
+
+# 2g. The version names the library file that tests/package-contract.sh expects.
+if grep -Eq '^[[:space:]]*VERSION[[:space:]]+0\.0\.10[[:space:]]*$' "${WORK}/CMakeLists.txt"; then
+	ok "capability: project version 0.0.10 in fork CMakeLists.txt"
+else
+	bad "MISSING capability: project version 0.0.10 not found in fork CMakeLists.txt"
+fi
+
 # --- Summary ----------------------------------------------------------------
 if [ "${fail_count}" -eq 0 ]; then
-	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 5 capabilities) ==="
+	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 7 capabilities) ==="
 	exit 0
 else
 	log "=== SUMMARY: ${fail_count} CHECK(S) FAILED ==="

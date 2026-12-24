@@ -56,6 +56,7 @@ jobs:
         run: |
           bash scripts/build-deb.sh
           bash tests/package-contract.sh "dist/gstreamer1.0-libuvcsrc_${VERSION}_${ARCH}.deb"
+          bash tests/package-contract-selftest.sh "dist/gstreamer1.0-libuvcsrc_${VERSION}_${ARCH}.deb"
 
       - name: Upload checked Trixie package
         if: github.event_name == 'pull_request' && matrix.suite == 'trixie'
@@ -94,7 +95,7 @@ jobs:
       - name: Fork pin integrity + capability presence
         run: bash scripts/check-libuvc-fork.sh
 
-      - name: Reject forks without exact frame intervals or the lost-stream notice
+      - name: Reject a stale ADR and forks that lack a required capability
         run: bash tests/libuvc-pin-contract.sh
 
       - name: Guard Summary
@@ -103,7 +104,7 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           ## 🔒 Fork + source-list guard
 
-          `check-source-list.sh` checks CMake and Meson against sources.txt. `check-libuvc-fork.sh` checks the ADR pin, H.265, UVC 1.5, configurable auto-detach, `uvc_get_stream_ctrl_format_size_interval` and `UVC_STREAM_NOTIFY_LOSS`. The fork fetch uses no credentials.
+          `check-source-list.sh` checks CMake and Meson against sources.txt. `check-libuvc-fork.sh` checks the ADR pin, H.265, UVC 1.5, configurable auto-detach, `uvc_get_stream_ctrl_format_size_interval`, `UVC_STREAM_NOTIFY_LOSS`, `uvc_get_spec_version` and version 0.0.10. The fork fetch uses no credentials.
           EOF
 
   reproducibility:

@@ -19,6 +19,8 @@ A failed pan, tilt or zoom write is a control problem, not a capture problem. Th
 - The socket answers `ERROR: pan/tilt transfer failed` or `ERROR: zoom transfer failed`.
 - The property keeps reading the last position the camera reported or accepted.
 
+A write whose transfer finishes without any of its bytes counts as failed too. libuvc reports that as `UVC_ERROR_IO` since 0.0.10. The pin before it, `e6620fa`, reported success, so the element answered `OK` and kept the requested position although the camera had not taken it.
+
 A failure of the capture itself (opening, negotiating, starting the stream, a disconnect) still posts its bus error.
 
 **One camera, one set of answers**
@@ -26,7 +28,7 @@ Ranges and positions belong to one open handle. Start asks for them right away. 
 
 Pan and tilt are one UVC control, so moving one sends the other back where the camera has it. If that position cannot be read, neither is sent, and the next command asks again. An answer that is empty or cut short counts as unread. So does an answer that arrives after the handle was taken away: the command is reported as failed. Zoom only needs its range. A range request the camera refuses means it has no such control, until the next open. Any other failure is no answer, and the next command repeats the question.
 
-An empty pan/tilt minimum or maximum disables that pair for this open, not zoom. An empty step does not prevent movement because clamping uses only the limits. A minimum, maximum or step that is cut short disables the control it belongs to. Even a request naming both axes needs a position: the first write must preserve the other axis in case the second fails. An empty zoom answer is accepted and leaves the value unchanged. A reported zoom of zero can therefore be spurious. The element reads with `uvc_get_ctrl`, which returns the byte count, because libuvc's own pan/tilt and zoom getters report an empty answer as success or as a failed transfer, depending on the version.
+An empty pan/tilt minimum or maximum disables that pair for this open, not zoom. An empty step does not prevent movement because clamping uses only the limits. A minimum, maximum or step that is cut short disables the control it belongs to. Even a request naming both axes needs a position: the first write must preserve the other axis in case the second fails. An empty zoom answer is accepted and leaves the value unchanged, which is 0 for a question asked for the first time. A reported zoom of zero can therefore be spurious. An empty minimum counts as 0, so zoom can be driven below the camera's real minimum. An empty maximum normally leaves no range, and zoom is then unsupported until the next open. The element reads with `uvc_get_ctrl`, which returns the byte count, because libuvc's own pan/tilt and zoom getters report an empty answer as success or as a failed transfer, depending on the version.
 
 These requests are addressed to the camera terminal, a unit in the camera's USB description. A camera without one gets no control request at all, and every surface answers as for a camera without pan, tilt and zoom. The check is part of each transfer, because a reconnect can bring back another camera and asks it nothing until the first command.
 

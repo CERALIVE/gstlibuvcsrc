@@ -346,8 +346,62 @@ the bus to begin with.
 
 ## 3. Fork-Backport Provenance Table
 
-The CeraLive `libuvc` fork (tag `ceralive-v0.0.7.9`, SHA
-`ada082b5009e38a89eb7cd6176683b508cd99ff5`) carries a tiered backlog of
+### libuvc 0.0.10 candidate: one camera mode checked
+
+The build pins fork commit `01bb4afc9ebf6a4345654549293b551320601822`, which includes
+upstream v0.0.10. The matrix in §1 and the measurements in §2 were made with older
+commits and do not carry over. Only the DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps,
+has had a short check with this pin. The [fork ADR](libuvc-fork-adr.md) lists what passed
+and what was not run. Treat every other row and mode as unqualified. Check these on
+every camera:
+
+| What changed | What to look at |
+|---|---|
+| UVC 1.5 cameras get a 48-byte setup request, with no second try at 34 bytes | The camera's UVC version, and whether it still negotiates |
+| An encoding unit is skipped instead of making libuvc refuse a UVC 1.5 camera. Its controls are not available | Whether a camera that was refused now opens and offers its formats. It can still be refused for another reason |
+| If a streaming interface has no descriptors of its own, those of its first endpoint that has any are read | Whether a camera that showed no formats now offers them |
+| One of the two calls that choose a mode now accepts a payload above the camera's `GET_MAX`. The other still refuses it | The steps in "Payload above `GET_MAX`" below |
+| A compressed picture above `dwMaxVideoFrameSize` is dropped whole, not cut | The largest picture against the limit the camera states |
+| If the first USB transfer of a start is refused, the error is I/O, no permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other cause. All were `UVC_ERROR_IO` | The bus error, and whether the camera failed when it was opened, when its mode was chosen or when the stream started. This row covers only the start |
+| A pan, tilt or zoom write that carries no bytes fails | The `PTZ probe:` log line and what each command answers |
+
+#### Payload above `GET_MAX`
+
+Trying 30 and then 29.97 fps does not by itself test both calls. The element cuts the
+rate of the chosen interval down to a whole number, `10000000 / interval`, and looks up
+which interval that number finds for the same size:
+
+- **On a camera with a list of intervals,** it finds the first one in the list that comes
+  to the same number.
+- **On a camera with a range of intervals,** it finds `10000000 / number`, if the range
+  offers that.
+
+If the lookup finds the chosen interval, the element calls
+`uvc_get_stream_ctrl_format_size()`, which accepts any payload. Otherwise it calls
+`uvc_get_stream_ctrl_format_size_interval()`, which refuses a payload above `GET_MAX`.
+A camera that lists only 333667 for 30000/1001 gets the first call: both come to 29.
+
+To test both calls, leave `max-payload` at 0 and work on one frame size:
+
+1. Read its intervals with `lsusb -v` (`dwFrameInterval`), in the order they are listed.
+2. For the first call, choose an interval that the lookup finds.
+3. For the second call, choose one that it does not find. In a list, that is an interval
+   after another one with the same whole number. For example, 166833 (60000/1001) after
+   166667 (60): both come to 59. In a range that offers it, 333667 will do. If there is no
+   such interval, record the second call as not covered for this camera.
+4. Take the `GET_MAX` payload and the camera's answer from a USB trace (usbmon). The
+   element logs neither `GET_MAX` nor which call it made. After a start, `max-payload`
+   reads back the payload in effect.
+
+The result says something about the limit only if `GET_MAX` answered with a payload other
+than 0 and the camera then answered with a larger one. In that case the first call goes on
+to start the stream. The second is tried twice and ends in `Unable to get stream control:
+Invalid mode`. The previous pin refused both.
+
+### Backports up to `ceralive-v0.0.7.9`
+
+The CeraLive `libuvc` fork at tag `ceralive-v0.0.7.9` (SHA
+`ada082b5009e38a89eb7cd6176683b508cd99ff5`) carried a tiered backlog of
 robustness backports, audited item-by-item against the fork's pre-hardening
 state and finalized in the fork's `CHANGELOG.ceralive.md`. Each backlog ID
 (A1-A14) maps to either a landed fork commit or a skip-equivalent reason.

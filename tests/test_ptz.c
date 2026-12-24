@@ -753,6 +753,59 @@ GST_START_TEST (test_ptz_empty_position)
 
 GST_END_TEST;
 
+/* An empty zoom answer counts as 0. Pan and tilt are asked first and answer in full,
+ * so only the zoom's own question comes back empty. This camera's zoom starts at 10:
+ * without its minimum it is driven below that, and without its maximum not at all. */
+GST_START_TEST (test_ptz_empty_zoom)
+{
+  static const Camera next = { {-900, -900, 10}, {900, 900, 90}, {70, 80, 20} };
+  static const struct
+  {
+    const gchar *name;
+    gint request;
+    const gchar *position, *zoom_range, *told;
+    gint zoom;                  /* where "ZOOM 5" leaves the camera */
+  } cases[] = {
+    {"min", UVC_GET_MIN, "OK pan=70 tilt=80 zoom=20", " zoom=[0,90]",
+        "OK zoom=5", 5},
+    {"max", UVC_GET_MAX, "OK pan=70 tilt=80 zoom=0", "",
+        "ERROR: zoom not supported", 20},
+    {"res", UVC_GET_RES, "OK pan=70 tilt=80 zoom=20", " zoom=[10,90]",
+        "OK zoom=10", 10},
+    {"cur", UVC_GET_CUR, "OK pan=70 tilt=80 zoom=0", " zoom=[10,90]",
+        "OK zoom=10", 10},
+  };
+  guint i = 0;
+  while (i < G_N_ELEMENTS (cases)
+      && g_strcmp0 (cases[i].name, g_getenv ("PTZ_CASE")) != 0)
+    i++;
+  fail_unless (i < G_N_ELEMENTS (cases), "unknown PTZ_CASE");
+
+  gboolean back = plays () && rejoin ((gpointer) &next) != NULL && plays ();
+  fail_requests (cases[i].request, 1, 1);
+  g_atomic_int_set (&empty, TRUE);
+  gboolean position = answers ("GET_POSITION", cases[i].position);
+  g_atomic_int_set (&empty, FALSE);
+  gint unanswered = g_atomic_int_get (&failed);
+
+  gchar *range = g_strconcat ("CAPABILITIES: pan=[-900,900] tilt=[-900,900]",
+      cases[i].zoom_range, NULL);
+  gboolean caps = answers ("GET_CAPABILITIES", range);
+  g_free (range);
+  const gint want[] = { 70, 80, cases[i].zoom };
+  gboolean moved = answers ("ZOOM 5", cases[i].told) && camera_at (want)
+      && g_atomic_int_get (&writes) == g_str_has_prefix (cases[i].told, "OK");
+  gboolean still_plays = plays ();
+  g_print ("empty zoom %s: back=%d unanswered=%d position=%d caps=%d moved=%d "
+      "plays=%d\n", cases[i].name, back, unanswered, position, caps, moved,
+      still_plays);
+  stop_element (NULL);
+  fail_unless (back && unanswered == 1 && position && caps && moved
+      && still_plays, "wrong treatment of an empty zoom answer");
+}
+
+GST_END_TEST;
+
 /* Half an answer is no position either, though a zoom does not need one. A limit or
  * step that is cut off leaves the camera without that control. */
 GST_START_TEST (test_ptz_short_answer)
@@ -1088,10 +1141,11 @@ GST_START_TEST (test_ptz_capture_failure)
   GError *error = NULL;
   gst_message_parse_error (message, &error, NULL);
   gst_message_unref (message);
+  gboolean named = g_error_matches (error, GST_RESOURCE_ERROR,
+      GST_RESOURCE_ERROR_NOT_FOUND);
   g_print ("capture: refused=%d %s\n", refused, error->message);
-  fail_unless (refused && g_error_matches (error, GST_RESOURCE_ERROR,
-          GST_RESOURCE_ERROR_NOT_FOUND), "the first error must be the capture's");
   g_error_free (error);
+  fail_unless (refused && named, "the first error must be the capture's");
 }
 
 GST_END_TEST;
@@ -1117,6 +1171,7 @@ ptz_suite (void)
   tcase_add_test (faults, test_ptz_reset);
   tcase_add_test (faults, test_ptz_unknown_position);
   tcase_add_test (faults, test_ptz_empty_position);
+  tcase_add_test (faults, test_ptz_empty_zoom);
   tcase_add_test (faults, test_ptz_short_answer);
   tcase_add_test (faults, test_ptz_no_terminal);
   tcase_add_test (faults, test_ptz_race);
