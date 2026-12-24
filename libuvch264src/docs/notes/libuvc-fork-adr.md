@@ -89,7 +89,8 @@ What matters to the plugin:
 The fork's `CHANGELOG.ceralive.md` has the full list.
 
 **Board check, 2026-12-24.** A DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps, on a
-ROCK 5B+. Each check was tried once with each package:
+ROCK 5B+. The board ran a hand-installed test build of the engine, the same for both
+packages. Each check was tried once with each package:
 
 - **Original:** the package that was on the board, with fork commit `e6620fa` and a
   plugin from before plugin PRs #36 and #38.
@@ -104,7 +105,7 @@ ROCK 5B+. Each check was tried once with each package:
 | Replug into the same port | **Failed.** The picture stayed black with `device_busy`. Stop then failed too and needed a service restart | Passed. The picture came back |
 | Camera back with the kernel driver after Stop | Not possible after the failed replug | Passed |
 | Negotiated caps and reported pan, tilt and zoom ranges | Recorded | Identical |
-| Switch to an MJPEG webcam, which does not use this plugin, and back | Not run | Passed |
+| Switch to an MJPEG webcam, which does not use this plugin, and back | Not run | Passed. The Pocket 3 stayed open during the switch, so this does not show a close and reopen with the new library |
 
 The replug result is one try with each package, and the plugin changed along with
 libuvc. It does not show which change made the difference, or that a replug always works.
