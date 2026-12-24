@@ -6,18 +6,18 @@ Changes on main since v2026.9.0.
 
 - A camera selected by its USB address (`index="bus:<bus>:<addr>"`) is opened at that address only. Other cameras are no longer opened while looking for it.
 - Unplugging a camera selected that way during a stream is now reported at once, without the wait of up to 8 seconds. A cable that drops out briefly now raises the error too.
-- DJI Osmo Pocket 3: leftover pictures of the old size are held back after a change of picture size, so they no longer come out garbled. The first picture can take up to 1.2 seconds longer.
-- Built-in H.264 headers now match the camera's size and frame rate, so a reopened camera is less likely to give a green picture or wrong timing.
+- DJI Osmo Pocket 3: fewer garbled pictures after a change of picture size. It can still happen on the first start or after replugging. The first picture can take up to 1.2 seconds longer.
+- The wrong built-in H.264 header is no longer used for other sizes or frame rates. It could give a green picture or wrong timing.
 - Better picture timing, especially for H.265.
 - When the library reports a lost stream, recovery now starts at once instead of after 5 seconds without a picture.
-- A camera that refuses the suggested payload size at start is retried without it, also after a reconnect.
+- If the optional `max-payload` setting stops a camera from streaming, it is now also retried without it after a reconnect or port reset, not only at first start.
 - A camera without pan, tilt and zoom support no longer crashes the plugin.
 - A pan, tilt or zoom move that sends no data is now reported as failed.
 - The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy.
 - With the new libuvc, a picture larger than the camera's stated limit is dropped instead of cut short. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - The LGPL-2.1 license text is included in the repository.
 
-Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. That check was made before the picture-size and unplug changes above. Other cameras, modes and boards are untested.
+Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size and unplug changes above have not been tested on a board. Other cameras, modes and boards are untested.
 
 ## v2026.9.0 (2026-09-16)
 
