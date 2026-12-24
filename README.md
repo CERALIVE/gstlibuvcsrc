@@ -558,7 +558,7 @@ This element stamps PTS as pipeline running-time. Residual A/V drift with a Blue
 | `control-socket` | bool | `false` | Enable opt-in Unix-domain PTZ control socket (default off) |
 | `control-socket-path` | string | `null` | Explicit socket path; auto-selects `$XDG_RUNTIME_DIR/libuvch264src-<pid>-<seq>.sock` when null |
 | `reconnect` | bool | `false` | Auto-reconnect on mid-stream disconnect with exponential backoff (default off) |
-| `max-payload` | uint | `0` | USB payload transfer size hint in bytes (`dwMaxPayloadTransferSize`); `0` = device default; nonzero clamped to `[512, 4194304]` with read-back |
+| `max-payload` | uint | `0` | USB payload transfer size hint in bytes (`dwMaxPayloadTransferSize`); `0` = device default; nonzero clamped to `[512, 4194304]` with read-back. If an accepted hint prevents streaming, the source retries once without it, including on reconnect and after a port reset. |
 | `transfer-buffers` | uint | `0` | USB transfer buffer count hint; `0` = library default (no device write); nonzero clamped to `[2, 100]`, applied right before streaming starts |
 | `reset-settle-max-ms` | uint | `8000` | Budget (ms) for the element's own readiness loop after a port reset: re-enumeration polling + reopen retries + wait for the first real frame. A budget, not a delay. Does **not** bound the synchronous libuvc teardown, which can push the total past it |
 | `reset-rearm-frames` | uint | `30` | Pictures the device must deliver after a recovery before the one-shot port reset re-arms for a later wedge |

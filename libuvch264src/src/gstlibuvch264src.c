@@ -2308,9 +2308,35 @@ gboolean gst_libuvc_h264_src_reset_silent_device(GstLibuvcH264Src *self) {
 }
 
 /* With the notice, frame_callback() hands create() a lost stream at once. */
-static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self) {
+static uvc_error_t gst_libuvc_h264_src_start_once(GstLibuvcH264Src *self) {
   return uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl, frame_callback, self,
                              UVC_STREAM_NOTIFY_LOSS);
+}
+
+/* A camera can accept the hint but fail to start on this link. Give each
+ * handle one clean retry, within the original recovery budget. */
+static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
+                                                    gint64 deadline) {
+  uvc_error_t res = gst_libuvc_h264_src_start_once(self);
+  if (res >= 0 || !self->max_payload_hinted)
+    return res;
+
+  uvc_stream_ctrl_t ctrl;
+  if (!gst_libuvc_h264_src_negotiate_clean_payload(self, &ctrl,
+          self->frame_format, self->negotiated_width,
+          self->negotiated_height, self->negotiated_framerate,
+          self->negotiated_interval, deadline)
+      || deadline_passed(deadline)
+      || !gst_libuvc_h264_src_follow_answer(self, &ctrl))
+    return res;
+
+  GST_WARNING_OBJECT(self,
+      "stream start failed with max-payload override (%s); retrying with "
+      "device-negotiated payload", uvc_strerror(res));
+  gst_libuvc_h264_src_commit_ctrl(self, &ctrl, FALSE);
+  // The camera can answer another rate, which has another built-in header.
+  prepare_headers(self, FALSE);
+  return deadline_passed(deadline) ? res : gst_libuvc_h264_src_start_once(self);
 }
 
 /* Opt-in in-element reconnect (Task 18), gated on the Task 4 spike verdict.
@@ -2399,7 +2425,7 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   // transfer-buffers count must be re-armed here like max-payload (Task 11).
   gst_libuvc_h264_src_apply_transfer_buffers(self);
 
-  if (deadline_passed(deadline) || gst_libuvc_h264_src_start_stream(self) < 0) {
+  if (deadline_passed(deadline) || gst_libuvc_h264_src_start_stream(self, deadline) < 0) {
     gst_libuvc_h264_src_close_handle(self);
     uvc_unref_device(self->uvc_dev);
     self->uvc_dev = NULL;
@@ -2808,35 +2834,12 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
     gst_libuvc_h264_src_apply_transfer_buffers(self);
 
     // Start streaming
-    res = gst_libuvc_h264_src_start_stream(self);
+    res = gst_libuvc_h264_src_start_stream(self, 0);
     if (res < 0) {
-      // Task 12 graceful fallback: a start failure attributable to a max-payload
-      // override (e.g. LIBUSB_ERROR_NO_MEM exhausting a constrained DMA pool, or
-      // UVC_ERROR_INVALID_MODE on a slower link) must not fail the media path.
-      // Revert to the device-negotiated payload via a clean re-negotiation and
-      // retry the start once before surfacing an error. Without an accepted
-      // override in uvc_ctrl the failure has another cause: nothing to revert.
-      uvc_stream_ctrl_t ctrl;
-      if (self->max_payload_hinted &&
-          gst_libuvc_h264_src_negotiate_clean_payload(self, &ctrl,
-              self->frame_format, self->negotiated_width,
-              self->negotiated_height, self->negotiated_framerate,
-              self->negotiated_interval, 0) &&
-          gst_libuvc_h264_src_follow_answer(self, &ctrl)) {
-        GST_WARNING_OBJECT(self,
-            "stream start failed with max-payload override (%s); retrying with "
-            "device-negotiated payload", uvc_strerror(res));
-        gst_libuvc_h264_src_commit_ctrl(self, &ctrl, FALSE);
-        // The camera can answer another rate, which has another built-in header.
-        prepare_headers(self, FALSE);
-        res = gst_libuvc_h264_src_start_stream(self);
-      }
-      if (res < 0) {
-        self->streaming = FALSE;
-        gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res,
-            "starting UVC stream");
-        return GST_FLOW_ERROR;
-      }
+      self->streaming = FALSE;
+      gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res,
+          "starting UVC stream");
+      return GST_FLOW_ERROR;
     }
     gst_libuvc_h264_src_record_payload(self);
   }

@@ -297,6 +297,46 @@ GST_START_TEST (test_stream_control_reopen_refused)
 }
 GST_END_TEST;
 
+static gint
+reset_port (GstLibuvcH264Src *s)
+{
+  (void) s;
+  return 0;
+}
+
+/* The hint works until the loss. On the new link the camera still accepts
+ * the probe, but can only deliver pictures at its own payload size. */
+static void
+recover_without_hint (void)
+{
+  mock_uvc_set_frame_mode (MOCK_UVC_FRAME_LOST);
+  mock_uvc_set_max_frames (1);
+  g_object_set (self, "max-payload", HINT, NULL);
+  negotiate ();
+  picture (HINT);
+  start_fails_on = HINT;
+  picture (CAMERA);
+  fail_unless_equals_int (mock_uvc_open_count (), 2);
+  fail_unless_equals_int (starts, 3);
+  fail_unless_equals_int (reads ("max-payload"), CAMERA);
+}
+
+GST_START_TEST (test_stream_control_rejoin_start_refused)
+{
+  g_object_set (self, "reconnect", TRUE, "auto-port-reset", FALSE, NULL);
+  recover_without_hint ();
+}
+GST_END_TEST;
+
+GST_START_TEST (test_stream_control_reset_start_refused)
+{
+  gst_libuvc_h264_src_set_reset_device_hook (reset_port);
+  g_object_set (self, "reset-settle-max-ms", 1000u, NULL);
+  recover_without_hint ();
+  gst_libuvc_h264_src_set_reset_device_hook (NULL);
+}
+GST_END_TEST;
+
 GST_START_TEST (test_stream_control_fallback)
 {
   g_object_set (self, "max-payload", HINT, NULL);
@@ -604,6 +644,8 @@ stream_control_suite (void)
   tcase_add_test (tc, test_stream_control_restart);
   tcase_add_test (tc, test_stream_control_start_refused);
   tcase_add_test (tc, test_stream_control_reopen_refused);
+  tcase_add_test (tc, test_stream_control_rejoin_start_refused);
+  tcase_add_test (tc, test_stream_control_reset_start_refused);
   tcase_add_test (tc, test_stream_control_fallback);
   tcase_add_test (tc, test_stream_control_unrelated);
   tcase_add_test (tc, test_stream_control_count_refused);

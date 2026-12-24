@@ -1479,6 +1479,8 @@ set(_stream_control_cases
   "stream_control_restart:test_stream_control_restart"
   "stream_control_start_refused:test_stream_control_start_refused"
   "stream_control_reopen_refused:test_stream_control_reopen_refused"
+  "stream_control_rejoin_start_refused:test_stream_control_rejoin_start_refused"
+  "stream_control_reset_start_refused:test_stream_control_reset_start_refused"
   "stream_control_fallback:test_stream_control_fallback"
   "stream_control_unrelated:test_stream_control_unrelated"
   "stream_control_count_refused:test_stream_control_count_refused"
