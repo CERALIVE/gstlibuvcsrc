@@ -46,7 +46,8 @@ came. `start` loses pictures before the first IDR and reopens the camera during 
 one that ran out and again. `next` has the key picture right after the gap, alone and
 between two others. `memory` drops a frame for want of memory. `silence` runs `create()`:
 a hold after a pause must not reset the camera, and one that is gone afterwards must still be
-noticed after five seconds. The test executable wraps `g_get_monotonic_time`,
+noticed after five seconds. `unplug` reports the camera gone during a hold: `create()` must
+react at once, without waiting. The test executable wraps `g_get_monotonic_time`,
 `g_cond_wait_until`, `g_try_realloc_n` and `g_async_queue_timeout_pop`.
 
 ## Clock resets

@@ -40,7 +40,7 @@ Keep the twelve `au_hevc_` cases and their `GST_CHECKS` filters aligned with CI.
 See [HEVC pictures](../../tests/README.md#hevc-pictures).
 Keep the four `nal_scan_` cases and their `GST_CHECKS` filters aligned with CI.
 See [scans](../../tests/README.md#scans).
-Keep the eight `loss_hold_` cases and their `GST_CHECKS` filters aligned with CI.
+Keep the nine `loss_hold_` cases and their `GST_CHECKS` filters aligned with CI.
 See [lost pictures](../../tests/README.md#lost-pictures).
 `test_cache_publish` wraps file creation and replacement. Keep its twenty-one `cache_publish_`
 registrations and `CACHE_CASE` values aligned with the CI inventory check.

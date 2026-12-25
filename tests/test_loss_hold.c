@@ -331,6 +331,25 @@ GST_START_TEST (test_loss_hold_silence)
 }
 GST_END_TEST;
 
+/* libuvc reports an unplug with a NULL frame. A hold must not delay the answer to it. */
+GST_START_TEST (test_loss_hold_unplug)
+{
+  GstBuffer *buffer = NULL;
+  SHOWN (IDR);
+  LOSE ();
+  HELD (P1);
+  src->streaming = TRUE;
+  gint64 unplugged = now;
+  frame_callback (NULL, src);
+  GstFlowReturn flow = GST_PUSH_SRC_GET_CLASS (src)->create (GST_PUSH_SRC (src), &buffer);
+  fail_unless_equals_int (flow, GST_FLOW_ERROR);
+  fail_unless (buffer == NULL, "a held picture went out");
+  fail_unless_equals_int (waits, 0);
+  fail_unless_equals_int64 (now, unplugged);
+  fail_unless_equals_int (resets, 1);
+}
+GST_END_TEST;
+
 static Suite *
 loss_hold_suite (void)
 {
@@ -345,6 +364,7 @@ loss_hold_suite (void)
   tcase_add_test (tc, test_loss_hold_next);
   tcase_add_test (tc, test_loss_hold_memory);
   tcase_add_test (tc, test_loss_hold_silence);
+  tcase_add_test (tc, test_loss_hold_unplug);
   suite_add_tcase (s, tc);
   return s;
 }

@@ -38,7 +38,7 @@ Run all four `uvc_quality_` registrations, including asymmetric camera checks.
 Keep all thirteen `clock_reset_` cases in CTest and the CI inventory guard.
 Keep all twelve `au_hevc_` cases in CTest and the CI inventory guard.
 Keep all four `nal_scan_` cases in both inventories.
-Keep all eight `loss_hold_` cases in both inventories.
+Keep all nine `loss_hold_` cases in both inventories.
 Keep live end-marker filtering covered by both codec tables in `tests/test_nal_scan.c`.
 Keep all twenty-one `cache_publish_` cases in CTest and the CI inventory guard.
 Keep all thirty-two `cache_session_` cases in both inventories.
