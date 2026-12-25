@@ -52,9 +52,16 @@ A camera can use intra refresh and never send another key picture, or send one r
 
 The rule applies to every camera and only after the first IDR. Until then the gate is shut
 anyway, so a start or a reopen takes as long as before. The gate still needs an IDR to open,
-not a CRA. A flush and a picture that could not be copied hold nothing. Held pictures use no
-offset, and `create()` does not count them as silence. `tests/test_loss_hold.c` checks
-these rules.
+not a CRA. Held pictures use no offset, and `create()` does not count them as silence.
+`tests/test_loss_hold.c` checks these rules.
+
+A picture that arrives during a flush is dropped without taking over its number. The next
+one shows a gap and starts a hold. Pictures that were already queued when a flush discards
+them leave no gap and hold nothing, and neither does one that could not be copied.
+
+Limit: while a test picture is starting, cerastream takes a camera that sends nothing for
+more than 500 ms as lost (`SILENT_AFTER` in its `engine/pattern/cover.rs`) and switches to
+another camera or to black. A longer hold at that moment triggers this.
 
 ### Parameter sets
 
