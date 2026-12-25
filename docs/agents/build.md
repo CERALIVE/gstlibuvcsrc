@@ -44,10 +44,11 @@ The `Dockerfile` pins both the base image and the libuvc source:
 debian:trixie-slim@sha256:d7e12182ce18b85b93007c1dedf31f2d29e01ccf3182cc4017c709b6259bc132
 ```
 
-`scripts/build-libuvc.sh` pins fork commit `9f9e0a5`, libuvc `main` after PR #38, the 0.0.10 candidate.
+`scripts/build-libuvc.sh` pins fork commit `19d257b`, tag `ceralive-v0.0.10.1`.
 It needs CMake 3.21 and libusb 1.0.21 or newer.
 The fork guard also requires its lost-stream notice flag, `UVC_STREAM_NOTIFY_LOSS` (0x02),
-`uvc_get_spec_version`, version 0.0.10 and whole compressed pictures.
+`uvc_get_spec_version`, version 0.0.10, whole compressed pictures and the video endpoint
+clear on stop.
 CMake and Meson require `uvc_set_transfer_buffers`,
 `uvc_get_stream_ctrl_format_size_interval` and `UVC_STREAM_NOTIFY_LOSS`.
 Check the loaded library as well.

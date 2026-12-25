@@ -46,19 +46,30 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 ## Fork URL
 
 > **CURRENT PIN (authoritative):** the build pins the fork at commit
-> `9f9e0a5`, `main` after CERALIVE/libuvc #38, the `ceralive-v0.0.10.1` candidate.
+> `19d257b`, tag `ceralive-v0.0.10.1`.
 > `scripts/check-libuvc-fork.sh` checks the two full commit IDs below against the build script.
 
-- **Current release tag:** None yet. The build fetches the commit, not a tag or branch.
-- **Tag/HEAD commit SHA:** `9f9e0a5bd7e3445032164ec57ba96ca9c147024b`
+- **Current release tag:** `ceralive-v0.0.10.1`. The build fetches the commit, not a tag or branch.
+- **Tag/HEAD commit SHA:** `19d257b0ea81b6a9490b507e01d95ef65ac50210`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of HEAD.
-- **Supersedes:** `01bb4afc9ebf6a4345654549293b551320601822` (`main` after PR #34), an ancestor.
+- **Supersedes:** `9f9e0a5bd7e3445032164ec57ba96ca9c147024b` (`main` after PR #38), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
-- **Hardware:** this commit itself has not been run on a board. The board check of 2026-12-25
-  below used `81f8063`, the head of libuvc PR #36. Its library code is the same except for
-  the two changes of libuvc PR #37.
+- **Hardware:** on 2026-12-25 the capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3
+  and an earlier libuvc (`81f8063`, the head of libuvc PR #36): all 13 modes, 24 size changes,
+  and one unplug and replug. The results, including one failed check, are under "Board check"
+  below. The fix of libuvc PR #39 ran on the same board in a small test program, with a Sony
+  FX30 and the Pocket 3.
 
-**Why this pin moved.** CERALIVE/libuvc #36 delivers compressed pictures whole when a
+**Why this pin moved.** CERALIVE/libuvc #39 clears the halt state of a bulk camera's video
+endpoint when its stream stops, as Linux and Windows do. Some cameras give no picture at a
+later start without it. With the test program on a ROCK 5B+, 24 of 24 starts of the FX30
+after a stop gave a picture with the change. The failures without it, 4 of 4, were seen
+earlier the same day, not in one side-by-side run. The Pocket 3 restarted 20 of 20 times
+with and without it. The FX30 sent MJPEG and NV12, which this plugin
+does not take, so that result does not show an FX30 working here. A camera that is plugged in
+but does not answer the request can make a stop take up to five seconds longer.
+
+**Why the pin moved to `9f9e0a5`.** CERALIVE/libuvc #36 delivers compressed pictures whole when a
 camera states its sizes too low. The picture buffer grows up to four bytes per pixel,
 at most 128 MiB. A picture that the library cannot tell to be whole is dropped. With
 about 22 slices per picture a good picture can be dropped about every 17 to 40 minutes
@@ -113,7 +124,7 @@ PR #44 and `81f8063`. The camera filmed noise, and for one check a video on a sc
 | One unplug and replug | Reported at once, and the picture came back |
 | The hold after a lost picture | **Not shown.** The loss test lost no picture. Two holds began during the size changes, but the stream was closed about 0.05 s later |
 
-Not covered: H.265, a second camera, the Orange Pi and the changes of libuvc PR #37.
+Not covered: H.265, a second camera and the Orange Pi.
 
 **Board check, 2026-12-24.** A DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps, on a
 ROCK 5B+. The board ran a hand-installed test build of the engine, the same for both
@@ -160,7 +171,7 @@ fork no longer asks for CMake 3.1.
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        9f9e0a5bd7e3445032164ec57ba96ca9c147024b
+GIT_TAG        19d257b0ea81b6a9490b507e01d95ef65ac50210   # main, tag ceralive-v0.0.10.1
 ```
 
 ### Historical pin: `e6620fa`
@@ -364,7 +375,10 @@ and retains the descriptor guards. Update the build pin and this ADR together
 and rerun the guards and tests. Otherwise restore the previous plugin package
 with its matching library.
 
-To go back from `9f9e0a5` to `01bb4af`, revert plugin PR #44. That also removes the
+To go back from `19d257b` to `9f9e0a5`, revert the PR that pinned `ceralive-v0.0.10.1`. That
+also removes the endpoint check from the guard.
+
+To go back further to `01bb4af`, also revert plugin PR #44. That also removes the
 whole-picture check from the guard and the hold after a lost picture. Do not keep the hold
 with `01bb4af`: a key picture above the stated size would count as a loss there.
 
@@ -386,7 +400,7 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 
 1. **SHA pinning:** The fork's default branch HEAD must be pinned in build files by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
-3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10 or whole compressed pictures. It must also reject an ADR that documents another commit than the build uses.
+3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures or the video endpoint clear on stop. It must also reject an ADR that documents another commit than the build uses.
 4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.
 5. **Test suite green:** All existing ctest targets must pass against the fork-sourced libuvc, including sanitizer variants.
 

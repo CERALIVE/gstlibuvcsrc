@@ -35,28 +35,33 @@ reject() {
 
 previous=e6620fa0ba59caa74c21aa180eab0b2b21adaf2b
 cut=01bb4afc9ebf6a4345654549293b551320601822
+uncleared=9f9e0a5bd7e3445032164ec57ba96ca9c147024b
 
 # This older fork has the first three capabilities but none of the later ones.
-reject f3eda761b69acdfa6c0ffc02119b2bda172b9d46 5 \
+reject f3eda761b69acdfa6c0ffc02119b2bda172b9d46 6 \
 	uvc_get_stream_ctrl_format_size_interval UVC_STREAM_NOTIFY_LOSS \
 	uvc_get_spec_version 'project version 0.0.10' \
-	'whole compressed pictures'
+	'whole compressed pictures' 'video endpoint cleared on stop'
 echo 'PASS: matching pins without exact frame intervals are rejected'
 
 # This one requests exact intervals but cannot tell a callback its stream is lost.
-reject 6143e9b3c593bc42e7420ca8a684aac45f68de1f 4 UVC_STREAM_NOTIFY_LOSS \
+reject 6143e9b3c593bc42e7420ca8a684aac45f68de1f 5 UVC_STREAM_NOTIFY_LOSS \
 	uvc_get_spec_version 'project version 0.0.10' \
-	'whole compressed pictures'
+	'whole compressed pictures' 'video endpoint cleared on stop'
 echo 'PASS: matching pins without the lost-stream notice are rejected'
 
 # The previous pin has every change of ours but not upstream's 0.0.10.
-reject "$previous" 3 uvc_get_spec_version 'project version 0.0.10' \
-	'whole compressed pictures'
+reject "$previous" 4 uvc_get_spec_version 'project version 0.0.10' \
+	'whole compressed pictures' 'video endpoint cleared on stop'
 echo 'PASS: matching pins from before libuvc 0.0.10 are rejected'
 
 # This one cuts a picture at the size the camera states.
-reject "$cut" 1 'whole compressed pictures'
+reject "$cut" 2 'whole compressed pictures' 'video endpoint cleared on stop'
 echo 'PASS: matching pins that cut large pictures are rejected'
+
+# This one stops a bulk camera without clearing its video endpoint.
+reject "$uncleared" 1 'video endpoint cleared on stop'
+echo 'PASS: matching pins that leave the video endpoint uncleared are rejected'
 
 pin=$(sed -nE 's/^FORK_SHA="([0-9a-f]{40})".*/\1/p' scripts/build-libuvc.sh)
 guard "$pin" "$previous" 1
