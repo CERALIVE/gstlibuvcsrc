@@ -19,7 +19,7 @@ Changes on main since v2026.9.0.
 - With the new libuvc, a picture larger than the camera's stated limit arrives whole instead of cut short. Now and then a good picture can be dropped. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - The LGPL-2.1 license text is included in the repository.
 
-Hardware check: on 2026-12-25 this version ran on a ROCK 5B+ with a DJI Osmo Pocket 3 (H.264). It used the packaged libuvc before its last two small changes (CERALIVE/libuvc #37). At 1280x720 and 25 fps, pictures larger than the camera's stated limit arrived whole. The one-minute recordings of the other sizes and frame rates had no such picture once the stream was running, so this is not shown for them. The picture size was changed 24 times, and the new size came through each time. One unplug during a stream was reported at once. The standstill after a lost picture has not been shown on a board. No other camera was tried with this version.
+Hardware check: on 2026-12-25 this version ran on a ROCK 5B+ with a DJI Osmo Pocket 3 (H.264). It used the packaged libuvc before its last two small changes. At 1280x720 and 25 fps, pictures larger than the camera's stated limit arrived whole. The one-minute recordings of the other sizes and frame rates had no such picture once the stream was running, so this is not shown for them. The picture size was changed 24 times, and the new size came through each time. The last picture before a size change or Stop was often cut off at the bottom. An older version does the same. One unplug during a stream was reported at once. The standstill after a lost picture has not been shown on a board. No other camera was tried with this version.
 
 ## v2026.9.0 (2026-09-16)
 
