@@ -47,7 +47,7 @@ one that ran out and again. `next` has the key picture right after the gap, alon
 between two others. `memory` drops a frame for want of memory. `silence` runs `create()`:
 a hold after a pause must not reset the camera, and one that is gone afterwards must still be
 noticed after five seconds. The test executable wraps `g_get_monotonic_time`,
-`g_try_realloc_n` and `g_async_queue_timeout_pop`.
+`g_cond_wait_until`, `g_try_realloc_n` and `g_async_queue_timeout_pop`.
 
 ## Clock resets
 

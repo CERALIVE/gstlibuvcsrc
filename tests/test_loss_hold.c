@@ -49,6 +49,15 @@ __wrap_g_async_queue_timeout_pop (GAsyncQueue *queue, guint64 timeout)
   return item;
 }
 
+/* The real one would wait for the host's clock to reach the counted one. */
+gboolean
+__wrap_g_cond_wait_until (GCond *cond, GMutex *mutex, gint64 end)
+{
+  (void) cond, (void) mutex;
+  fail_unless (end <= now, "a wait that nothing ends");
+  return FALSE;
+}
+
 static gint
 refuse_reset (GstLibuvcH264Src *self)
 {
