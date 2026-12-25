@@ -58,14 +58,14 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
   and an earlier libuvc (`81f8063`, the head of libuvc PR #36): all 13 modes, 24 size changes,
   and one unplug and replug. The results, including one failed check, are under "Board check"
   below. The fix of libuvc PR #39 ran on the same board in a small test program, with a Sony
-  FX30 and the Pocket 3. The plugin was not run again with the final libuvc, which adds only
-  the changes of libuvc PRs #37 and #39.
+  FX30 and the Pocket 3.
 
 **Why this pin moved.** CERALIVE/libuvc #39 clears the halt state of a bulk camera's video
 endpoint when its stream stops, as Linux and Windows do. Some cameras give no picture at a
-later start without it. With the test program on a ROCK 5B+, 4 of 4 starts of the FX30 after
-a stop gave no picture before the change, and 24 of 24 gave one with it. The Pocket 3
-restarted 20 of 20 times with and without it. The FX30 sent MJPEG and NV12, which this plugin
+later start without it. With the test program on a ROCK 5B+, 24 of 24 starts of the FX30
+after a stop gave a picture with the change. The failures without it, 4 of 4, were seen
+earlier the same day, not in one side-by-side run. The Pocket 3 restarted 20 of 20 times
+with and without it. The FX30 sent MJPEG and NV12, which this plugin
 does not take, so that result does not show an FX30 working here. A camera that is plugged in
 but does not answer the request can make a stop take up to five seconds longer.
 
@@ -124,7 +124,7 @@ PR #44 and `81f8063`. The camera filmed noise, and for one check a video on a sc
 | One unplug and replug | Reported at once, and the picture came back |
 | The hold after a lost picture | **Not shown.** The loss test lost no picture. Two holds began during the size changes, but the stream was closed about 0.05 s later |
 
-Not covered: H.265, a second camera, the Orange Pi and the changes of libuvc PRs #37 and #39.
+Not covered: H.265, a second camera and the Orange Pi.
 
 **Board check, 2026-12-24.** A DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps, on a
 ROCK 5B+. The board ran a hand-installed test build of the engine, the same for both

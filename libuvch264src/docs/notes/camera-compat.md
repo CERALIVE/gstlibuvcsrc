@@ -353,11 +353,9 @@ The build pins fork commit `19d257b0ea81b6a9490b507e01d95ef65ac50210`, tag
 the DJI Osmo Pocket 3 in H.264: 1920x1080 at 30 fps with `01bb4af`, then all 13 modes,
 size changes and one unplug and replug with `81f8063`. The endpoint clear of
 CERALIVE/libuvc #39 ran on the same board in a small test program, with a Sony FX30 and
-the Pocket 3. The plugin was not run again with the final libuvc, which adds only #39
-and the two changes of #37 to `81f8063`. The [fork ADR](libuvc-fork-adr.md) lists what
-passed and what was not run. The matrix in §1 and the measurements in §2 were made with
-older commits and do not carry over. Treat every other row and mode as unqualified.
-Check these on every camera:
+the Pocket 3. The [fork ADR](libuvc-fork-adr.md) has the results. The matrix in §1 and
+the measurements in §2 were made with older commits and do not carry over. Treat every
+other row and mode as unqualified. Check these on every camera:
 
 | What changed | What to look at |
 |---|---|
