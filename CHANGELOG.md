@@ -19,7 +19,14 @@ Changes on main since v2026.9.0.
 - With the new libuvc, a picture larger than the camera's stated limit is dropped instead of cut short. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - The LGPL-2.1 license text is included in the repository.
 
-Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size change was tried on this board with the previous libuvc, not yet with the new one. The change that reports an unplug at once has not been tested on a board. With the new libuvc, other cameras, modes and boards are untested.
+Hardware check: a DJI Osmo Pocket 3 (H.264) on a ROCK 5B+ with the new libuvc. The plugin was the build before the fix for this camera's larger pictures.
+
+- Passed: all 13 modes streamed for a minute each. All 24 changes of picture size during a stream worked. All 5 unplugs were noticed within 0.1 seconds, and the picture came back by itself once the board saw the camera again. One replug was seen only after the cable was reseated at both ends.
+- Failed: while filming a screen full of noise, the lower part of the picture was broken at 720p and 1080p, because the camera sends pictures larger than it states. The fix is listed above. 4K was clean. In short recordings of an ordinary scene, no picture after the first was cut.
+- Failed: a first start can still begin with pictures of another size. One 720p recording was unusable for all of its 20 seconds. The board's video decoder also reset 7 times right after a start, probably for this reason. This is not fixed yet.
+- Failed: the streaming engine's memory grew to 578 MB. The engine keeps memory after use; it was not a growing leak. When the size changes and restarts were repeated with another engine memory setting, it stayed below 30 MB.
+- Not explained: gaps of 7 to 14 pictures in four modes at 24 and 25 fps, and two decoder resets in the middle of a stream.
+- Not run: this plugin build on the camera, the same tests with the published package, H.265, and a second camera. With the new libuvc, other cameras and boards are untested.
 
 ## v2026.9.0 (2026-09-16)
 
