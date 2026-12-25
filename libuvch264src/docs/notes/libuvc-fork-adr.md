@@ -54,10 +54,12 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of HEAD.
 - **Supersedes:** `9f9e0a5bd7e3445032164ec57ba96ca9c147024b` (`main` after PR #38), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
-- **Hardware:** the capture build with this exact pin was not run on a board. The fix of
-  libuvc PR #39 was tried with a small test program on a Sony FX30 and a DJI Osmo Pocket 3.
-  The board check of 2026-12-25 below used `81f8063`, the head of libuvc PR #36. Its library
-  code is the same except for the changes of libuvc PRs #37 and #39.
+- **Hardware:** on 2026-12-25 the capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3
+  and an earlier libuvc (`81f8063`, the head of libuvc PR #36): all 13 modes, 24 size changes,
+  and one unplug and replug. The results, including one failed check, are under "Board check"
+  below. The fix of libuvc PR #39 ran on the same board in a small test program, with a Sony
+  FX30 and the Pocket 3. The plugin was not run again with the final libuvc, which adds only
+  the changes of libuvc PRs #37 and #39.
 
 **Why this pin moved.** CERALIVE/libuvc #39 clears the halt state of a bulk camera's video
 endpoint when its stream stops, as Linux and Windows do. Some cameras give no picture at a
