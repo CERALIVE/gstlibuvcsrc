@@ -16,10 +16,10 @@ Changes on main since v2026.9.0.
 - A camera without pan, tilt and zoom support no longer crashes the plugin.
 - A pan, tilt or zoom move that sends no data is now reported as failed.
 - The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy.
-- With the new libuvc, a picture larger than the camera's stated limit is dropped instead of cut short. A UVC 1.5 camera that refuses the longer setup request cannot be used.
+- With the new libuvc, a picture larger than the camera's stated limit arrives whole instead of cut short. Now and then a good picture can be dropped. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - The LGPL-2.1 license text is included in the repository.
 
-Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size change was tried on this board with the previous libuvc, not yet with the new one. The changes that report an unplug at once and stop the video after a lost picture have not been tested on a board. With the new libuvc, other cameras, modes and boards are untested.
+Hardware check: the packaged libuvc has not been tested on a board. An earlier 0.0.10 build of it was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size change was tried on this board with the previous libuvc. The changes that report an unplug at once and stop the video after a lost picture have not been tested on a board.
 
 ## v2026.9.0 (2026-09-16)
 

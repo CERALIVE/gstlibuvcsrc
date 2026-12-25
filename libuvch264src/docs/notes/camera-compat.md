@@ -348,10 +348,10 @@ the bus to begin with.
 
 ### libuvc 0.0.10 candidate: one camera mode checked
 
-The build pins fork commit `01bb4afc9ebf6a4345654549293b551320601822`, which includes
+The build pins fork commit `81f80636035e08960faa3247d82d0a4efbb2ee8c`, which includes
 upstream v0.0.10. The matrix in §1 and the measurements in §2 were made with older
 commits and do not carry over. Only the DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps,
-has had a short check with this pin. The [fork ADR](libuvc-fork-adr.md) lists what passed
+has had a short check, with the earlier pin `01bb4af`. This pin has not been tested on a board. The [fork ADR](libuvc-fork-adr.md) lists what passed
 and what was not run. Treat every other row and mode as unqualified. Check these on
 every camera:
 
@@ -361,7 +361,7 @@ every camera:
 | An encoding unit is skipped instead of making libuvc refuse a UVC 1.5 camera. Its controls are not available | Whether a camera that was refused now opens and offers its formats. It can still be refused for another reason |
 | If a streaming interface has no descriptors of its own, those of its first endpoint that has any are read | Whether a camera that showed no formats now offers them |
 | One of the two calls that choose a mode now accepts a payload above the camera's `GET_MAX`. The other still refuses it | The steps in "Payload above `GET_MAX`" below |
-| A compressed picture above `dwMaxVideoFrameSize` is dropped whole, not cut | The largest picture against the limit the camera states |
+| A compressed picture above `dwMaxVideoFrameSize` arrives whole. A picture that cannot be told to be whole is dropped | The largest picture against the limit the camera states |
 | If the first USB transfer of a start is refused, the error is I/O, no permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other cause. All were `UVC_ERROR_IO` | The bus error, and whether the camera failed when it was opened, when its mode was chosen or when the stream started. This row covers only the start |
 | A pan, tilt or zoom write that carries no bytes fails | The `PTZ probe:` log line and what each command answers |
 

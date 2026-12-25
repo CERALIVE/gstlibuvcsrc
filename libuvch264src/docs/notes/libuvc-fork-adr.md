@@ -45,19 +45,25 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 
 ## Fork URL
 
-> **CURRENT PIN (authoritative):** the build pins the fork at `main` commit
-> `01bb4af`, the candidate for `ceralive-v0.0.10.1`. `scripts/check-libuvc-fork.sh`
+> **CURRENT PIN (authoritative):** the build pins the fork at commit
+> `81f8063`, the head of CERALIVE/libuvc #36, on top of the `ceralive-v0.0.10.1` candidate. `scripts/check-libuvc-fork.sh`
 > checks the two full commit IDs below against the build script.
 
 - **Current release tag:** None yet. The build fetches the commit, not a tag or branch.
-- **Tag/HEAD commit SHA:** `01bb4afc9ebf6a4345654549293b551320601822`
+- **Tag/HEAD commit SHA:** `81f80636035e08960faa3247d82d0a4efbb2ee8c`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of HEAD.
-- **Supersedes:** `e6620fa0ba59caa74c21aa180eab0b2b21adaf2b` (PR #19), an ancestor.
+- **Supersedes:** `01bb4afc9ebf6a4345654549293b551320601822` (`main` after PR #34), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
-- **Hardware:** one camera in one mode passed a short check on one board. See "Board check"
-  below. No other camera, mode or board is qualified with this commit.
+- **Hardware:** this commit has not been tested on a board. The "Board check" below was
+  made with `01bb4af`.
 
-**Why this pin moved.** It brings in upstream v0.0.10 and the fork's PRs #20 to #34.
+**Why this pin moved.** CERALIVE/libuvc #36 delivers compressed pictures whole when a
+camera states its sizes too low. The picture buffer grows up to four bytes per pixel,
+at most 128 MiB. A picture that the library cannot tell to be whole is dropped. With
+about 22 slices per picture a good picture can be dropped about every 17 to 40 minutes
+at 30 fps; with about 4 slices none were.
+
+**Why the pin moved to `01bb4af`.** It brought in upstream v0.0.10 and the fork's PRs #20 to #34.
 What matters to the plugin:
 
 - An encoding unit no longer makes the library refuse a UVC 1.5 camera. The unit is
@@ -70,8 +76,8 @@ What matters to the plugin:
 - `uvc_get_stream_ctrl_format_size()` accepts a payload above the camera's `GET_MAX`.
   The exact interval call and the probe behind `max-payload` still refuse one above a
   nonzero limit. `camera-compat.md` §3 explains which modes use which call.
-- A compressed picture above the camera's own `dwMaxVideoFrameSize` is dropped whole.
-  It was cut at the limit and delivered before.
+- A compressed picture above the camera's own `dwMaxVideoFrameSize` was dropped whole
+  instead of cut. `81f8063` replaces this: such a picture now arrives whole.
 - If the first USB transfer of a stream start is refused, the error is now I/O, no
   permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other
   cause. All of these were `UVC_ERROR_IO`. Once the first transfer is accepted, the
@@ -133,7 +139,7 @@ fork no longer asks for CMake 3.1.
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        01bb4afc9ebf6a4345654549293b551320601822
+GIT_TAG        81f80636035e08960faa3247d82d0a4efbb2ee8c
 ```
 
 ### Historical pin: `e6620fa`
@@ -337,10 +343,11 @@ and retains the descriptor guards. Update the build pin and this ADR together
 and rerun the guards and tests. Otherwise restore the previous plugin package
 with its matching library.
 
-To go back from `01bb4af` to `e6620fa`, revert the entire pin PR. That
-also restores the library file name in `tests/package-contract.sh`, the two extra
-checks in `scripts/check-libuvc-fork.sh` and the CMake policy flag, which every older
-fork needs with CMake 4.
+To go back from `81f8063` to `01bb4af`, revert the pin commit, which also removes
+the whole-picture check from the guard. To go back further to `e6620fa`, also revert
+the 0.0.10 pin PR. That restores the library file name in `tests/package-contract.sh`,
+the two extra checks in `scripts/check-libuvc-fork.sh` and the CMake policy flag, which
+every older fork needs with CMake 4.
 
 ---
 
@@ -355,7 +362,7 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 
 1. **SHA pinning:** The fork's default branch HEAD must be pinned in build files by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
-3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version` or version 0.0.10. It must also reject an ADR that documents another commit than the build uses.
+3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10 or whole compressed pictures. It must also reject an ADR that documents another commit than the build uses.
 4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.
 5. **Test suite green:** All existing ctest targets must pass against the fork-sourced libuvc, including sanitizer variants.
 

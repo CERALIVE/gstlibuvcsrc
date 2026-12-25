@@ -14,7 +14,7 @@
 #      to delegate to the script (i.e. NOT carry a second, drift-prone SHA).
 #
 #   2. CAPABILITY PRESENCE: the fork at the pinned SHA is MISSING any of the
-#      seven capabilities checked here. The fork merges upstream's release tags
+#      eight capabilities checked here. The fork merges upstream's release tags
 #      and keeps its own changes on top (see the ADR), so this checks what the
 #      pinned commit provides, not how far it is from upstream:
 #        a. UVC_FRAME_FORMAT_H265            in include/  (H.265 format enum)
@@ -25,6 +25,7 @@
 #        e. UVC_STREAM_NOTIFY_LOSS (0x02)    in public header and source
 #        f. uvc_get_spec_version             in public header and source
 #        g. project version 0.0.10           in CMakeLists.txt
+#        h. whole compressed pictures        tests/whole_picture_assertions.c
 #
 # The fork is PUBLIC (ADR: fork-visibility PUBLIC) — the clone uses NO
 # credentials, deploy keys, or tokens. A failure to clone without auth is itself
@@ -231,9 +232,16 @@ else
 	bad "MISSING capability: project version 0.0.10 not found in fork CMakeLists.txt"
 fi
 
+# 2h. No API names this fix, so look for the library's own test of it.
+if [ -f "${WORK}/tests/whole_picture_assertions.c" ]; then
+	ok "capability: whole compressed pictures (tests/whole_picture_assertions.c)"
+else
+	bad "MISSING capability: whole compressed pictures"
+fi
+
 # --- Summary ----------------------------------------------------------------
 if [ "${fail_count}" -eq 0 ]; then
-	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 7 capabilities) ==="
+	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 8 capabilities) ==="
 	exit 0
 else
 	log "=== SUMMARY: ${fail_count} CHECK(S) FAILED ==="
