@@ -230,7 +230,9 @@ current size. Each then restarts the camera with the latest request. `resume`
 plays again after recovery gave up and closed the camera. `sizes` opens a DJI
 Osmo Pocket 3 in five modes and checks that every start and reopen has room for
 2488320 bytes, for a picture and for a payload. `sizes_refused` fails the start with
-that room and requires a picture with the camera's own sizes. `sizes_hint` checks an
+that room and requires a picture with the camera's own sizes. `sizes_silent` starts with
+that room but sends no picture. The reopen after a port reset and after a reconnect must
+use the camera's own sizes, and only a new start may try the room again. `sizes_hint` checks an
 accepted and a refused `max-payload` on it. `sizes_other` checks that other cameras
 start with exactly the sizes they state, and only once. None of them shows what the
 real camera does. This fixture wraps the libuvc negotiation, buffer count and start calls.

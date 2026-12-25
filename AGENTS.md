@@ -43,7 +43,7 @@ Keep all twenty-one `cache_publish_` cases in CTest and the CI inventory guard.
 Keep all thirty-two `cache_session_` cases in both inventories.
 Keep all five `cache_load_` cases in both inventories.
 Keep all forty-six `live_headers_` cases in both inventories.
-Keep all twenty `stream_control_` cases in both inventories.
+Keep all twenty-one `stream_control_` cases in both inventories.
 Keep `reconnect_toggle_tsan` free of `create()` suppressions.
 Keep all twenty-three `recovery_budget_` cases in both inventories.
 Keep all fifty-two `frame_rate_` cases in both inventories.

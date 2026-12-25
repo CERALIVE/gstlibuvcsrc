@@ -2044,6 +2044,7 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   self->reconnect_attempts = 0;
   self->reset_recovery_used = FALSE;
   self->frames_since_reset = 0;
+  self->raised_unproven = FALSE;
   self->deep_recovery_used = FALSE;
   self->exact_bus_session = FALSE;
   usb_recovery_target_clear(&self->recovery_target);
@@ -2364,8 +2365,10 @@ static uvc_error_t gst_libuvc_h264_src_start_once(GstLibuvcH264Src *self) {
 /* Make room for the pictures of a camera that sends larger ones than it states. Both sizes
  * have to grow: one is the USB request, the other the picture buffer. The camera first sees
  * them when the stream starts, so they count as a hint, and if it refuses them the clean
- * retry starts on its own sizes. A max-payload it accepted stays as it is. */
-static void gst_libuvc_h264_src_raise_sizes(GstLibuvcH264Src *self) {
+ * retry starts on its own sizes. A max-payload it accepted stays as it is. A camera can also
+ * accept them and then send nothing, so once that happened no reopen asks for them again.
+ * TRUE if they were raised. */
+static gboolean gst_libuvc_h264_src_raise_sizes(GstLibuvcH264Src *self) {
   uvc_stream_ctrl_t *ctrl = &self->uvc_ctrl;
   uvc_quirk_limits_t limits;
   uvc_quirks_limits(self->negotiated_vid, self->negotiated_pid, &limits);
@@ -2373,23 +2376,32 @@ static void gst_libuvc_h264_src_raise_sizes(GstLibuvcH264Src *self) {
 
   if (self->max_payload_hinted ||
       (ctrl->dwMaxVideoFrameSize >= least && ctrl->dwMaxPayloadTransferSize >= least))
-    return;
+    return FALSE;
+  if (self->raised_unproven) {
+    GST_WARNING_OBJECT(self, "no picture came after a start with room for %u bytes; "
+                       "starting with the camera's own sizes", least);
+    return FALSE;
+  }
   GST_INFO_OBJECT(self, "starting with room for %u bytes; the camera states %u for a picture "
                   "and %u for a payload", least, ctrl->dwMaxVideoFrameSize,
                   ctrl->dwMaxPayloadTransferSize);
   ctrl->dwMaxVideoFrameSize = MAX(ctrl->dwMaxVideoFrameSize, least);
   ctrl->dwMaxPayloadTransferSize = MAX(ctrl->dwMaxPayloadTransferSize, least);
   self->max_payload_hinted = TRUE;
+  return TRUE;
 }
 
 /* A camera can accept the hint but fail to start on this link. Give each
  * handle one clean retry, within the original recovery budget. */
 static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
                                                     gint64 deadline) {
-  gst_libuvc_h264_src_raise_sizes(self);
+  gboolean raised = gst_libuvc_h264_src_raise_sizes(self);
   uvc_error_t res = gst_libuvc_h264_src_start_once(self);
-  if (res >= 0 || !self->max_payload_hinted)
+  if (res >= 0 || !self->max_payload_hinted) {
+    if (raised)
+      self->raised_unproven = TRUE;
     return res;
+  }
 
   uvc_stream_ctrl_t ctrl;
   if (gst_libuvc_h264_src_negotiate_clean_payload(self, &ctrl,
@@ -2941,8 +2953,11 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
       lost = TRUE;
       item = NULL;
     }
+    // A picture from the camera's own sizes says nothing about the raised ones.
+    gboolean proves_raise = self->raised_unproven && self->max_payload_hinted;
     // Look first, then check for a flush: one that comes meanwhile takes the picture.
-    gboolean picture = (self->reconnect_attempts > 0 || self->reset_recovery_used) && item != NULL
+    gboolean picture = (self->reconnect_attempts > 0 || self->reset_recovery_used || proves_raise)
+        && item != NULL
         && item != FLUSH_SENTINEL && buffer_has_picture(self->frame_format, item);
 
     if (queue_flushed(self, queue)) {
@@ -3027,6 +3042,8 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
     // (without this the recovery would fire at most once per session) but a
     // device that emits one frame and re-wedges cannot reset the port forever.
     self->consecutive_timeouts = 0;
+    if (proves_raise && picture)
+      self->raised_unproven = FALSE;
     if (self->reset_recovery_used && picture) {
       guint rearm_frames;
       GST_OBJECT_LOCK(self);

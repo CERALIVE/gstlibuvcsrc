@@ -57,7 +57,7 @@ for case in ("late split partial delta conflict carry repeat gate start4 start3 
         sys.exit("Missing live header case: " + name)
 for case in ("normal restart start_refused reopen_refused rejoin_start_refused reset_start_refused "
              "fallback unrelated count_refused caps_refused pipeline no_maximum live_same live_hint live_mode resume "
-             "sizes sizes_refused sizes_hint sizes_other").split():
+             "sizes sizes_refused sizes_silent sizes_hint sizes_other").split():
     name = "stream_control_" + case
     tests = [t for t in inventory if t["name"] == name]
     if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and

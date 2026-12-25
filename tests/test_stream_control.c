@@ -20,6 +20,7 @@ static GstBaseSrcClass *klass;
 static uvc_error_t clean_error; /* one shot: the negotiation after the hint */
 static uvc_error_t count_error;
 static guint32 start_fails_on;  /* payload the camera cannot start with */
+static guint32 silent_on;       /* payload it starts with but then sends nothing */
 static guint32 leftover;        /* payload already in a block to negotiate */
 static guint32 stated;          /* both sizes the camera answers with, 0 for the mock's */
 static guint32 picture_size;    /* the largest picture the last start allowed */
@@ -85,6 +86,9 @@ __wrap_uvc_start_streaming (uvc_device_handle_t *devh, uvc_stream_ctrl_t *ctrl,
   picture_size = ctrl->dwMaxVideoFrameSize;
   if (ctrl->dwMaxPayloadTransferSize == start_fails_on)
     return UVC_ERROR_NO_MEM;
+  if (silent_on)
+    mock_uvc_set_frame_mode (ctrl->dwMaxPayloadTransferSize == silent_on ?
+        MOCK_UVC_FRAME_SILENT : MOCK_UVC_FRAME_VALID);
   return __real_uvc_start_streaming (devh, ctrl, cb, user, flags);
 }
 
@@ -120,7 +124,7 @@ setup (void)
 {
   mock_uvc_reset ();
   clean_error = count_error = UVC_SUCCESS;
-  start_fails_on = leftover = stated = picture_size = starts = caps_calls = 0;
+  start_fails_on = silent_on = leftover = stated = picture_size = starts = caps_calls = 0;
   refuse_caps = FALSE;
   no_maximum = FALSE;
   self = g_object_new (GST_TYPE_LIBUVC_H264_SRC, NULL);
@@ -641,6 +645,40 @@ GST_START_TEST (test_stream_control_sizes_refused)
 }
 GST_END_TEST;
 
+/* The Pocket 3 accepts the room but sends nothing. Recovery must not ask for it again. */
+static void
+recover_from_silence (void)
+{
+  starts = 0;
+  silent_on = ROOM;
+  open_sized (0x2ca3, 0x0023, 1280, 720, STATED_720);
+  self->consecutive_timeouts = 4;       /* one silent second from a disconnect */
+  picture (STATED_720);
+  fail_unless_equals_int (picture_size, STATED_720);
+  fail_unless_equals_int (reads ("max-payload"), STATED_720);
+  fail_unless_equals_int (starts, 2);
+  /* Pictures at its own sizes do not show that the room works now. */
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  picture (STATED_720);
+  fail_unless_equals_int (starts, 3);
+  klass->stop (src);
+}
+
+/* After a port reset, after a reconnect, and then a new start, which tries the room again. */
+GST_START_TEST (test_stream_control_sizes_silent)
+{
+  gst_libuvc_h264_src_set_reset_device_hook (reset_port);
+  g_object_set (self, "reset-settle-max-ms", 1000u, NULL);
+  recover_from_silence ();
+  gst_libuvc_h264_src_set_reset_device_hook (NULL);
+  g_object_set (self, "reconnect", TRUE, "auto-port-reset", FALSE, NULL);
+  recover_from_silence ();
+  silent_on = 0;
+  open_sized (0x2ca3, 0x0023, 1280, 720, STATED_720);
+  picture (ROOM);
+}
+GST_END_TEST;
+
 /* A max-payload the camera accepted is used as it is. One it refused leaves the room. */
 GST_START_TEST (test_stream_control_sizes_hint)
 {
@@ -795,6 +833,7 @@ stream_control_suite (void)
   tcase_add_test (tc, test_stream_control_resume);
   tcase_add_test (tc, test_stream_control_sizes);
   tcase_add_test (tc, test_stream_control_sizes_refused);
+  tcase_add_test (tc, test_stream_control_sizes_silent);
   tcase_add_test (tc, test_stream_control_sizes_hint);
   tcase_add_test (tc, test_stream_control_sizes_other);
   suite_add_tcase (suite, tc);
