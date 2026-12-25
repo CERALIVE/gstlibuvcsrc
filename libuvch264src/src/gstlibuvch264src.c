@@ -2332,8 +2332,8 @@ gboolean gst_libuvc_h264_src_reset_silent_device(GstLibuvcH264Src *self) {
 
 /* Note the picture size a camera starts at and return the one before, 0 if unknown. Kept for
  * the process, because the engine makes a new element for every open. The key is the USB
- * address. A replugged camera may keep its number, and then the first picture after the
- * replug can take up to 1.2 s longer. */
+ * address. It may keep its number, and then the plugin can hold the first pictures after the
+ * replug: for 1.2 s, then until the next key picture. */
 static guint swap_last_size(guint camera, guint size) {
   static GMutex lock;
   static GHashTable *sizes;
