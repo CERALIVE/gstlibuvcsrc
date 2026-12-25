@@ -546,6 +546,12 @@ and by first-slice-of-picture detection when it does not. Nothing to configure.
 
 For HEVC, each picture gets its own timestamp even when several arrive together.
 For both codecs, capture waits for an IDR with slice data before forwarding video.
+When a picture is lost on the way from the camera, the ones after it can be broken until the
+next key picture (H.264 IDR, H.265 IRAP). The source holds them back, so a viewer sees a
+short standstill instead. After 2.5 seconds without a key picture it goes on anyway, and
+later losses hold nothing until the camera has sent one. That keeps cameras that send key
+pictures rarely or never (intra refresh) from standing still for longer or again and again.
+A picture that is damaged without the library noticing cannot be held back.
 The live source omits end markers (H.264 types 10 and 11, H.265 types 36 and 37).
 It sends no buffer for a delivery with no start code or only end markers.
 

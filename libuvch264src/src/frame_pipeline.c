@@ -544,6 +544,52 @@ static gboolean is_leftover(GstLibuvcH264Src *self, GstLibuvcHeaderUpdate *updat
     return FALSE;
 }
 
+/* Longest hold after a lost picture. Long enough for a camera with a key picture every two
+ * seconds, and below the three seconds without a picture that cerastream calls a stall. */
+#define LOSS_HOLD_MS 2500
+
+enum picture_kind { PICTURE_OTHER, PICTURE_KEY, PICTURE_LEADING };
+
+/* A key picture needs none from before it: an H.264 IDR, or an H.265 IRAP picture (BLA, IDR
+ * and CRA, 16 to 21). RASL pictures (8 and 9) follow one but also need some from before it. */
+static enum picture_kind picture_kind(enum uvc_frame_format format, const nal_unit_t *slice) {
+    if (format != UVC_FRAME_FORMAT_H265)
+        return slice->type == UNIT_FRAME_IDR ? PICTURE_KEY : PICTURE_OTHER;
+    const int type = (slice->ptr[nal_header_offset(slice)] >> 1) & 0x3F;
+    if (type >= 16 && type <= 21) return PICTURE_KEY;
+    return type == 8 || type == 9 ? PICTURE_LEADING : PICTURE_OTHER;
+}
+
+/* A picture is missing, so those after it can be broken until the next key picture. A camera
+ * may never send one: a loss during a hold does not extend it, and after one that ran out
+ * the next needs a key picture first. */
+static void hold_after_loss(GstLibuvcH264Src *self) {
+    if (!self->had_idr || self->hold_deadline || self->hold_expired) return;
+    self->hold_deadline = g_get_monotonic_time() + LOSS_HOLD_MS * G_TIME_SPAN_MILLISECOND;
+    GST_INFO_OBJECT(self, "Lost a picture, waiting for the next key picture");
+}
+
+/* TRUE for a picture that must not go out because it can depend on a lost one. */
+static gboolean hold_back(GstLibuvcH264Src *self, enum picture_kind kind) {
+    if (kind == PICTURE_KEY) return FALSE;
+    if (self->hold_deadline && g_get_monotonic_time() >= self->hold_deadline) {
+        self->hold_deadline = 0;
+        self->hold_expired = TRUE;
+        GST_WARNING_OBJECT(self, "No key picture within %d ms of a lost picture, going on "
+                           "without one", LOSS_HOLD_MS);
+    }
+    if (!self->hold_deadline && !(self->skip_leading && kind == PICTURE_LEADING)) return FALSE;
+    g_atomic_int_set(&self->pictures_held, TRUE);
+    return TRUE;
+}
+
+/* A key picture went out: everything after it can be shown again. */
+static void end_hold(GstLibuvcH264Src *self) {
+    self->skip_leading = self->hold_deadline || self->hold_expired;
+    self->hold_deadline = 0;
+    self->hold_expired = FALSE;
+}
+
 typedef enum {
     SETS_NONE,
     SETS_REPEATED,  /* the saved ones again, without an IDR: owed to the next IDR */
@@ -811,7 +857,8 @@ static gboolean publish(GstLibuvcH264Src *self, DeliveryTime *time, const Header
  *   - The element never renegotiates caps and never drops or duplicates frames
  *     to force the nominal cadence. Every delivered frame is forwarded exactly
  *     once with a strictly monotonic GST_BUFFER_OFFSET, so downstream can still
- *     detect real drops on the wire.
+ *     detect real drops on the wire. Only a picture that cannot be shown is left
+ *     out: before the first IDR, or after a lost one (see hold_back()).
  *   - A material, sustained divergence between the measured cadence and the
  *     negotiated fps is surfaced once via a one-time GST_INFO/WARNING for
  *     diagnostics; it does not change the stamping policy.
@@ -866,11 +913,11 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
     HeaderStage stage = { .wire = g_byte_array_new() };
     HeaderPrefix prefix = { .sets = g_byte_array_new() };
     GST_OBJECT_LOCK(self);
-    if (frame->sequence - self->last_sequence > 1)
-        clear_header_update(&self->pending);
+    const gboolean gap = frame->sequence - self->last_sequence > 1;
+    if (gap) clear_header_update(&self->pending);
     stage.update = self->pending;
     GST_OBJECT_UNLOCK(self);
-    self->last_sequence = frame->sequence;
+    if (gap) hold_after_loss(self);
     for (guint i = 0; i < stage.update.count; i++)
         append_set(stage.wire, &stage.update.set[i]);
 
@@ -882,6 +929,8 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
     if (!collect_nal_units(self->frame_format, data, data_bytes, &units, &c)) {
         GST_WARNING_OBJECT(self, "Dropping a frame, no memory to list its NAL units.");
         clear_header_update(&stage.update);
+    } else {
+        self->last_sequence = frame->sequence;
     }
 
     /* ONE GstBuffer per ACCESS UNIT, never per NAL. The pad template advertises
@@ -926,9 +975,12 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
 
         /* Drop everything ahead of the first keyframe so downstream never sees an
            undecodable leading fragment, and drop an AU that carried nothing but
-           parameter sets. Its sets stay pending. */
+           parameter sets. Its sets stay pending. After a loss the same goes for
+           what comes before the next key picture. */
+        const enum picture_kind kind =
+            has_slice ? picture_kind(self->frame_format, &units[slice]) : PICTURE_OTHER;
         GstBuffer *buffer = NULL;
-        if ((self->had_idr || has_idr) && payload_len > 0) {
+        if ((self->had_idr || has_idr) && payload_len > 0 && !hold_back(self, kind)) {
             prefix.action = SETS_NONE;
             prefix.len = 0;
             if (has_slice) choose_prefix(self, &stage, has_idr, &prefix);
@@ -958,6 +1010,7 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         if (buffer) {
             if (!publish(self, &time, &stage, buffer, has_slice, has_idr, prefix.action, &save))
                 break;
+            if (kind == PICTURE_KEY) end_hold(self);
             if (has_slice) {
                 clear_header_update(&stage.update);
                 g_byte_array_set_size(stage.wire, 0);

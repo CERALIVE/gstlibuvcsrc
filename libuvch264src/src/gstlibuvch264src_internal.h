@@ -181,6 +181,11 @@ struct _GstLibuvcH264Src {
    * camera last ran at another picture size and can still send pictures of that. 0 if it
    * did not. Set before each start, then only read by the feeder. */
   gint64 resize_deadline;
+  /* Hold after a lost picture, see hold_back(). All but pictures_held belong to the feeder. */
+  gint64 hold_deadline;    /* monotonic time at which the hold ends, 0 without one */
+  gboolean hold_expired;   /* the last hold ran out: no other before a key picture */
+  gboolean skip_leading;   /* H.265 pictures that need one from before the key picture */
+  gint pictures_held;      /* atomic: create() reads it to tell a hold from a silent camera */
   gboolean send_sps_pps;
   /* Kept from one delivery to the next. Guarded by GST_OBJECT_LOCK, because a flush drops
    * it while the feeder runs. */

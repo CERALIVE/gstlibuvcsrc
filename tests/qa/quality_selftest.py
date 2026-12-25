@@ -56,7 +56,7 @@ def exercise(root: Path, build: Path) -> None:
     for i, (data, reason, pictures) in enumerate([
         (a, "pre-idr", []), (params, "parameters", []),
         (slices, "", [params + slices]), (b, "packet-error", []),
-        (a + b, "", [a, b]), (params + slices + b"\0\0\1", "", [params + slices + b"\0\0\1"]),
+        (a + slices + b, "", [slices, b]), (params + slices + b"\0\0\1", "", [params + slices + b"\0\0\1"]),
     ]):
         file = root / f"input{i}"
         file.write_bytes(data)
@@ -102,7 +102,7 @@ def exercise(root: Path, build: Path) -> None:
     if ([len(r["aus"]) for r in rows] != [0, 0, 1, 0, 2, 1] or
             [r["suppression"] for r in rows] != ["pre-idr", "parameters", "", "packet-error", "", ""]):
         raise AssertionError(rows)
-    print("PASS multi-slice=1 two-pictures=2 bad=0 parameters=0 pre-idr=0 malformed-tail=1")
+    print("PASS multi-slice=1 held-after-loss=1 two-pictures=2 bad=0 parameters=0 pre-idr=0 malformed-tail=1")
     run("replay", "output exists")
     stale = copy.deepcopy(data)
     stale["artifacts"]["helper"]["sha256"] = "0" * 64

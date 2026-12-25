@@ -30,6 +30,32 @@ start code queues nothing and consumes no offset or timestamp.
 - Parameter sets are written immediately **before** the access unit's first slice, never at the head of the buffer, so an AUD stays the very first NAL of its access unit. Which sets go there is described under [parameter sets](#parameter-sets).
 - The pre-first-IDR gate, the SPS/PPS/VPS bounds clamp, and the write-on-change cache policy are unchanged.
 
+### Lost pictures
+
+libuvc drops a damaged picture whole and still counts it in `frame->sequence`. It also skips
+one that a slow callback did not fetch in time. Either way the next picture shows a gap, so
+the gap is the signal for a loss, and libuvc needs no other. A frame that this element drops
+because it has no memory to list its NAL units counts as a gap too.
+
+The pictures after a loss can depend on the lost one. After a gap nothing goes out until the
+next key picture: an H.264 IDR, or an H.265 IRAP picture (BLA, IDR or CRA, types 16 to 21).
+RASL pictures (8 and 9) behind that one stay back as well, because they also need a picture
+from before it. If the first picture after the gap is a key picture, nothing is held.
+
+A camera can use intra refresh and never send another key picture, or send one rarely, so:
+
+- A hold ends after `LOSS_HOLD_MS` (2.5 s), counted from the gap. Further losses do not make
+  it longer. That is enough for a key picture every 2 s, the Pocket 3 sends one every 30
+  pictures. It stays below the 3 s without a picture that cerastream calls a stall.
+- After a hold that ran out, later losses hold nothing until a key picture has gone out. A
+  camera that never sends one loses 2.5 s once per stream, not after every loss.
+
+The rule applies to every camera and only after the first IDR. Until then the gate is shut
+anyway, so a start or a reopen takes as long as before. The gate still needs an IDR to open,
+not a CRA. A flush and a picture that could not be copied hold nothing. Held pictures use no
+offset, and `create()` does not count them as silence. `tests/test_loss_hold.c` checks
+these rules.
+
 ### Parameter sets
 
 Sets that come before a picture's first slice belong to that picture. Later ones, also

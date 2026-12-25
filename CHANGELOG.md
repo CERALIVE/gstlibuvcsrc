@@ -7,6 +7,7 @@ Changes on main since v2026.9.0.
 - A camera selected by its USB address (`index="bus:<bus>:<addr>"`) is opened at that address only. Other cameras are no longer opened while looking for it.
 - Unplugging a camera selected that way during a stream is now reported at once, without the wait of up to 8 seconds. A cable that drops out briefly now raises the error too.
 - DJI Osmo Pocket 3: fewer garbled pictures after a change of picture size. It can still happen on the first start or after replugging. The first picture can take up to 1.2 seconds longer.
+- After a lost picture, the video now stands still for a moment instead of showing broken images. It goes on with the next full picture, which a DJI Osmo Pocket 3 sends about once a second. If none comes within 2.5 seconds, it goes on without one, as before.
 - The wrong built-in H.264 header is no longer used for other sizes or frame rates. It could give a green picture or wrong timing.
 - Better picture timing, especially for H.265.
 - When the library reports a lost stream, recovery now starts at once instead of after 5 seconds without a picture.
@@ -18,7 +19,7 @@ Changes on main since v2026.9.0.
 - With the new libuvc, a picture larger than the camera's stated limit is dropped instead of cut short. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - The LGPL-2.1 license text is included in the repository.
 
-Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size change was tried on this board with the previous libuvc, not yet with the new one. The change that reports an unplug at once has not been tested on a board. With the new libuvc, other cameras, modes and boards are untested.
+Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size change was tried on this board with the previous libuvc, not yet with the new one. The changes that report an unplug at once and stop the video after a lost picture have not been tested on a board. With the new libuvc, other cameras, modes and boards are untested.
 
 ## v2026.9.0 (2026-09-16)
 

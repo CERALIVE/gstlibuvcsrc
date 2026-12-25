@@ -493,6 +493,10 @@ static void reset_stream_state(GstLibuvcH264Src *self) {
   self->send_sps_pps = FALSE;
   self->saved_outdated = FALSE;
   self->header_warnings = 0;
+  self->hold_deadline = 0;
+  self->hold_expired = FALSE;
+  self->skip_leading = FALSE;
+  g_atomic_int_set(&self->pictures_held, FALSE);
   GST_OBJECT_LOCK(self);
   clear_header_update(&self->pending);
   reset_clock_locked(self);
@@ -2934,7 +2938,13 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
       // A pop timeout or libuvc's loss notice. A notice starts the recovery below
       // at once. Without one, sustained silence is how a disconnect is detected:
       // count consecutive timeouts; a single gap is tolerated, but
-      // DISCONNECT_TIMEOUT_COUNT in a row means the device is gone.
+      // DISCONNECT_TIMEOUT_COUNT in a row means the device is gone. Pictures held
+      // back after a loss are no silence: the camera did send them.
+      if (g_atomic_int_compare_and_exchange(&self->pictures_held, TRUE, FALSE) &&
+          !silent && !lost) {
+        self->consecutive_timeouts = 0;
+        continue;
+      }
       if (!silent && !lost && ++self->consecutive_timeouts < DISCONNECT_TIMEOUT_COUNT) {
         continue;
       }
@@ -3005,6 +3015,7 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
     // (without this the recovery would fire at most once per session) but a
     // device that emits one frame and re-wedges cannot reset the port forever.
     self->consecutive_timeouts = 0;
+    g_atomic_int_set(&self->pictures_held, FALSE);
     if (self->reset_recovery_used && picture) {
       guint rearm_frames;
       GST_OBJECT_LOCK(self);
