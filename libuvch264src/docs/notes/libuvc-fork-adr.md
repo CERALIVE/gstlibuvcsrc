@@ -45,19 +45,31 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 
 ## Fork URL
 
-> **CURRENT PIN (authoritative):** the build pins the fork at `main` commit
-> `01bb4af`, the candidate for `ceralive-v0.0.10.1`. `scripts/check-libuvc-fork.sh`
-> checks the two full commit IDs below against the build script.
+> **CURRENT PIN (authoritative):** the build pins the fork at commit
+> `9f9e0a5`, `main` after CERALIVE/libuvc #38, the `ceralive-v0.0.10.1` candidate.
+> `scripts/check-libuvc-fork.sh` checks the two full commit IDs below against the build script.
 
 - **Current release tag:** None yet. The build fetches the commit, not a tag or branch.
-- **Tag/HEAD commit SHA:** `01bb4afc9ebf6a4345654549293b551320601822`
+- **Tag/HEAD commit SHA:** `9f9e0a5bd7e3445032164ec57ba96ca9c147024b`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of HEAD.
-- **Supersedes:** `e6620fa0ba59caa74c21aa180eab0b2b21adaf2b` (PR #19), an ancestor.
+- **Supersedes:** `01bb4afc9ebf6a4345654549293b551320601822` (`main` after PR #34), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
-- **Hardware:** one camera in one mode passed a short check on one board. See "Board check"
-  below. No other camera, mode or board is qualified with this commit.
+- **Hardware:** this commit itself has not been run on a board. The board check of 2026-12-25
+  below used `81f8063`, the head of libuvc PR #36. Its library code is the same except for
+  the two changes of libuvc PR #37.
 
-**Why this pin moved.** It brings in upstream v0.0.10 and the fork's PRs #20 to #34.
+**Why this pin moved.** CERALIVE/libuvc #36 delivers compressed pictures whole when a
+camera states its sizes too low. The picture buffer grows up to four bytes per pixel,
+at most 128 MiB. A picture that the library cannot tell to be whole is dropped. With
+about 22 slices per picture a good picture can be dropped about every 17 to 40 minutes
+at 30 fps; with about 4 slices none were.
+
+CERALIVE/libuvc #37 makes two small changes. The exact interval call now accepts a payload
+above the camera's `GET_MAX`, which can still belong to a smaller mode that was set before.
+`uvc_close()` also handles the events of a USB context that the program supplied. That one
+does not affect the plugin, which lets libuvc create its context. PR #38 changes only docs.
+
+**Why the pin moved to `01bb4af`.** It brought in upstream v0.0.10 and the fork's PRs #20 to #34.
 What matters to the plugin:
 
 - An encoding unit no longer makes the library refuse a UVC 1.5 camera. The unit is
@@ -68,10 +80,11 @@ What matters to the plugin:
 - UVC 1.5 cameras get the 48-byte setup request of their specification, without a
   second try at 34 bytes.
 - `uvc_get_stream_ctrl_format_size()` accepts a payload above the camera's `GET_MAX`.
-  The exact interval call and the probe behind `max-payload` still refuse one above a
-  nonzero limit. `camera-compat.md` §3 explains which modes use which call.
-- A compressed picture above the camera's own `dwMaxVideoFrameSize` is dropped whole.
-  It was cut at the limit and delivered before.
+  The exact interval call still refused it, until libuvc PR #37. The probe behind `max-payload`
+  still refuses one above a nonzero limit. `camera-compat.md` §3 explains which modes use
+  which call.
+- A compressed picture above the camera's own `dwMaxVideoFrameSize` was dropped whole
+  instead of cut. libuvc PR #36 replaces this: such a picture now arrives whole.
 - If the first USB transfer of a stream start is refused, the error is now I/O, no
   permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other
   cause. All of these were `UVC_ERROR_IO`. Once the first transfer is accepted, the
@@ -87,6 +100,20 @@ What matters to the plugin:
   selected streaming interface. Before, an empty request block sent it to interface 0.
 
 The fork's `CHANGELOG.ceralive.md` has the full list.
+
+**Board check, 2026-12-25.** A DJI Osmo Pocket 3 in H.264 on a ROCK 5B+, with plugin
+PR #44 and `81f8063`. The camera filmed noise, and for one check a video on a screen.
+
+| Check | Result |
+|---|---|
+| 13 modes, about one minute each | All streamed. No cut, missing or lost picture after the first two seconds |
+| Pictures above the stated size | Whole at 1280x720, 25 fps: 21 in one minute, the largest at 118%. In the recordings of the other modes none was above it after the first two seconds |
+| 24 changes of picture size | **FAIL as written**, because one of ten stills was damaged. It shows the last picture before Stop, which was cut. The new size came through each time. In 22 of 25 sections of the received stream the last picture before a change or Stop was cut. An older build without PRs #36 (libuvc) and #44 (plugin) did the same, also in 22 of 25. Where it happens is not known. The owner chose to merge |
+| 20 stops and starts | Passed, no memory growth. Measured with a memory setting that is not the shipped one |
+| One unplug and replug | Reported at once, and the picture came back |
+| The hold after a lost picture | **Not shown.** The loss test lost no picture. Two holds began during the size changes, but the stream was closed about 0.05 s later |
+
+Not covered: H.265, a second camera, the Orange Pi and the changes of libuvc PR #37.
 
 **Board check, 2026-12-24.** A DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps, on a
 ROCK 5B+. The board ran a hand-installed test build of the engine, the same for both
@@ -113,7 +140,7 @@ libuvc. It does not show which change made the difference, or that a replug alwa
 The candidate logged `dropped an oversized parameter set` once, the original did not.
 The camera's data was not captured, so the cause is unknown.
 
-**Not run:**
+**Not run in that check:**
 
 - a second H.264 or H.265 camera (none was available)
 - other resolutions and frame rates, and resolution switches
@@ -133,7 +160,7 @@ fork no longer asks for CMake 3.1.
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        01bb4afc9ebf6a4345654549293b551320601822
+GIT_TAG        9f9e0a5bd7e3445032164ec57ba96ca9c147024b
 ```
 
 ### Historical pin: `e6620fa`
@@ -337,10 +364,14 @@ and retains the descriptor guards. Update the build pin and this ADR together
 and rerun the guards and tests. Otherwise restore the previous plugin package
 with its matching library.
 
-To go back from `01bb4af` to `e6620fa`, revert the entire pin PR. That
-also restores the library file name in `tests/package-contract.sh`, the two extra
-checks in `scripts/check-libuvc-fork.sh` and the CMake policy flag, which every older
-fork needs with CMake 4.
+To go back from `9f9e0a5` to `01bb4af`, revert plugin PR #44. That also removes the
+whole-picture check from the guard and the hold after a lost picture. Do not keep the hold
+with `01bb4af`: a key picture above the stated size would count as a loss there.
+
+To go back further to `e6620fa`, also revert the 0.0.10 pin PR. That restores the library
+file name in `tests/package-contract.sh`, the two extra checks in
+`scripts/check-libuvc-fork.sh` and the CMake policy flag, which every older fork needs with
+CMake 4.
 
 ---
 
@@ -355,7 +386,7 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 
 1. **SHA pinning:** The fork's default branch HEAD must be pinned in build files by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
-3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version` or version 0.0.10. It must also reject an ADR that documents another commit than the build uses.
+3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10 or whole compressed pictures. It must also reject an ADR that documents another commit than the build uses.
 4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.
 5. **Test suite green:** All existing ctest targets must pass against the fork-sourced libuvc, including sanitizer variants.
 

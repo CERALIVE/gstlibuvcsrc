@@ -33,6 +33,23 @@ no unit at all. `growth` has pictures of 1 to 200 slices. `refused` fails the ar
 when it is made and when it has to grow. Nothing of that delivery may go out, and the next
 one must be whole. The test executable wraps `g_try_realloc_n`.
 
+## Lost pictures
+
+Run `ctest --test-dir build/qa -R '^loss_hold_' --output-on-failure --no-tests=error`.
+Each case skips a number in `frame->sequence`, which is how libuvc shows a loss, and checks
+which pictures still go out, on a counted clock.
+`avc` and `hevc` hold everything until the next key picture, `hevc` with each of the six
+types, and `avc` also lets the numbers wrap around. `leading` drops the RASL pictures of
+the CRA that ended a hold, but not of any other. `bound` has no key picture: the hold ends
+to the microsecond, more losses do not extend it, and there is no other until a key picture
+came. `start` loses pictures before the first IDR and reopens the camera during a hold, after
+one that ran out and again. `next` has the key picture right after the gap, alone and
+between two others. `memory` drops a frame for want of memory. `silence` runs `create()`:
+a hold after a pause must not reset the camera, and one that is gone afterwards must still be
+noticed after five seconds. `unplug` reports the camera gone during a hold: `create()` must
+react at once, without waiting. The test executable wraps `g_get_monotonic_time`,
+`g_cond_wait_until`, `g_try_realloc_n` and `g_async_queue_timeout_pop`.
+
 ## Clock resets
 
 Run `ctest --test-dir build/qa -R '^clock_reset_' --output-on-failure --no-tests=error`.

@@ -34,21 +34,29 @@ reject() {
 }
 
 previous=e6620fa0ba59caa74c21aa180eab0b2b21adaf2b
+cut=01bb4afc9ebf6a4345654549293b551320601822
 
 # This older fork has the first three capabilities but none of the later ones.
-reject f3eda761b69acdfa6c0ffc02119b2bda172b9d46 4 \
+reject f3eda761b69acdfa6c0ffc02119b2bda172b9d46 5 \
 	uvc_get_stream_ctrl_format_size_interval UVC_STREAM_NOTIFY_LOSS \
-	uvc_get_spec_version 'project version 0.0.10'
+	uvc_get_spec_version 'project version 0.0.10' \
+	'whole compressed pictures'
 echo 'PASS: matching pins without exact frame intervals are rejected'
 
 # This one requests exact intervals but cannot tell a callback its stream is lost.
-reject 6143e9b3c593bc42e7420ca8a684aac45f68de1f 3 UVC_STREAM_NOTIFY_LOSS \
-	uvc_get_spec_version 'project version 0.0.10'
+reject 6143e9b3c593bc42e7420ca8a684aac45f68de1f 4 UVC_STREAM_NOTIFY_LOSS \
+	uvc_get_spec_version 'project version 0.0.10' \
+	'whole compressed pictures'
 echo 'PASS: matching pins without the lost-stream notice are rejected'
 
 # The previous pin has every change of ours but not upstream's 0.0.10.
-reject "$previous" 2 uvc_get_spec_version 'project version 0.0.10'
+reject "$previous" 3 uvc_get_spec_version 'project version 0.0.10' \
+	'whole compressed pictures'
 echo 'PASS: matching pins from before libuvc 0.0.10 are rejected'
+
+# This one cuts a picture at the size the camera states.
+reject "$cut" 1 'whole compressed pictures'
+echo 'PASS: matching pins that cut large pictures are rejected'
 
 pin=$(sed -nE 's/^FORK_SHA="([0-9a-f]{40})".*/\1/p' scripts/build-libuvc.sh)
 guard "$pin" "$previous" 1

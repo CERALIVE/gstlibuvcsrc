@@ -1155,6 +1155,15 @@ set(_hevc_picture_cases
 add_gstcheck_multicase_test(test_hevc_picture
   "${STATIC_SUITE_SANITIZER}" "${_hevc_picture_cases}")
 
+add_static_gstcheck_exe(test_loss_hold
+  WRAP g_get_monotonic_time g_cond_wait_until g_try_realloc_n g_async_queue_timeout_pop)
+set(_loss_hold_cases "")
+foreach(scenario avc hevc leading bound start next memory silence unplug)
+  list(APPEND _loss_hold_cases "loss_hold_${scenario}:test_loss_hold_${scenario}")
+endforeach()
+add_gstcheck_multicase_test(test_loss_hold
+  "${STATIC_SUITE_SANITIZER}" "${_loss_hold_cases}")
+
 add_static_gstcheck_exe(test_nal_scan WRAP g_try_realloc_n)
 target_compile_options(test_nal_scan PRIVATE -finstrument-functions)
 set(_nal_scan_cases "")

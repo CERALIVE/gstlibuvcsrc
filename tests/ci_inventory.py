@@ -18,6 +18,12 @@ for case in "avc hevc growth refused".split():
     if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
         "GST_CHECKS=test_" + name in p["value"] for p in tests[0]["properties"]):
         sys.exit("Missing scan case: " + name)
+for case in "avc hevc leading bound start next memory silence unplug".split():
+    name = "loss_hold_" + case
+    tests = [t for t in inventory if t["name"] == name]
+    if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
+        "GST_CHECKS=test_" + name in p["value"] for p in tests[0]["properties"]):
+        sys.exit("Missing lost picture case: " + name)
 for case in ("atomic short close rename denied selector component empty unset relative root "
              "root_link parent retry orphan symlink partial snapshot limits "
              "directory_link directory_warnings").split():

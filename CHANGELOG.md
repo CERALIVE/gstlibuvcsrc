@@ -7,6 +7,7 @@ Changes on main since v2026.9.0.
 - A camera selected by its USB address (`index="bus:<bus>:<addr>"`) is opened at that address only. Other cameras are no longer opened while looking for it.
 - Unplugging a camera selected that way during a stream is now reported at once, without the wait of up to 8 seconds. A cable that drops out briefly now raises the error too.
 - DJI Osmo Pocket 3: fewer garbled pictures after a change of picture size. It can still happen on the first start or after replugging. The first picture can take up to 1.2 seconds longer.
+- After a lost picture, the video now stands still for a moment instead of showing broken images. It goes on with the next full picture, which a DJI Osmo Pocket 3 sends about once a second. If none comes within 2.5 seconds, it goes on without one, as before.
 - The wrong built-in H.264 header is no longer used for other sizes or frame rates. It could give a green picture or wrong timing.
 - Better picture timing, especially for H.265.
 - When the library reports a lost stream, recovery now starts at once instead of after 5 seconds without a picture.
@@ -14,11 +15,11 @@ Changes on main since v2026.9.0.
 - A camera refused before streaming starts now says why (unplugged, busy, no permission, out of memory, unsupported mode).
 - A camera without pan, tilt and zoom support no longer crashes the plugin.
 - A pan, tilt or zoom move that sends no data is now reported as failed.
-- The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy.
-- With the new libuvc, a picture larger than the camera's stated limit is dropped instead of cut short. A UVC 1.5 camera that refuses the longer setup request cannot be used.
+- The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy. A camera that asks for more data per USB transfer than its stated maximum is no longer refused for that.
+- With the new libuvc, a picture larger than the camera's stated limit arrives whole instead of cut short. Now and then a good picture can be dropped. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - The LGPL-2.1 license text is included in the repository.
 
-Hardware check: the new libuvc was tried only with a DJI Osmo Pocket 3 at 1080p30 (H.264) on a ROCK 5B+. The picture-size change was tried on this board with the previous libuvc, not yet with the new one. The change that reports an unplug at once has not been tested on a board. With the new libuvc, other cameras, modes and boards are untested.
+Hardware check: on 2026-12-25 this version ran on a ROCK 5B+ with a DJI Osmo Pocket 3 (H.264). It used the packaged libuvc before its last two small changes. At 1280x720 and 25 fps, pictures larger than the camera's stated limit arrived whole. The one-minute recordings of the other sizes and frame rates had no such picture once the stream was running, so this is not shown for them. The picture size was changed 24 times, and the new size came through each time. The last picture before a size change or Stop was often cut off at the bottom. An older version does the same. One unplug during a stream was reported at once. The standstill after a lost picture has not been shown on a board. No other camera was tried with this version.
 
 ## v2026.9.0 (2026-09-16)
 
