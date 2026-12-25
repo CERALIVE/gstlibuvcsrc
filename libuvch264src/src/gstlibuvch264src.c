@@ -2361,10 +2361,32 @@ static uvc_error_t gst_libuvc_h264_src_start_once(GstLibuvcH264Src *self) {
   return res;
 }
 
+/* Make room for the pictures of a camera that sends larger ones than it states. Both sizes
+ * have to grow: one is the USB request, the other the picture buffer. The camera first sees
+ * them when the stream starts, so they count as a hint, and if it refuses them the clean
+ * retry starts on its own sizes. A max-payload it accepted stays as it is. */
+static void gst_libuvc_h264_src_raise_sizes(GstLibuvcH264Src *self) {
+  uvc_stream_ctrl_t *ctrl = &self->uvc_ctrl;
+  uvc_quirk_limits_t limits;
+  uvc_quirks_limits(self->negotiated_vid, self->negotiated_pid, &limits);
+  const guint32 least = limits.min_start_size;
+
+  if (self->max_payload_hinted ||
+      (ctrl->dwMaxVideoFrameSize >= least && ctrl->dwMaxPayloadTransferSize >= least))
+    return;
+  GST_INFO_OBJECT(self, "starting with room for %u bytes; the camera states %u for a picture "
+                  "and %u for a payload", least, ctrl->dwMaxVideoFrameSize,
+                  ctrl->dwMaxPayloadTransferSize);
+  ctrl->dwMaxVideoFrameSize = MAX(ctrl->dwMaxVideoFrameSize, least);
+  ctrl->dwMaxPayloadTransferSize = MAX(ctrl->dwMaxPayloadTransferSize, least);
+  self->max_payload_hinted = TRUE;
+}
+
 /* A camera can accept the hint but fail to start on this link. Give each
  * handle one clean retry, within the original recovery budget. */
 static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
                                                     gint64 deadline) {
+  gst_libuvc_h264_src_raise_sizes(self);
   uvc_error_t res = gst_libuvc_h264_src_start_once(self);
   if (res >= 0 || !self->max_payload_hinted)
     return res;
@@ -2379,8 +2401,8 @@ static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
     return res;
 
   GST_WARNING_OBJECT(self,
-      "stream start failed with max-payload override (%s); retrying with "
-      "device-negotiated payload", uvc_strerror(res));
+      "stream start failed with a payload size the camera did not choose (%s); "
+      "retrying with the device-negotiated one", uvc_strerror(res));
   gst_libuvc_h264_src_commit_ctrl(self, &ctrl, FALSE);
   // The camera can answer another rate, which has another built-in header.
   prepare_headers(self, FALSE);

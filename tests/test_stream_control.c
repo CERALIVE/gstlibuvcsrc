@@ -10,6 +10,8 @@
 #define HINT 32768u
 #define EDIT 65536u
 #define INTERVAL (GST_SECOND / 30)
+#define STATED_720 276480u      /* what the Pocket 3 states at 1280x720 */
+#define ROOM 2488320u           /* and at 3840x2160 */
 
 static GstLibuvcH264Src *self;
 static GstBaseSrc *src;
@@ -19,6 +21,8 @@ static uvc_error_t clean_error; /* one shot: the negotiation after the hint */
 static uvc_error_t count_error;
 static guint32 start_fails_on;  /* payload the camera cannot start with */
 static guint32 leftover;        /* payload already in a block to negotiate */
+static guint32 stated;          /* both sizes the camera answers with, 0 for the mock's */
+static guint32 picture_size;    /* the largest picture the last start allowed */
 static gint starts, caps_calls;
 static gboolean refuse_caps;
 static gboolean no_maximum;     /* the camera does not answer GET_MAX */
@@ -50,7 +54,10 @@ __wrap_uvc_get_stream_ctrl_format_size (uvc_device_handle_t *devh,
     ctrl->dwMaxPayloadTransferSize = CAMERA;
     return UVC_ERROR_INVALID_MODE;
   }
-  return __real_uvc_get_stream_ctrl_format_size (devh, ctrl, format, w, h, fps);
+  uvc_error_t res = __real_uvc_get_stream_ctrl_format_size (devh, ctrl, format, w, h, fps);
+  if (res == UVC_SUCCESS && stated)
+    ctrl->dwMaxVideoFrameSize = ctrl->dwMaxPayloadTransferSize = stated;
+  return res;
 }
 
 /* The mock fails whichever plain negotiation comes next. Arming that with the
@@ -75,6 +82,7 @@ __wrap_uvc_start_streaming (uvc_device_handle_t *devh, uvc_stream_ctrl_t *ctrl,
     uvc_frame_callback_t *cb, void *user, uint8_t flags)
 {
   starts++;
+  picture_size = ctrl->dwMaxVideoFrameSize;
   if (ctrl->dwMaxPayloadTransferSize == start_fails_on)
     return UVC_ERROR_NO_MEM;
   return __real_uvc_start_streaming (devh, ctrl, cb, user, flags);
@@ -112,7 +120,7 @@ setup (void)
 {
   mock_uvc_reset ();
   clean_error = count_error = UVC_SUCCESS;
-  start_fails_on = leftover = starts = caps_calls = 0;
+  start_fails_on = leftover = stated = picture_size = starts = caps_calls = 0;
   refuse_caps = FALSE;
   no_maximum = FALSE;
   self = g_object_new (GST_TYPE_LIBUVC_H264_SRC, NULL);
@@ -574,6 +582,106 @@ GST_START_TEST (test_stream_control_resume)
 }
 GST_END_TEST;
 
+/* Opens a camera that states `size` bytes for a picture and for a payload. Each time at
+ * another USB address, so a Pocket 3 does not wait for its restart at a new picture size. */
+static void
+open_sized (guint16 vid, guint16 pid, guint16 width, guint16 height, guint32 size)
+{
+  static guint8 address = 1;
+  mock_uvc_set_device_descriptor (0, vid, pid, NULL, 1, address++);
+  mock_uvc_set_format_mode (MOCK_UVC_FORMAT_CUSTOM_GEOMETRY);
+  mock_uvc_set_geometry (width, height, 333333);
+  stated = size;
+  negotiate ();
+}
+
+/* The Pocket 3 sends keyframes larger than it states, and libuvc cuts them at either size.
+ * Every mode starts with the room of its largest one, and so does a reopened handle. */
+GST_START_TEST (test_stream_control_sizes)
+{
+  static const struct { guint16 width, height; guint32 stated; } modes[] = {
+    {1280, 720, STATED_720}, {720, 1280, STATED_720},
+    {1920, 1080, 622080}, {1080, 1920, 622080},
+    {3840, 2160, ROOM}, {3840, 2160, ROOM + 1}, /* never less than it states */
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (modes); i++) {
+    const guint32 room = MAX (modes[i].stated, ROOM);
+    open_sized (0x2ca3, 0x0023, modes[i].width, modes[i].height, modes[i].stated);
+    picture (room);
+    fail_unless_equals_int (picture_size, room);
+    fail_unless_equals_int (reads ("max-payload"), room);
+    fail_unless (gst_libuvc_h264_src_reconnect (self));
+    picture (room);
+    fail_unless_equals_int (picture_size, room);
+    fail_unless_equals_int (starts, 2 * (i + 1));
+    klass->stop (src);
+  }
+  fail_unless_equals_int (mock_uvc_probe_call_count (), 0);
+}
+GST_END_TEST;
+
+/* A Pocket 3 that does not start with that room starts with its own sizes, as before. One
+ * that states them itself has nothing to go back to. */
+GST_START_TEST (test_stream_control_sizes_refused)
+{
+  start_fails_on = ROOM;
+  open_sized (0x2ca3, 0x0023, 1280, 720, STATED_720);
+  picture (STATED_720);
+  fail_unless_equals_int (picture_size, STATED_720);
+  fail_unless_equals_int (reads ("max-payload"), STATED_720);
+  fail_unless_equals_int (starts, 2);
+  fail_unless (gst_libuvc_h264_src_reconnect (self));
+  picture (STATED_720);
+  fail_unless_equals_int (starts, 4);
+  klass->stop (src);
+
+  open_sized (0x2ca3, 0x0023, 3840, 2160, ROOM);
+  fail_unless_equals_int (create (), GST_FLOW_ERROR);
+  fail_unless_equals_int (starts, 5);
+}
+GST_END_TEST;
+
+/* A max-payload the camera accepted is used as it is. One it refused leaves the room. */
+GST_START_TEST (test_stream_control_sizes_hint)
+{
+  g_object_set (self, "max-payload", HINT, NULL);
+  open_sized (0x2ca3, 0x0023, 1280, 720, STATED_720);
+  picture (HINT);
+  fail_unless_equals_int (picture_size, STATED_720);
+  klass->stop (src);
+
+  mock_uvc_set_payload_mode (MOCK_UVC_PAYLOAD_REJECT);
+  open_sized (0x2ca3, 0x0023, 1280, 720, STATED_720);
+  picture (ROOM);
+  fail_unless_equals_int (picture_size, ROOM);
+  fail_unless_equals_int (starts, 2);
+}
+GST_END_TEST;
+
+/* Every other camera starts with exactly what it states, and once. */
+GST_START_TEST (test_stream_control_sizes_other)
+{
+  static const guint16 others[][2] = {
+    {0x2ca3, 0x0020}, {0x2ca3, 0x0024}, {0x2ca2, 0x0023}, {0x19f7, 0x0080}, {0, 0},
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (others); i++) {
+    start_fails_on = 0;
+    starts = 0;
+    open_sized (others[i][0], others[i][1], 1280, 720, STATED_720);
+    picture (STATED_720);
+    fail_unless_equals_int (picture_size, STATED_720);
+    fail_unless_equals_int (starts, 1);
+    klass->stop (src);
+
+    start_fails_on = STATED_720;
+    negotiate ();
+    fail_unless_equals_int (create (), GST_FLOW_ERROR);
+    fail_unless_equals_int (starts, 2);
+    klass->stop (src);
+  }
+}
+GST_END_TEST;
+
 #define WIDE "video/x-h264, width=(int)1920"
 static gboolean (*real_negotiate) (GstBaseSrc *);
 static GAsyncQueue *answers;
@@ -685,6 +793,10 @@ stream_control_suite (void)
   tcase_add_test (tc, test_stream_control_live_hint);
   tcase_add_test (tc, test_stream_control_live_mode);
   tcase_add_test (tc, test_stream_control_resume);
+  tcase_add_test (tc, test_stream_control_sizes);
+  tcase_add_test (tc, test_stream_control_sizes_refused);
+  tcase_add_test (tc, test_stream_control_sizes_hint);
+  tcase_add_test (tc, test_stream_control_sizes_other);
   suite_add_tcase (suite, tc);
   return suite;
 }

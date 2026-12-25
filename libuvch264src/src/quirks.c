@@ -27,6 +27,7 @@ void quirks_limits_in(const uvc_quirk_entry_t *table, gsize n,
 
     out->flags = 0;
     out->max_pixel_rate = 0;
+    out->min_start_size = 0;
 
     const uvc_quirk_entry_t *row = quirks_find_row(table, n, vid, pid);
     if (row == NULL) {
@@ -34,6 +35,7 @@ void quirks_limits_in(const uvc_quirk_entry_t *table, gsize n,
     }
 
     out->flags = row->flags;
+    out->min_start_size = row->min_start_size;
     /* Resolving the flag HERE is what lets every caller test max_pixel_rate
      * alone; a row that carries a rate without the flag imposes no cap. */
     if (row->flags & QUIRK_MAX_PIXEL_RATE) {
@@ -305,10 +307,20 @@ static const uvc_quirk_header_t g_every_camera_headers[] = {
  * camera, 1.16 s after the start at the latest. Behind the new size's header the leftovers
  * made the ROCK's decoder time out and reset: after 13 of 21 size changes on 2026-12-23, and
  * after none of 46 opens at the same size.
+ *
+ * min_start_size: the camera states width x height x 0.3 bytes for a picture and for a
+ * payload alike, 276480 at 720p and 622080 at 1080p, and sends some keyframes that are
+ * larger. libuvc then cuts the picture at that size and hands it on as whole, with its
+ * bottom missing until the next keyframe. In the raw captures of 2026-12-24 (ROCK 5B+, a
+ * screen full of noise) 26 of 810 pictures were cut that way, at 720p all 15 keyframes after
+ * the start. 2488320 is what the camera states at 4K, where none of 2157 recorded frames was
+ * damaged. In a simulated camera raising both sizes gave whole pictures and raising one did
+ * not. Not yet confirmed on the camera: neither that it starts with these numbers nor that
+ * its keyframes are whole then.
  * --------------------------------------------------------------------------- */
 static const uvc_quirk_entry_t g_uvc_quirk_table[] = {
     { 0x2ca3, 0x0023, QUIRK_MAX_PIXEL_RATE | QUIRK_RESTARTS_ON_RESIZE, 248832000u,
-      g_pocket3_headers, G_N_ELEMENTS(g_pocket3_headers) },
+      g_pocket3_headers, G_N_ELEMENTS(g_pocket3_headers), 2488320u },
 };
 
 #ifdef LIBUVCH264SRC_TESTING

@@ -76,7 +76,11 @@ typedef struct {
  * the parameters those flags need, plus the camera's own built-in H.264 headers.
  *
  * `max_pixel_rate` is read ONLY when QUIRK_MAX_PIXEL_RATE is set, so a row that
- * does not use the flag simply leaves it out (C zero-initialises the tail). */
+ * does not use the flag simply leaves it out (C zero-initialises the tail).
+ *
+ * `min_start_size` is for a camera that sends pictures larger than it states. libuvc
+ * asks USB for the stated size and cuts such a picture there. A start raises both sizes
+ * the camera states, of a picture and of a payload, to at least this many bytes. */
 typedef struct {
     guint16 vid;
     guint16 pid;
@@ -84,9 +88,10 @@ typedef struct {
     guint64 max_pixel_rate;
     const uvc_quirk_header_t *h264_headers; /* one per size and rate, or NULL */
     gsize h264_header_count;
+    guint32 min_start_size; /* 0 = start with the sizes the camera states */
 } uvc_quirk_entry_t;
 
-/* The mode-selection limits a matched quirk row imposes, resolved from its flags.
+/* The limits a matched quirk row imposes on mode selection and stream start.
  * An all-zero value is what every unquirked device gets: no limit at all.
  *
  * `max_pixel_rate` is 0 unless the row set QUIRK_MAX_PIXEL_RATE, so callers test
@@ -94,6 +99,7 @@ typedef struct {
 typedef struct {
     guint32 flags;
     guint64 max_pixel_rate; /* 0 = unlimited */
+    guint32 min_start_size; /* 0 = as the camera states */
 } uvc_quirk_limits_t;
 
 /* Pure lookup over a caller-supplied table (n rows). Returns the `flags` of the

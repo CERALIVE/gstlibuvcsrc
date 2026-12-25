@@ -50,7 +50,7 @@ Keep the five `cache_load_` cases and their `LOAD_CASE` values aligned with CI.
 See [saved header files](../../tests/README.md#saved-header-files).
 Keep the forty-six `live_headers_` cases and their `HEADER_CASE` values aligned with CI.
 See [live headers](../../tests/README.md#live-headers).
-Keep the sixteen `stream_control_` cases and their `GST_CHECKS` filters aligned with CI.
+Keep the twenty `stream_control_` cases and their `GST_CHECKS` filters aligned with CI.
 See [stream control](../../tests/README.md#stream-control).
 Keep the twenty-three `recovery_budget_` cases and their `GST_CHECKS` filters aligned with CI.
 See [recovery budget](../../tests/README.md#recovery-budget).

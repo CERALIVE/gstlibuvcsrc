@@ -211,7 +211,8 @@ GST_START_TEST (test_quirks_production_table_unrelated_devices_untouched)
 
     uvc_quirk_limits_t limits;
     uvc_quirks_limits (vid, pid, &limits);
-    fail_unless (limits.flags == 0 && limits.max_pixel_rate == 0,
+    fail_unless (limits.flags == 0 && limits.max_pixel_rate == 0
+        && limits.min_start_size == 0,
         "%04x:%04x must get zeroed limits", vid, pid);
 
     /* An uncapped device may select anything, including the rate that is phantom
@@ -240,6 +241,10 @@ GST_START_TEST (test_quirks_osmo_row_caps_phantom_rates)
   fail_unless (limits.max_pixel_rate == OSMO_MAX_PIXEL_RATE,
       "expected a %u px/s cap, got %" G_GUINT64_FORMAT, OSMO_MAX_PIXEL_RATE,
       limits.max_pixel_rate);
+
+  /* What the camera states at 3840x2160, for every mode: test_stream_control_sizes. */
+  fail_unless (limits.min_start_size == 3840 * 2160 * 3 / 10,
+      "expected room for 2488320 bytes, got %u", limits.min_start_size);
 
   /* The three PHANTOM rates: advertised at 4K, provably deliver nothing. */
   fail_if (uvc_quirk_mode_selectable (&limits, 3840, 2160, 60),
@@ -300,8 +305,13 @@ GST_START_TEST (test_quirks_limits_pure_lookup)
     /* A rate WITHOUT the flag: the flag is what arms the cap, so this row must
      * impose no limit at all. */
     { 0x1111, 0x2222, 0, 1000u },
+    { 0x3333, 0x4444, 0, 0, NULL, 0, 700u },
   };
   uvc_quirk_limits_t limits;
+
+  quirks_limits_in (table, G_N_ELEMENTS (table), 0x3333, 0x4444, &limits);
+  fail_unless (limits.min_start_size == 700u && limits.flags == 0
+      && limits.max_pixel_rate == 0, "only the row's start size must come through");
 
   quirks_limits_in (table, G_N_ELEMENTS (table), QUIRK_TEST_VID, QUIRK_TEST_PID,
       &limits);
@@ -318,8 +328,8 @@ GST_START_TEST (test_quirks_limits_pure_lookup)
       "an unarmed cap must select everything");
 
   quirks_limits_in (table, G_N_ELEMENTS (table), 0xdead, 0xbeef, &limits);
-  fail_unless (limits.flags == 0 && limits.max_pixel_rate == 0,
-      "a miss must zero the limits");
+  fail_unless (limits.flags == 0 && limits.max_pixel_rate == 0
+      && limits.min_start_size == 0, "a miss must zero the limits");
 
   quirks_limits_in (NULL, 0, QUIRK_TEST_VID, QUIRK_TEST_PID, &limits);
   fail_unless (limits.flags == 0 && limits.max_pixel_rate == 0,

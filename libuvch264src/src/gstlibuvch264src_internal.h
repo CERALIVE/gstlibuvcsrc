@@ -126,8 +126,9 @@ struct _GstLibuvcH264Src {
    * form a proper happens-before. */
   guint max_payload;
   guint max_payload_effective;
-  /* uvc_ctrl carries an override the device accepted. Set together with uvc_ctrl
-   * on the streaming thread; a failed start asks it whether a clean retry helps. */
+  /* uvc_ctrl carries sizes the camera did not choose: a max-payload it accepted, or the
+   * room its quirk row asks for. Set together with uvc_ctrl on the streaming thread; a
+   * failed start asks it whether a clean retry helps. */
   gboolean max_payload_hinted;
   /* The handle that is open now accepted uvc_ctrl. Nothing starts without this. */
   gboolean ctrl_accepted;

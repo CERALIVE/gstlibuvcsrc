@@ -1506,6 +1506,10 @@ set(_stream_control_cases
   "stream_control_live_hint:test_stream_control_live_hint"
   "stream_control_live_mode:test_stream_control_live_mode"
   "stream_control_resume:test_stream_control_resume"
+  "stream_control_sizes:test_stream_control_sizes"
+  "stream_control_sizes_refused:test_stream_control_sizes_refused"
+  "stream_control_sizes_hint:test_stream_control_sizes_hint"
+  "stream_control_sizes_other:test_stream_control_sizes_other"
 )
 add_gstcheck_multicase_test(test_stream_control
   "${STATIC_SUITE_SANITIZER}" "${_stream_control_cases}")

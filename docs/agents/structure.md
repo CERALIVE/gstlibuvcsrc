@@ -14,7 +14,7 @@ gstlibuvcsrc/
 │   │   ├── spspps_cache.{c,h}          # SPS/PPS/VPS disk cache (path safety, resolution key)
 │   │   ├── spspps_path.h               # Pure path-builder (no GObject dep, unit-testable)
 │   │   ├── ptz_control.{c,h}           # PTZ probe/set helpers + control socket bind/unbind/thread
-│   │   ├── quirks.{c,h}                 # Generic table-driven pixel-rate limits, caps filtering and per-size, per-rate built-in H.264 headers; injectable test rows
+│   │   ├── quirks.{c,h}                 # Generic table-driven pixel-rate limits, start sizes, caps filtering and per-size, per-rate built-in H.264 headers; injectable test rows
 │   │   └── usb_port_recovery.{c,h}      # deep USB recovery: device `authorized` / port `disable` rung (no GObject, no libuvc, sysfs-root parameterized)
 │   ├── docs/notes/
 │   │   ├── reconnect-spike.md          # Spike verdict: libuvc dead-handle teardown is SAFE
@@ -55,7 +55,7 @@ gstlibuvcsrc/
 │   ├── test_cve_2026_1991.c # CVE-2026-1991 regression: null-deref guard in scan-streaming path
 │   ├── test_cache_race.c    # SPS/PPS cache concurrent read/write race (TSan)
 │   ├── test_transfer_buffers.c # transfer-buffers property: sentinel/clamp/reconnect re-arm
-│   ├── test_stream_control.c # Refused payload hints, buffer counts, starts and caps; read-back per handle
+│   ├── test_stream_control.c # Refused payload hints, buffer counts, starts and caps; read-back per handle; Pocket 3 start sizes
 │   ├── test_recovery_budget.c # Reset deadline and reconnect attempts on a counted clock; only pictures count
 │   ├── test_frame_rate.c    # Rate choice, exact intervals and the camera's answer, across reopen and fallback
 │   ├── test_quirks.c        # vid:pid quirk lookup/limits, universal probe-retry policy, Osmo pixel-rate cap, synthetic-row caps filtering

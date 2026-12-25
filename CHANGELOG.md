@@ -7,6 +7,7 @@ Changes on main since v2026.9.0.
 - A camera selected by its USB address (`index="bus:<bus>:<addr>"`) is opened at that address only. Other cameras are no longer opened while looking for it.
 - Unplugging a camera selected that way during a stream is now reported at once, without the wait of up to 8 seconds. A cable that drops out briefly now raises the error too.
 - DJI Osmo Pocket 3: fewer garbled pictures after a change of picture size. It can still happen on the first start or after replugging. The first picture can take up to 1.2 seconds longer.
+- DJI Osmo Pocket 3: at 720p and 1080p, a detailed scene could lose the lower part of the picture. The plugin now leaves room for this camera's larger pictures. It needs as much USB memory for that as at 4K. Not yet confirmed on the camera.
 - The wrong built-in H.264 header is no longer used for other sizes or frame rates. It could give a green picture or wrong timing.
 - Better picture timing, especially for H.265.
 - When the library reports a lost stream, recovery now starts at once instead of after 5 seconds without a picture.
