@@ -127,13 +127,15 @@ these limits:
 - `min_start_size`: for cameras that send pictures larger than they state. libuvc cuts
   such a picture and hands it on as whole. A start raises both stated sizes, of a picture
   and of a payload, to at least this many bytes. If the camera does not start with them,
-  the source starts once more with the camera's own.
+  the source starts once more with the camera's own. If it starts but sends no picture,
+  later reopens in that session use the camera's own too.
 
 The table holds **one** row: the DJI Osmo Pocket 3 (`2ca3:0023`), capped at
 `3840x2160x30` = 248 832 000 px/s. Its starts have room for 2 488 320 bytes, what it
 states at 4K. A test program confirmed on the camera that pictures above its stated
-size then arrive whole at 1280x720 at 30 and 25 fps and 720x1280 at 30 fps. This
-element has not been tried on it with these sizes yet. The same row carries the
+size then arrive whole at 1280x720 at 30 and 25 fps. At 720x1280 at 30 fps that was seen
+only in a run with both sizes at 552 960 bytes, not with this value. This element has
+not been tried on it with these sizes yet. The same row carries the
 camera's own H.264 SPS and PPS for each of the 13 modes the source opens (1280x720 and
 720x1280 at 30 and 25 fps; 1920x1080, 1080x1920 and 3840x2160 at 30, 25 and 24 fps),
 captured on the ROCK on 2026-12-21 from firmware 01.06.10.04. The source puts them in
