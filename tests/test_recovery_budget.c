@@ -651,6 +651,7 @@ static const struct {
   gboolean back;
 } lost[] = {
   {"bus:1:8", {0}, 1, 1, 0, 0, FALSE},
+  {"bus:1:8", {0}, 0, 0, 0, 0, FALSE}, /* the only camera was unplugged: empty list */
   {"bus:1:8", {OPEN, 1, UVC_ERROR_NO_DEVICE}, 2, 1, 525 * MS, 1, FALSE},
   {"bus:1:8", {OPEN, 1, UVC_ERROR_NO_DEVICE}, 2, 2, 535 * MS, 2, TRUE},
   {"bus:1:8", {LIST, 1, UVC_ERROR_IO}, 2, 2, 535 * MS, 1, TRUE},
