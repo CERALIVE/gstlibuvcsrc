@@ -108,7 +108,7 @@ PR #44 and `81f8063`. The camera filmed noise, and for one check a video on a sc
 |---|---|
 | 13 modes, about one minute each | All streamed. No cut, missing or lost picture after the first two seconds |
 | Pictures above the stated size | Whole at 1280x720, 25 fps: 21 in one minute, the largest at 118%. In the recordings of the other modes none was above it after the first two seconds |
-| 24 changes of picture size | The new size came through each time. In 22 of 25 sections of the received stream the last picture before a change or Stop was cut. An older build shows the same, and where it happens is not known |
+| 24 changes of picture size | **FAIL as written**, because one of ten stills was damaged. It shows the last picture before Stop, which was cut. The new size came through each time. In 22 of 25 sections of the received stream the last picture before a change or Stop was cut. An older build without PRs #36 (libuvc) and #44 (plugin) did the same, also in 22 of 25. Where it happens is not known. The owner chose to merge |
 | 20 stops and starts | Passed, no memory growth. Measured with a memory setting that is not the shipped one |
 | One unplug and replug | Reported at once, and the picture came back |
 | The hold after a lost picture | **Not shown.** The loss test lost no picture. Two holds began during the size changes, but the stream was closed about 0.05 s later |

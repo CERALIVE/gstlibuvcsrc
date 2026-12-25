@@ -32,10 +32,14 @@ start code queues nothing and consumes no offset or timestamp.
 
 ### Lost pictures
 
-libuvc drops a damaged picture whole and still counts it in `frame->sequence`. It also skips
-one that a slow callback did not fetch in time. Either way the next picture shows a gap, so
-the gap is the signal for a loss, and libuvc needs no other. A frame that this element drops
-because it has no memory to list its NAL units counts as a gap too.
+libuvc drops a damaged picture whole and normally still counts it in `frame->sequence`. A
+picture that a slow callback did not fetch in time is counted as well. The next picture then
+shows a gap, and that gap is the only sign of a lost picture that this element acts on. A
+frame that the element itself drops because it has no memory to list its NAL units counts as a gap too.
+
+Not every loss shows. If a USB request fails without reporting any bytes, there can be no gap
+at all (CERALIVE/libuvc #36). Then nothing is held, and the pictures after the loss can look
+broken until the next key picture.
 
 The pictures after a loss can depend on the lost one. After a gap nothing goes out until the
 next key picture: an H.264 IDR, or an H.265 IRAP picture (BLA, IDR or CRA, types 16 to 21).
