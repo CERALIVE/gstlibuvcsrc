@@ -14,7 +14,7 @@
 #      to delegate to the script (i.e. NOT carry a second, drift-prone SHA).
 #
 #   2. CAPABILITY PRESENCE: the fork at the pinned SHA is MISSING any of the
-#      eight capabilities checked here. The fork merges upstream's release tags
+#      nine capabilities checked here. The fork merges upstream's release tags
 #      and keeps its own changes on top (see the ADR), so this checks what the
 #      pinned commit provides, not how far it is from upstream:
 #        a. UVC_FRAME_FORMAT_H265            in include/  (H.265 format enum)
@@ -26,6 +26,7 @@
 #        f. uvc_get_spec_version             in public header and source
 #        g. project version 0.0.10           in CMakeLists.txt
 #        h. whole compressed pictures        tests/whole_picture_assertions.c
+#        i. video endpoint cleared on stop   libusb_clear_halt() in src/stream.c
 #
 # The fork is PUBLIC (ADR: fork-visibility PUBLIC) — the clone uses NO
 # credentials, deploy keys, or tokens. A failure to clone without auth is itself
@@ -239,9 +240,16 @@ else
 	bad "MISSING capability: whole compressed pictures"
 fi
 
+# 2i. Without this, some bulk cameras give no picture at the next start.
+if grep -Eq 'libusb_clear_halt[[:space:]]*\(' "${WORK}/src/stream.c"; then
+	ok "capability: video endpoint cleared on stop (libusb_clear_halt in src/stream.c)"
+else
+	bad "MISSING capability: video endpoint cleared on stop"
+fi
+
 # --- Summary ----------------------------------------------------------------
 if [ "${fail_count}" -eq 0 ]; then
-	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 8 capabilities) ==="
+	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 9 capabilities) ==="
 	exit 0
 else
 	log "=== SUMMARY: ${fail_count} CHECK(S) FAILED ==="
