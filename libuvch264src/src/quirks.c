@@ -315,8 +315,11 @@ static const uvc_quirk_header_t g_every_camera_headers[] = {
  * screen full of noise) 26 of 810 pictures were cut that way, at 720p all 15 keyframes after
  * the start. 2488320 is what the camera states at 4K, where none of 2157 recorded frames was
  * damaged. In a simulated camera raising both sizes gave whole pictures and raising one did
- * not. Not yet confirmed on the camera: neither that it starts with these numbers nor that
- * its keyframes are whole then.
+ * not. Confirmed on the camera the same day with a test program, not yet with this element:
+ * it streamed in all five modes tried, and pictures above the stated size arrived whole at
+ * 720p30, 720p25 and 720x1280@30, the largest 536570 bytes. At 1080p30 and 720x1280@25 none
+ * was above it. The camera answers a probe for these sizes with its own, so the start does
+ * not ask first.
  * --------------------------------------------------------------------------- */
 static const uvc_quirk_entry_t g_uvc_quirk_table[] = {
     { 0x2ca3, 0x0023, QUIRK_MAX_PIXEL_RATE | QUIRK_RESTARTS_ON_RESIZE, 248832000u,

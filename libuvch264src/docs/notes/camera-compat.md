@@ -131,7 +131,9 @@ these limits:
 
 The table holds **one** row: the DJI Osmo Pocket 3 (`2ca3:0023`), capped at
 `3840x2160x30` = 248 832 000 px/s. Its starts have room for 2 488 320 bytes, what it
-states at 4K. That has not been confirmed on the camera yet. The same row carries the
+states at 4K. A test program confirmed on the camera that pictures above its stated
+size then arrive whole at 1280x720 at 30 and 25 fps and 720x1280 at 30 fps. This
+element has not been tried on it with these sizes yet. The same row carries the
 camera's own H.264 SPS and PPS for each of the 13 modes the source opens (1280x720 and
 720x1280 at 30 and 25 fps; 1920x1080, 1080x1920 and 3840x2160 at 30, 25 and 24 fps),
 captured on the ROCK on 2026-12-21 from firmware 01.06.10.04. The source puts them in
