@@ -531,7 +531,10 @@ rejoin (gpointer next)
 {
   GstBaseSrc *src = GST_BASE_SRC (camera);
   gst_element_set_state (bin, GST_STATE_PAUSED);
-  GST_BASE_SRC_GET_CLASS (src)->unlock_stop (src);      /* PAUSED left it flushing */
+  /* PAUSED only interrupts create(). If that returns after the next PLAYING, GstBaseSrc
+   * takes it for a stop and no picture follows. A flush waits until it has returned. */
+  gst_element_send_event (camera, gst_event_new_flush_start ());
+  gst_element_send_event (camera, gst_event_new_flush_stop (FALSE));
   g_atomic_pointer_set (&next_camera, next);
   closing = TRUE;
   gboolean back = gst_libuvc_h264_src_reconnect ((GstLibuvcH264Src *) src);
