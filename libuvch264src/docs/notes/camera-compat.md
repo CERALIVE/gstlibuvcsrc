@@ -346,12 +346,14 @@ the bus to begin with.
 
 ## 3. Fork-Backport Provenance Table
 
-### libuvc 0.0.10 candidate: one camera mode checked
+### libuvc 0.0.10 candidate: one camera checked
 
-The build pins fork commit `81f80636035e08960faa3247d82d0a4efbb2ee8c`, which includes
+The build pins fork commit `9f9e0a5bd7e3445032164ec57ba96ca9c147024b`, which includes
 upstream v0.0.10. The matrix in §1 and the measurements in §2 were made with older
-commits and do not carry over. Only the DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps,
-has had a short check, with the earlier pin `01bb4af`. This pin has not been tested on a board. The [fork ADR](libuvc-fork-adr.md) lists what passed
+commits and do not carry over. Only the DJI Osmo Pocket 3 has been tried, in H.264 on a
+ROCK 5B+: 1920x1080 at 30 fps with `01bb4af`, and its 13 modes with `81f8063`. The library
+code of this pin differs from `81f8063` only by the two changes of CERALIVE/libuvc #37,
+which have not been run on a camera. The [fork ADR](libuvc-fork-adr.md) lists what passed
 and what was not run. Treat every other row and mode as unqualified. Check these on
 every camera:
 
@@ -360,7 +362,7 @@ every camera:
 | UVC 1.5 cameras get a 48-byte setup request, with no second try at 34 bytes | The camera's UVC version, and whether it still negotiates |
 | An encoding unit is skipped instead of making libuvc refuse a UVC 1.5 camera. Its controls are not available | Whether a camera that was refused now opens and offers its formats. It can still be refused for another reason |
 | If a streaming interface has no descriptors of its own, those of its first endpoint that has any are read | Whether a camera that showed no formats now offers them |
-| One of the two calls that choose a mode now accepts a payload above the camera's `GET_MAX`. The other still refuses it | The steps in "Payload above `GET_MAX`" below |
+| Both calls that choose a mode now accept a payload above the camera's `GET_MAX` | The steps in "Payload above `GET_MAX`" below |
 | A compressed picture above `dwMaxVideoFrameSize` arrives whole. A picture that cannot be told to be whole is dropped | The largest picture against the limit the camera states |
 | If the first USB transfer of a start is refused, the error is I/O, no permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other cause. All were `UVC_ERROR_IO` | The bus error, and whether the camera failed when it was opened, when its mode was chosen or when the stream started. This row covers only the start |
 | A pan, tilt or zoom write that carries no bytes fails | The `PTZ probe:` log line and what each command answers |
@@ -377,8 +379,8 @@ which interval that number finds for the same size:
   offers that.
 
 If the lookup finds the chosen interval, the element calls
-`uvc_get_stream_ctrl_format_size()`, which accepts any payload. Otherwise it calls
-`uvc_get_stream_ctrl_format_size_interval()`, which refuses a payload above `GET_MAX`.
+`uvc_get_stream_ctrl_format_size()`. Otherwise it calls
+`uvc_get_stream_ctrl_format_size_interval()`. Both accept a payload above `GET_MAX`.
 A camera that lists only 333667 for 30000/1001 gets the first call: both come to 29.
 
 To test both calls, leave `max-payload` at 0 and work on one frame size:
@@ -394,9 +396,9 @@ To test both calls, leave `max-payload` at 0 and work on one frame size:
    reads back the payload in effect.
 
 The result says something about the limit only if `GET_MAX` answered with a payload other
-than 0 and the camera then answered with a larger one. In that case the first call goes on
-to start the stream. The second is tried twice and ends in `Unable to get stream control:
-Invalid mode`. The previous pin refused both.
+than 0 and the camera then answered with a larger one. In that case both calls go on to
+start the stream. With `01bb4af` and `81f8063` the second one was tried twice and ended in
+`Unable to get stream control: Invalid mode`. `e6620fa` refused both.
 
 ### Backports up to `ceralive-v0.0.7.9`
 

@@ -15,7 +15,7 @@ Changes on main since v2026.9.0.
 - A camera refused before streaming starts now says why (unplugged, busy, no permission, out of memory, unsupported mode).
 - A camera without pan, tilt and zoom support no longer crashes the plugin.
 - A pan, tilt or zoom move that sends no data is now reported as failed.
-- The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy.
+- The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy. A camera that asks for more data per USB transfer than its stated maximum is no longer refused for that.
 - With the new libuvc, a picture larger than the camera's stated limit arrives whole instead of cut short. Now and then a good picture can be dropped. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - The LGPL-2.1 license text is included in the repository.
 

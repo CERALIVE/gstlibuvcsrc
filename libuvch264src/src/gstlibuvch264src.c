@@ -712,8 +712,8 @@ static int gst_libuvc_h264_src_probe_stream_ctrl(GstLibuvcH264Src *self,
 
     /* Discard any previous payload hint before negotiating this mode. Both
      * libuvc helpers clear all but the interface number before each optional
-     * GET_MAX, so a retry never reuses the previous reply. Only the exact
-     * interval helper treats a nonzero GET_MAX payload as a ceiling. */
+     * GET_MAX, so a retry never reuses the previous reply. Both accept a
+     * larger payload than GET_MAX. */
     *ctrl = (uvc_stream_ctrl_t) {0};
 
     if (policy == PROBE_POLICY_DOUBLE) {
