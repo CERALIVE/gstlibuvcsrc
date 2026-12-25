@@ -113,8 +113,9 @@ size does not wait. `resize_between` sends the 1080p picture with its own sets t
 between 4K and 720p. `resize_bound` ends the wait without the camera's sets, and the next IDR
 gets the built-in ones; it also checks the 1.2 s. `resize_retry` fails the first start at the
 new size. `resize_unknown` opens a Pocket 3 whose last size is not known, first in a new
-process and then at a new USB address: old pictures are held back there too, and it checks the
-0.65 s. `resize_other` checks that another camera does not wait.
+process and then at a new USB address: old pictures are held back there too, also when the
+first start fails and is retried, and it checks the 0.65 s. `resize_other` checks that another
+camera does not wait.
 
 The pictures are real bytes from the Pocket 3, captured through this element on the
 ROCK on 2026-12-21: the first three files in a first session (firmware not read), the

@@ -1287,7 +1287,8 @@ GST_END_TEST;
 
 /* The first open in a process does not know the last size, and neither does one at a USB address
  * that is new to it. Pictures of another size are held back there too, but only for 0.65 s:
- * mostly the size is the same, and then the camera sends no sets. */
+ * mostly the size is the same, and then the camera sends no sets. A first start that fails
+ * leaves the size unknown: the retry still waits. */
 GST_START_TEST (test_session_resize_unknown)
 {
   const gint64 limit = 650 * G_TIME_SPAN_MILLISECOND;
@@ -1312,6 +1313,14 @@ GST_START_TEST (test_session_resize_unknown)
   g_autoptr (GBytes) again = first_out (NULL, au);
   fail_unless (self->resize_deadline >= before + limit &&
       self->resize_deadline <= g_get_monotonic_time () + limit, "another limit");
+  mock_uvc_set_device_descriptor (0, 0x2ca3, 0x0023, "CAM-A", 1, 10);
+  next_open (3840, 2160);
+  klass->stop (src);
+  g_object_set (self, "max-payload", 32768u, NULL);
+  start (AVC);
+  start_fails = TRUE;
+  g_autoptr (GBytes) retried = first_out (old, au);
+  expect_front (retried, au, NULL);
 }
 GST_END_TEST;
 
