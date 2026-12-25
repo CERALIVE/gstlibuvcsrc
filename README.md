@@ -521,10 +521,11 @@ Limits:
 - Saved and live headers stay keyed by resolution, not rate. After a rate change at the
   same resolution, headers the camera sent at the old rate stay in front until it sends
   new ones; the Pocket 3 does on every rate change.
-- The first start in a process, and the first after the Pocket 3 is plugged in again, does not
-  know the last resolution and does not wait, so a few pictures of another one can still come
-  first. A firmware that sends another 1080p header can still get that one picture through
-  between 4K and 720p.
+- The first start in a process does not know the last resolution and does not wait, so a few
+  pictures of another one can still come first. The same is true after the Pocket 3 is plugged
+  in again and gets a new USB number. It may keep its number, and then the plugin can hold the
+  first pictures after the replug: for 1.2 s, then until the next key picture. A firmware that
+  sends another 1080p header can still get that one picture through between 4K and 720p.
 - A header cannot repair pictures the camera itself sends wrong. After a fast same-mode
   reopen the Pocket 3 can first send a short burst of stale pictures, and after a replug
   or power cycle data that is not video. Both are separate follow-ups.
