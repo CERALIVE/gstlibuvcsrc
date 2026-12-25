@@ -1509,6 +1509,7 @@ set(_stream_control_cases
   "stream_control_sizes:test_stream_control_sizes"
   "stream_control_sizes_refused:test_stream_control_sizes_refused"
   "stream_control_sizes_silent:test_stream_control_sizes_silent"
+  "stream_control_sizes_kept:test_stream_control_sizes_kept"
   "stream_control_sizes_hint:test_stream_control_sizes_hint"
   "stream_control_sizes_other:test_stream_control_sizes_other"
 )

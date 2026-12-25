@@ -2044,7 +2044,7 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   self->reconnect_attempts = 0;
   self->reset_recovery_used = FALSE;
   self->frames_since_reset = 0;
-  self->raised_unproven = FALSE;
+  self->raised_sizes = RAISED_SIZES_UNTRIED;
   self->deep_recovery_used = FALSE;
   self->exact_bus_session = FALSE;
   usb_recovery_target_clear(&self->recovery_target);
@@ -2366,7 +2366,8 @@ static uvc_error_t gst_libuvc_h264_src_start_once(GstLibuvcH264Src *self) {
  * have to grow: one is the USB request, the other the picture buffer. The camera first sees
  * them when the stream starts, so they count as a hint, and if it refuses them the clean
  * retry starts on its own sizes. A max-payload it accepted stays as it is. A camera can also
- * accept them and then send nothing, so once that happened no reopen asks for them again.
+ * accept them and never send a picture, and then no reopen asks for them again. Once one
+ * came with them a silent reopen proves nothing: that is common after a port reset.
  * TRUE if they were raised. */
 static gboolean gst_libuvc_h264_src_raise_sizes(GstLibuvcH264Src *self) {
   uvc_stream_ctrl_t *ctrl = &self->uvc_ctrl;
@@ -2377,7 +2378,7 @@ static gboolean gst_libuvc_h264_src_raise_sizes(GstLibuvcH264Src *self) {
   if (self->max_payload_hinted ||
       (ctrl->dwMaxVideoFrameSize >= least && ctrl->dwMaxPayloadTransferSize >= least))
     return FALSE;
-  if (self->raised_unproven) {
+  if (self->raised_sizes == RAISED_SIZES_SILENT) {
     GST_WARNING_OBJECT(self, "no picture came after a start with room for %u bytes; "
                        "starting with the camera's own sizes", least);
     return FALSE;
@@ -2395,11 +2396,13 @@ static gboolean gst_libuvc_h264_src_raise_sizes(GstLibuvcH264Src *self) {
  * handle one clean retry, within the original recovery budget. */
 static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
                                                     gint64 deadline) {
+  if (self->raised_sizes == RAISED_SIZES_WAITING)
+    self->raised_sizes = RAISED_SIZES_SILENT;
   gboolean raised = gst_libuvc_h264_src_raise_sizes(self);
   uvc_error_t res = gst_libuvc_h264_src_start_once(self);
   if (res >= 0 || !self->max_payload_hinted) {
-    if (raised)
-      self->raised_unproven = TRUE;
+    if (raised && self->raised_sizes == RAISED_SIZES_UNTRIED)
+      self->raised_sizes = RAISED_SIZES_WAITING;
     return res;
   }
 
@@ -2953,10 +2956,9 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
       lost = TRUE;
       item = NULL;
     }
-    // A picture from the camera's own sizes says nothing about the raised ones.
-    gboolean proves_raise = self->raised_unproven && self->max_payload_hinted;
     // Look first, then check for a flush: one that comes meanwhile takes the picture.
-    gboolean picture = (self->reconnect_attempts > 0 || self->reset_recovery_used || proves_raise)
+    gboolean picture = (self->reconnect_attempts > 0 || self->reset_recovery_used
+            || self->raised_sizes == RAISED_SIZES_WAITING)
         && item != NULL
         && item != FLUSH_SENTINEL && buffer_has_picture(self->frame_format, item);
 
@@ -3042,8 +3044,8 @@ static GstFlowReturn gst_libuvc_h264_src_create(GstPushSrc *src, GstBuffer **buf
     // (without this the recovery would fire at most once per session) but a
     // device that emits one frame and re-wedges cannot reset the port forever.
     self->consecutive_timeouts = 0;
-    if (proves_raise && picture)
-      self->raised_unproven = FALSE;
+    if (self->raised_sizes == RAISED_SIZES_WAITING && picture)
+      self->raised_sizes = RAISED_SIZES_WORK;
     if (self->reset_recovery_used && picture) {
       guint rearm_frames;
       GST_OBJECT_LOCK(self);

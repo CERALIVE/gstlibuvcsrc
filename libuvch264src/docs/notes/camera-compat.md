@@ -127,8 +127,8 @@ these limits:
 - `min_start_size`: for cameras that send pictures larger than they state. libuvc cuts
   such a picture and hands it on as whole. A start raises both stated sizes, of a picture
   and of a payload, to at least this many bytes. If the camera does not start with them,
-  the source starts once more with the camera's own. If it starts but sends no picture,
-  later reopens in that session use the camera's own too.
+  the source starts once more with the camera's own. If it starts but never sends a
+  picture, later reopens in that session use the camera's own too.
 
 The table holds **one** row: the DJI Osmo Pocket 3 (`2ca3:0023`), capped at
 `3840x2160x30` = 248 832 000 px/s. Its starts have room for 2 488 320 bytes, what it

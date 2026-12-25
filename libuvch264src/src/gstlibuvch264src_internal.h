@@ -130,10 +130,14 @@ struct _GstLibuvcH264Src {
    * room its quirk row asks for. Set together with uvc_ctrl on the streaming thread; a
    * failed start asks it whether a clean retry helps. */
   gboolean max_payload_hinted;
-  /* A start with the room of the quirk row succeeded, but no picture has come from it.
-   * While this is set no start asks for that room. start() clears it, and so does a
-   * picture that came with it. Streaming thread only. */
-  gboolean raised_unproven;
+  /* Whether the camera sends pictures when started with the room of its quirk row. One
+   * picture settles it until the next start(). Streaming thread only. */
+  enum {
+    RAISED_SIZES_UNTRIED, /* no start with them succeeded */
+    RAISED_SIZES_WAITING, /* this stream has them, and no picture has come yet */
+    RAISED_SIZES_SILENT,  /* that stream ended without a picture: do not raise again */
+    RAISED_SIZES_WORK,    /* a picture came with them: raise at every reopen */
+  } raised_sizes;
   /* The handle that is open now accepted uvc_ctrl. Nothing starts without this. */
   gboolean ctrl_accepted;
   /* Opt-in USB transfer-buffer count override (Task 11, fork A2

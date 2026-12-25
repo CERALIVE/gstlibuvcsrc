@@ -232,7 +232,9 @@ Osmo Pocket 3 in five modes and checks that every start and reopen has room for
 2488320 bytes, for a picture and for a payload. `sizes_refused` fails the start with
 that room and requires a picture with the camera's own sizes. `sizes_silent` starts with
 that room but sends no picture. The reopen after a port reset and after a reconnect must
-use the camera's own sizes, and only a new start may try the room again. `sizes_hint` checks an
+use the camera's own sizes, and only a new start may try the room again. `sizes_kept` has a
+picture with that room first. After a silent reopen the next picture must still have it, both
+after a port reset and after a reconnect. `sizes_hint` checks an
 accepted and a refused `max-payload` on it. `sizes_other` checks that other cameras
 start with exactly the sizes they state, and only once. None of them shows what the
 real camera does. This fixture wraps the libuvc negotiation, buffer count and start calls.
