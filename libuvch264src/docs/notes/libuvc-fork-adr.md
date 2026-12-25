@@ -54,7 +54,8 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of HEAD.
 - **Supersedes:** `e6620fa0ba59caa74c21aa180eab0b2b21adaf2b` (PR #19), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
-- **Hardware:** one camera in one mode passed a short check on one board. See "Board check"
+- **Hardware:** one camera was checked on one board, in the 13 H.264 modes the plugin opens
+  on it. At 720p and 1080p some pictures lost their lower part. See "Board check"
   below. No other camera, mode or board is qualified with this commit.
 
 **Why this pin moved.** It brings in upstream v0.0.10 and the fork's PRs #20 to #34.
@@ -70,8 +71,10 @@ What matters to the plugin:
 - `uvc_get_stream_ctrl_format_size()` accepts a payload above the camera's `GET_MAX`.
   The exact interval call and the probe behind `max-payload` still refuse one above a
   nonzero limit. `camera-compat.md` §3 explains which modes use which call.
-- A compressed picture above the camera's own `dwMaxVideoFrameSize` is dropped whole.
-  It was cut at the limit and delivered before.
+- A compressed picture that passes the camera's own `dwMaxVideoFrameSize` over several
+  payloads is dropped whole. It was cut at the limit and delivered before. A picture sent
+  as a single payload larger than the camera states is still cut there and delivered. The
+  DJI Osmo Pocket 3 does that.
 - If the first USB transfer of a stream start is refused, the error is now I/O, no
   permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other
   cause. All of these were `UVC_ERROR_IO`. Once the first transfer is accepted, the
@@ -113,7 +116,7 @@ libuvc. It does not show which change made the difference, or that a replug alwa
 The candidate logged `dropped an oversized parameter set` once, the original did not.
 The camera's data was not captured, so the cause is unknown.
 
-**Not run:**
+**Not run in this check:**
 
 - a second H.264 or H.265 camera (none was available)
 - other resolutions and frame rates, and resolution switches
@@ -124,6 +127,10 @@ The camera's data was not captured, so the cause is unknown.
 - the frame rate measured at the receiver
 - the new plugin with the old library
 - the branch after its rebase onto plugin PR #39
+
+A second check in the night to 2026-12-25 covered two of these with the same camera and
+board: the other resolutions and frame rates with resolution switches, and the plugin after
+that rebase (`bdf160a`). Its results are under "Hardware check" in `CHANGELOG.md`.
 
 **Build requirements.** The fork now needs CMake 3.21 and libusb 1.0.21. Trixie and
 Bookworm have both. The old `CMAKE_POLICY_VERSION_MINIMUM` flag is gone, since the

@@ -355,12 +355,13 @@ the bus to begin with.
 
 ## 3. Fork-Backport Provenance Table
 
-### libuvc 0.0.10 candidate: one camera mode checked
+### libuvc 0.0.10 candidate: one camera checked
 
 The build pins fork commit `01bb4afc9ebf6a4345654549293b551320601822`, which includes
 upstream v0.0.10. The matrix in §1 and the measurements in §2 were made with older
-commits and do not carry over. Only the DJI Osmo Pocket 3 at 1920x1080 H.264, 30 fps,
-has had a short check with this pin. The [fork ADR](libuvc-fork-adr.md) lists what passed
+commits and do not carry over. Only the DJI Osmo Pocket 3 has been checked with this pin,
+in the 13 H.264 modes the source opens on it. At 720p and 1080p some pictures lost their
+lower part. The [fork ADR](libuvc-fork-adr.md) lists what passed
 and what was not run. Treat every other row and mode as unqualified. Check these on
 every camera:
 
@@ -370,7 +371,7 @@ every camera:
 | An encoding unit is skipped instead of making libuvc refuse a UVC 1.5 camera. Its controls are not available | Whether a camera that was refused now opens and offers its formats. It can still be refused for another reason |
 | If a streaming interface has no descriptors of its own, those of its first endpoint that has any are read | Whether a camera that showed no formats now offers them |
 | One of the two calls that choose a mode now accepts a payload above the camera's `GET_MAX`. The other still refuses it | The steps in "Payload above `GET_MAX`" below |
-| A compressed picture above `dwMaxVideoFrameSize` is dropped whole, not cut | The largest picture against the limit the camera states |
+| A compressed picture that passes `dwMaxVideoFrameSize` over several payloads is dropped whole, not cut. One sent as a single payload larger than the camera states, as on the Pocket 3, is still cut there and delivered | The largest picture against the limit the camera states |
 | If the first USB transfer of a start is refused, the error is I/O, no permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other cause. All were `UVC_ERROR_IO` | The bus error, and whether the camera failed when it was opened, when its mode was chosen or when the stream started. This row covers only the start |
 | A pan, tilt or zoom write that carries no bytes fails | The `PTZ probe:` log line and what each command answers |
 
