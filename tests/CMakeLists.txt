@@ -1083,7 +1083,7 @@ foreach(scenario avc hevc codec selector geometry reopen restart reload setter b
                  builtin_nocache builtin_file builtin_modes builtin_rate builtin_answer
                  builtin_retry builtin_shared builtin_no_rate builtin_shared_live
                  builtin_no_rate_reopen builtin_no_rate_change resize resize_between
-                 resize_bound resize_retry resize_other)
+                 resize_bound resize_retry resize_unknown resize_other)
   list(APPEND _session_cases "cache_session_${scenario}:test_session_${scenario}")
 endforeach()
 add_gstcheck_multicase_test(test_cache_session

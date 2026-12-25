@@ -63,15 +63,23 @@ would become part of the next set's start code. What goes out with the update it
 
 One rule comes first. A camera whose quirk row has `QUIRK_RESTARTS_ON_RESIZE` restarts its
 encoder at another picture size, but can still send pictures of the old one. If it last
-started at another size in this process, an IDR does not open the gate until it brings an SPS
-that the row does not list for another size. Until then the IDR is dropped with its sets, and
-the gate drops the pictures behind it. After `RESIZE_HOLD_MS`, counted from the start, the
-table applies to any IDR again, so a camera that sends no sets is late but never stuck. The
-last size is kept per USB address and only for these cameras. A start that fails does not
-count. The deadline only decides about an IDR without the camera's sets: a restart that comes
-later still opens the gate. So the first picture after such a start is the camera's restart,
-which took up to 1.16 s in the captures; a consumer that gives a camera less time to deliver
-can give up on it. The `cache_session_resize*` cases check these rules.
+started at another size in this process, or its last size is unknown, an IDR does not open the
+gate until it brings an SPS that the row does not list for another size. Until then the IDR is
+dropped with its sets, and the gate drops the pictures behind it. After `RESIZE_HOLD_MS`, or
+`UNKNOWN_SIZE_HOLD_MS` for an unknown last size, both counted from the start, the table applies
+to any IDR again, so a camera that sends no sets is late but never stuck. The last size is kept
+per USB address and only for these cameras. After a replug at the same address it still counts;
+at a new address it is unknown. A start that fails does not count. The deadline only decides
+about an IDR without the camera's sets: a restart that comes later still opens the gate. So the
+first picture after a change of size is the camera's restart, which took up to 1.16 s in the
+captures; a consumer that gives a camera less time to deliver can give up on it. The
+`cache_session_resize*` cases check these rules.
+
+The hold for an unknown size is shorter because the size is usually the same. Then the camera
+sends no sets, and the first picture is the first IDR after the hold. It sends one every 30
+pictures, so that is up to 1.25 s later. The engine gives a camera 2 s at Start. In 66 recorded
+opens at the same size, a hold of 1.2 s puts 8 first pictures past that, and 0.65 s none (1.87 s
+at most). In the 26 recorded size changes the last leftover picture came after 0.64 s.
 
 Saved, default and new sets are never combined into one update. A refused set does not
 stop the picture or the other sets. A set split off into an earlier delivery is kept, but

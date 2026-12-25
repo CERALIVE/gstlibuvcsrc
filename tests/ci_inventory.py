@@ -31,7 +31,7 @@ for case in ("avc hevc codec selector geometry reopen restart reload setter bus 
              "builtin_nocache builtin_file builtin_modes builtin_rate builtin_answer "
              "builtin_retry builtin_shared builtin_no_rate builtin_shared_live "
              "builtin_no_rate_reopen builtin_no_rate_change resize resize_between "
-             "resize_bound resize_retry resize_other").split():
+             "resize_bound resize_retry resize_unknown resize_other").split():
     name = "cache_session_" + case
     tests = [t for t in inventory if t["name"] == name]
     if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and

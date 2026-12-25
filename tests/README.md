@@ -50,7 +50,7 @@ the last possible start of a pair.
 ## Cache sessions
 
 Run `ctest --test-dir build/qa -R '^cache_session_' --output-on-failure --no-tests=error`.
-The thirty-two cases use mock opens and real negotiation and callback code.
+The thirty-three cases use mock opens and real negotiation and callback code.
 `avc`, `hevc` and `codec` check startup bytes and codec changes. `selector`
 and `geometry` change keys with a missing file or just a VPS. `geometry` then goes
 back to both sizes, and each must get the whole file saved for it. `reopen` and
@@ -102,8 +102,9 @@ it runs at go in front.
 `builtin_retry` fails the first start of a 3840x2160 session at 30 fps that has a
 `max-payload` hint in effect, and the camera answers the retry at 25 fps: the caps say
 25/1 and the 25 fps sets go in front of the first picture `create()` gives out. The same
-retry at 1280x720 and 50 fps, which has no entry, does not repeat the start's warning. The
-camera has a new USB address there, so that the change of size does not make it wait.
+retry at 1280x720 and 50 fps, which has no entry, does not repeat the start's warning.
+The `builtin` cases that start a Pocket 3 end its wait for the camera's own sets at once; the
+`resize` cases check that wait.
 
 The `resize` cases open the Pocket 3 at another size than before, each time with a new
 element, as the engine does. `resize` sends an IDR and a P picture of the old size first:
@@ -111,8 +112,9 @@ only the camera's own first access unit at the new size comes out, and a second 
 size does not wait. `resize_between` sends the 1080p picture with its own sets that can come
 between 4K and 720p. `resize_bound` ends the wait without the camera's sets, and the next IDR
 gets the built-in ones; it also checks the 1.2 s. `resize_retry` fails the first start at the
-new size. `resize_other` checks that another camera, and a Pocket 3 at a new USB address, do
-not wait.
+new size. `resize_unknown` opens a Pocket 3 whose last size is not known, first in a new
+process and then at a new USB address: old pictures are held back there too, and it checks the
+0.65 s. `resize_other` checks that another camera does not wait.
 
 The pictures are real bytes from the Pocket 3, captured through this element on the
 ROCK on 2026-12-21: the first three files in a first session (firmware not read), the

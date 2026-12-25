@@ -47,6 +47,10 @@ enum {
  * the ROCK every decoder reset after a size change began within 1.17 s of the open. More would
  * eat into the 2 s in which the engine wants a picture from a camera it checks. */
 #define RESIZE_HOLD_MS 1200
+/* The same if the last size is not known. Usually it did not change. Then the camera sends no
+ * header, and its next IDR, up to 1.25 s after the hold, has to fit into those 2 s as well. The
+ * last leftover picture in the 26 recorded size changes came 0.64 s after the start. */
+#define UNKNOWN_SIZE_HOLD_MS 650
 
 /* Opt-in in-element reconnect: bounded exponential backoff 1,2,4,8,16 s. */
 #define RECONNECT_MAX_RETRIES 5
@@ -2328,7 +2332,8 @@ gboolean gst_libuvc_h264_src_reset_silent_device(GstLibuvcH264Src *self) {
 
 /* Note the picture size a camera starts at and return the one before, 0 if unknown. Kept for
  * the process, because the engine makes a new element for every open. The key is the USB
- * address, so a camera that was plugged in again counts as unknown. */
+ * address. A camera that was plugged in again is unknown only if that gave it a new one: on
+ * the ROCK's USB-C port it kept its bus and number. */
 static guint swap_last_size(guint camera, guint size) {
   static GMutex lock;
   static GHashTable *sizes;
@@ -2343,17 +2348,19 @@ static guint swap_last_size(guint camera, guint size) {
 }
 
 /* With the notice, frame_callback() hands create() a lost stream at once. A camera that
- * restarts for another picture size gets the deadline for that before its first picture. */
+ * restarts for another picture size gets the deadline for that before its first picture, also
+ * if its last size is unknown. */
 static uvc_error_t gst_libuvc_h264_src_start_once(GstLibuvcH264Src *self) {
   const gboolean restarts = (uvc_quirks_lookup(self->negotiated_vid, self->negotiated_pid) &
                              QUIRK_RESTARTS_ON_RESIZE) != 0;
   const guint camera = (guint) uvc_get_bus_number(self->uvc_dev) << 8 |
                        uvc_get_device_address(self->uvc_dev);
   const guint size = (guint) self->negotiated_width << 16 | (guint) self->negotiated_height;
-  const guint last = restarts ? swap_last_size(camera, size) : 0;
+  const guint last = restarts ? swap_last_size(camera, size) : size;
+  const gint64 hold_ms = last ? RESIZE_HOLD_MS : UNKNOWN_SIZE_HOLD_MS;
 
-  self->resize_deadline = last && last != size
-      ? g_get_monotonic_time() + RESIZE_HOLD_MS * G_TIME_SPAN_MILLISECOND : 0;
+  self->resize_deadline = last != size
+      ? g_get_monotonic_time() + hold_ms * G_TIME_SPAN_MILLISECOND : 0;
   uvc_error_t res = uvc_start_streaming(self->uvc_devh, &self->uvc_ctrl, frame_callback, self,
                                         UVC_STREAM_NOTIFY_LOSS);
   if (res < 0 && restarts)

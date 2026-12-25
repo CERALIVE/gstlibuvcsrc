@@ -507,6 +507,12 @@ own header for the new resolution. If none comes within 1.2 seconds, the next ID
 with the built-in header as usual. A start at the same resolution does not wait. Neither does
 any other camera.
 
+The first start in a process does not know the last resolution, so the source holds back
+pictures in the same way, but only for 0.65 seconds. Mostly the resolution is still the same.
+The camera then sends no header, and the first picture is the next IDR after that time. In
+recordings of such starts it came about 1.2 seconds later than without the wait, 1.5 seconds
+at most.
+
 Limits:
 
 - The Pocket 3 entries hold for firmware 01.06.10.04 on the one camera measured. A
@@ -521,10 +527,14 @@ Limits:
 - Saved and live headers stay keyed by resolution, not rate. After a rate change at the
   same resolution, headers the camera sent at the old rate stay in front until it sends
   new ones; the Pocket 3 does on every rate change.
-- The first start in a process, and the first after the Pocket 3 is plugged in again, does not
-  know the last resolution and does not wait, so a few pictures of another one can still come
-  first. A firmware that sends another 1080p header can still get that one picture through
-  between 4K and 720p.
+- The last resolution is remembered per USB address, for as long as the process runs. A
+  Pocket 3 that is plugged in again counts as unknown only if it gets a new address. On the
+  ROCK 5B+'s USB-C port it kept its bus and number. If another host used it at another
+  resolution in between, the source does not notice, and a few pictures of that one can still
+  come first.
+- If the last resolution is unknown, an old IDR that comes more than 0.65 seconds after the
+  start still gets through. None came that late in 26 recorded changes. A firmware that sends
+  another 1080p header can still get that one picture through between 4K and 720p.
 - A header cannot repair pictures the camera itself sends wrong. After a fast same-mode
   reopen the Pocket 3 can first send a short burst of stale pictures, and after a replug
   or power cycle data that is not video. Both are separate follow-ups.

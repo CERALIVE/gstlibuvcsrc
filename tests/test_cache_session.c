@@ -93,7 +93,7 @@ static guint warnings;
 static gboolean start_fails;    /* the next uvc_start_streaming(), once */
 static GBytes *leftover;        /* sent as soon as a stream starts, if set */
 static GBytes *first_picture;   /* sent after it, if set */
-static gboolean hold_ends;      /* the wait after a size change is over between the two */
+static gboolean hold_ends;      /* the wait for the camera's own sets is over between the two */
 
 static void
 cache_path (char *path, const char *index, int height)
@@ -128,6 +128,7 @@ setup (void)
 {
   mock_uvc_reset ();
   warnings = 0;
+  hold_ends = FALSE;
   mock_uvc_set_device_count (2);
   mock_uvc_set_device_descriptor (0, 1, 2, "CAM-A", 1, 7);
   mock_uvc_set_device_descriptor (1, 1, 2, "CAM-B", 1, 8);
@@ -436,6 +437,8 @@ __wrap_uvc_start_streaming (uvc_device_handle_t * devh, uvc_stream_ctrl_t * ctrl
     return UVC_ERROR_NO_MEM;
   }
   uvc_error_t res = __real_uvc_start_streaming (devh, ctrl, cb, user, flags);
+  if (leftover && self->resize_deadline)
+    self->resize_deadline = G_MAXINT64; /* a slow machine cannot end the wait before it */
   if (res == UVC_SUCCESS && leftover)
     send_frame (g_bytes_get_data (leftover, NULL), g_bytes_get_size (leftover));
   if (hold_ends)
@@ -710,6 +713,7 @@ GST_START_TEST (test_session_builtin_2160)
   /* Every open enumerates both cameras, one read each. Only negotiation adds a read. */
   const int cameras = 2;
   g_object_set (self, "index", "0", NULL);
+  hold_ends = TRUE;
   pocket3 (3840, 2160, INTERVAL_30);
   start (AVC);
   fail_unless (mock_uvc_descriptor_open_count () == cameras + 1, "%d descriptor reads to start",
@@ -755,6 +759,7 @@ GST_END_TEST;
 GST_START_TEST (test_session_builtin_unmatched)
 {
   g_autoptr (GBytes) idr = fixture (IDR_2160);
+  hold_ends = TRUE;
   pocket3 (1280, 720, INTERVAL_24);
   start (AVC);
   fail_unless (warnings == 1, "%u warnings after the start", warnings);
@@ -995,6 +1000,7 @@ GST_START_TEST (test_session_builtin_live)
   g_autoptr (GBytes) update = after_sets (sets, idr);
   char path_2160[4096];
   fail_unless (spspps_build_path (path_2160, sizeof path_2160, home, A, 0, 3840, 2160) > 0);
+  hold_ends = TRUE;
   pocket3 (3840, 2160, INTERVAL_30);
   start (AVC);
   CHECK_FRONT (update, NULL);
@@ -1024,6 +1030,7 @@ GST_START_TEST (test_session_builtin_nocache)
   char path_2160[4096];
   fail_unless (spspps_build_path (path_2160, sizeof path_2160, home, A, 0, 3840, 2160) > 0);
   g_unsetenv ("HOME");
+  hold_ends = TRUE;
   pocket3 (3840, 2160, INTERVAL_30);
   start (AVC);
   CHECK_FRONT (idr, table);
@@ -1091,6 +1098,7 @@ GST_START_TEST (test_session_builtin_rate)
   static const guint32 intervals[] = { INTERVAL_30, INTERVAL_25, INTERVAL_24 };
   static const guint rates[] = { 30, 25, 24 };
   GBytes *aus[G_N_ELEMENTS (rates)];
+  hold_ends = TRUE;
   pocket3 (1920, 1080, intervals[0]);
   for (guint i = 0; i < G_N_ELEMENTS (rates); i++) {
     aus[i] = pocket3_au (1920, 1080, rates[i]);
@@ -1127,6 +1135,7 @@ GST_START_TEST (test_session_builtin_answer)
   g_autoptr (GBytes) idr25 = idr_of (au25);
   g_autoptr (GBytes) sets24 = sets_of (au24);
   g_autoptr (GBytes) idr24 = idr_of (au24);
+  hold_ends = TRUE;
   pocket3 (1920, 1080, INTERVAL_30);
   mock_uvc_set_camera (modes, INTERVAL_25, 0);
   start (AVC);
@@ -1153,6 +1162,7 @@ GST_START_TEST (test_session_builtin_retry)
   g_autoptr (GBytes) sets = sets_of (au);
   g_autoptr (GBytes) idr = idr_of (au);
   g_object_set (self, "max-payload", 32768u, NULL);
+  hold_ends = TRUE;
   pocket3 (3840, 2160, INTERVAL_30);
   mock_uvc_set_camera (modes, 0, 0);
   start (AVC);
@@ -1172,8 +1182,6 @@ GST_START_TEST (test_session_builtin_retry)
   expect_front (first, idr, sets);
   fail_unless (warnings == 1, "%u warnings after the retry", warnings);
   klass->stop (src);
-  /* Plugged in again, so nothing waits for its restart at the new size: test_session_resize. */
-  mock_uvc_set_device_descriptor (0, 0x2ca3, 0x0023, "CAM-A", 1, 9);
   mock_uvc_set_camera ("1280x720@200000", 0, 0);
   start (AVC);
   g_autoptr (GBytes) bare = retried_start (idr);
@@ -1277,8 +1285,38 @@ GST_START_TEST (test_session_resize_retry)
 }
 GST_END_TEST;
 
-/* Nothing waits on a camera that is not known to restart, nor on a Pocket 3 whose last size is
- * not known because it was plugged in again: the first IDR goes out with the built-in sets. */
+/* The first open in a process does not know the last size, and neither does one at a USB address
+ * that is new to it. Pictures of another size are held back there too, but only for 0.65 s:
+ * mostly the size is the same, and then the camera sends no sets. */
+GST_START_TEST (test_session_resize_unknown)
+{
+  const gint64 limit = 650 * G_TIME_SPAN_MILLISECOND;
+  g_autoptr (GBytes) small = pocket3_au (1280, 720, 30);
+  g_autoptr (GBytes) old = leftover_of (small);
+  g_autoptr (GBytes) au = pocket3_au (3840, 2160, 30);
+  g_autoptr (GBytes) sets = sets_of (au);
+  g_autoptr (GBytes) idr = idr_of (au);
+  pocket3 (3840, 2160, INTERVAL_30);
+  start (AVC);
+  g_autoptr (GBytes) first = first_out (old, au);
+  expect_front (first, au, NULL);
+  mock_uvc_set_device_descriptor (0, 0x2ca3, 0x0023, "CAM-A", 1, 9);
+  next_open (3840, 2160);
+  hold_ends = TRUE;
+  g_autoptr (GBytes) same = first_out (old, idr);
+  hold_ends = FALSE;
+  expect_front (same, idr, sets);
+  mock_uvc_set_device_descriptor (0, 0x2ca3, 0x0023, "CAM-A", 1, 8);
+  next_open (3840, 2160);
+  gint64 before = g_get_monotonic_time ();
+  g_autoptr (GBytes) again = first_out (NULL, au);
+  fail_unless (self->resize_deadline >= before + limit &&
+      self->resize_deadline <= g_get_monotonic_time () + limit, "another limit");
+}
+GST_END_TEST;
+
+/* Nothing waits on a camera that is not known to restart: the first IDR goes out with the
+ * built-in sets. */
 GST_START_TEST (test_session_resize_other)
 {
   g_autoptr (GBytes) au = pocket3_au (1920, 1080, 30);
@@ -1291,12 +1329,6 @@ GST_START_TEST (test_session_resize_other)
   next_open (1920, 1080);
   g_autoptr (GBytes) other = first_out (NULL, idr);
   expect_front (other, idr, sets);
-  klass->stop (src);
-  g_bytes_unref (open_pocket3 (1280, 720));
-  mock_uvc_set_device_descriptor (0, 0x2ca3, 0x0023, "CAM-A", 1, 9);
-  next_open (1920, 1080);
-  g_autoptr (GBytes) replugged = first_out (NULL, idr);
-  expect_front (replugged, idr, sets);
 }
 GST_END_TEST;
 
@@ -1337,6 +1369,7 @@ cache_session_suite (void)
   tcase_add_test (tc, test_session_resize_between);
   tcase_add_test (tc, test_session_resize_bound);
   tcase_add_test (tc, test_session_resize_retry);
+  tcase_add_test (tc, test_session_resize_unknown);
   tcase_add_test (tc, test_session_resize_other);
   suite_add_tcase (suite, tc);
   return suite;
