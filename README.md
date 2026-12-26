@@ -555,6 +555,8 @@ pictures rarely or never (intra refresh) from standing still for longer or again
 A picture that is damaged without the library noticing cannot be held back.
 The live source omits end markers (H.264 types 10 and 11, H.265 types 36 and 37).
 It sends no buffer for a delivery with no start code or only end markers.
+If a delivery splits the start code of a picture's first slice, the plugin drops
+the remaining slices of that picture rather than sending them on their own.
 
 ---
 

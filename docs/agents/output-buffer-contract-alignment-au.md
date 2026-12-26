@@ -24,6 +24,13 @@ them from both buffer sizing and copying. H.264 types 10 and 11 and HEVC types
 36 and 37 cannot end a live stream. A delivery with only these units or no
 start code queues nothing and consumes no offset or timestamp.
 
+If the scanner skips bytes before the first start code and the first picture
+starts with a continuation slice, the callback drops that access unit before it
+can open the IDR gate or consume a timestamp or offset. The skipped bytes may
+contain a first slice whose start code was split across deliveries. The plugin
+does not join deliveries. A first slice after leading junk and later pictures
+in the same delivery still follow the usual rules. See `tests/test_nal_scan.c`.
+
 **Behaviour that did NOT change:**
 
 - Single-slice 1080p — the overwhelmingly common case — is byte-identical to the old per-NAL path: its access unit is one slice, so the one emitted buffer holds exactly the delivered bytes. Pinned by the `au_single_slice_characterization` ctest case, which was written and proven green BEFORE the aggregation landed.

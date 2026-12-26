@@ -962,8 +962,14 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         }
         gboolean has_slice = slice < end;
 
+        /* A start code split across deliveries leaves the first slice in the bytes
+           skipped by the scanner. A continuation cannot stand in for that picture.
+           Still accept a real picture start after leading junk. */
+        const gboolean missing_first = first == 0 && units[0].ptr != data && has_slice &&
+            !nal_opens_new_picture(self->frame_format, &units[slice]);
+
         /* Not a keyframe of this stream, so the gate below stays shut and its sets go too. */
-        if (has_idr && is_leftover(self, &stage.update)) {
+        if (!missing_first && has_idr && is_leftover(self, &stage.update)) {
             GST_INFO_OBJECT(self, "Dropped a keyframe of the camera's last picture size");
             has_idr = FALSE;
             clear_header_update(&stage.update);
@@ -977,7 +983,8 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         const enum picture_kind kind =
             has_slice ? picture_kind(self->frame_format, &units[slice]) : PICTURE_OTHER;
         GstBuffer *buffer = NULL;
-        if ((self->had_idr || has_idr) && payload_len > 0 && !hold_back(self, kind)) {
+        if (!missing_first && (self->had_idr || has_idr) && payload_len > 0 &&
+            !hold_back(self, kind)) {
             prefix.action = SETS_NONE;
             prefix.len = 0;
             if (has_slice) choose_prefix(self, &stage, has_idr, &prefix);

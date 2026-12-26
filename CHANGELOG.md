@@ -4,6 +4,7 @@
 
 Changes on main since v2026.9.0.
 
+- In a lab test, a split start code let a picture through without its first slice. The plugin now drops that picture. This has not been seen on a real camera.
 - A camera selected by its USB address (`index="bus:<bus>:<addr>"`) is opened at that address only. Other cameras are no longer opened while looking for it.
 - Unplugging a camera selected that way during a stream is now reported at once, without the wait of up to 8 seconds. A cable that drops out briefly now raises the error too.
 - DJI Osmo Pocket 3: fewer garbled pictures after a change of picture size. It can still happen on the first start or after replugging. The first picture can take up to 1.2 seconds longer.

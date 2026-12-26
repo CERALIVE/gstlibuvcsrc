@@ -41,6 +41,20 @@ typedef struct
 #define EOS "\0\0\0\1\x48\1\x80"
 #define END "\0\0\1\x4a\1\x80"
 
+static const Step split_avc[] = {
+  /* The first IDR slice starts across deliveries. Its second slice cannot open the gate. */
+  {.in = X (S7 P7 "\0\0\0"), .units = 2},
+  {.in = X ("\1\x65\x81" MORE7), .units = 1},
+  {.in = X (D7), .units = 1},
+  {X (I7), 1, {X (S7 P7 "\0\0\0" I7)}},
+  {.in = X ("\0\0")},
+  {X ("\1\x41\x82\0\0\1\x41\x41" D7), 2, {X (D7)}},
+  /* Headers after a lost picture still belong to the next one. */
+  {.in = X ("\0\0")},
+  {.in = X ("\1\x41\x82\0\0\1\x41\x41" S7 P7), .units = 3},
+  {X (I7), 1, {X (S7 P7 I7)}},
+};
+
 static const Step avc[] = {
   {X (S7 P7 I7 MORE7 D7 AUD7 D7), 7, {X (S7 P7 I7 MORE7), X (D7), X (AUD7 D7)}},
   {X ("\xff\xee" D7), 1, {X (D7)}},     /* bytes before the first start code */
@@ -57,6 +71,15 @@ static const Step avc[] = {
   {X (EOS7 D7 END7), 3, {X (D7)}},
   {.in = X (END7 EOS7), .units = 2},
   {X (D7), 1, {X (D7)}},
+};
+
+static const Step split_hevc[] = {
+  {.in = X (V S P "\0\0\0"), .units = 3},
+  {.in = X ("\1\x28\1\x81\0\0\1\x28\1\x41"), .units = 1},
+  {.in = X (D), .units = 1},
+  {X (I), 1, {X (V S P "\0\0\0" I)}},
+  {.in = X ("\0")},
+  {X ("\0\1\x02\1\x82\0\0\1\x02\1\x41" D), 2, {X (D)}},
 };
 
 static const Step hevc[] = {
@@ -165,13 +188,19 @@ play (const Step *step, guint count)
 GST_START_TEST (test_nal_scan_avc)
 {
   src->frame_format = UVC_FRAME_FORMAT_H264;
-  play (avc, G_N_ELEMENTS (avc));
+  if (__i__ == 0)
+    play (avc, G_N_ELEMENTS (avc));
+  else
+    play (split_avc, G_N_ELEMENTS (split_avc));
 }
 GST_END_TEST;
 
 GST_START_TEST (test_nal_scan_hevc)
 {
-  play (hevc, G_N_ELEMENTS (hevc));
+  if (__i__ == 0)
+    play (hevc, G_N_ELEMENTS (hevc));
+  else
+    play (split_hevc, G_N_ELEMENTS (split_hevc));
 }
 GST_END_TEST;
 
@@ -229,8 +258,8 @@ nal_scan_suite (void)
   Suite *s = suite_create ("nal_scan");
   TCase *tc = tcase_create ("callback");
   tcase_add_checked_fixture (tc, setup, teardown);
-  tcase_add_test (tc, test_nal_scan_avc);
-  tcase_add_test (tc, test_nal_scan_hevc);
+  tcase_add_loop_test (tc, test_nal_scan_avc, 0, 2);
+  tcase_add_loop_test (tc, test_nal_scan_hevc, 0, 2);
   tcase_add_test (tc, test_nal_scan_growth);
   tcase_add_loop_test (tc, test_nal_scan_refused, 1, 4);
   suite_add_tcase (s, tc);
