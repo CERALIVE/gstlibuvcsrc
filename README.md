@@ -552,11 +552,13 @@ next key picture (H.264 IDR, H.265 IRAP). The source holds them back, so a viewe
 short standstill instead. After 2.5 seconds without a key picture it goes on anyway, and
 later losses hold nothing until the camera has sent one. That keeps cameras that send key
 pictures rarely or never (intra refresh) from standing still for longer or again and again.
-A picture that is damaged without the library noticing cannot be held back.
+If a delivery ends inside a slice or its start code, the first part may
+already have gone out cut short. If the next delivery starts with stray
+data followed by a continuation slice, the source drops the rest of that
+picture and applies the same hold. Extra zeros alone are harmless padding.
+Damage that goes undetected cannot trigger a hold.
 The live source omits end markers (H.264 types 10 and 11, H.265 types 36 and 37).
 It sends no buffer for a delivery with no start code or only end markers.
-If a delivery splits the start code of a picture's first slice, the plugin drops
-the remaining slices of that picture rather than sending them on their own.
 
 ---
 

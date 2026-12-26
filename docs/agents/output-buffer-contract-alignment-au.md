@@ -24,12 +24,12 @@ them from both buffer sizing and copying. H.264 types 10 and 11 and HEVC types
 36 and 37 cannot end a live stream. A delivery with only these units or no
 start code queues nothing and consumes no offset or timestamp.
 
-If the scanner skips bytes before the first start code and the first picture
+If the scanner skips nonzero data before the first start code and the first picture
 starts with a continuation slice, the callback drops that access unit before it
 can open the IDR gate or consume a timestamp or offset. The skipped bytes may
-contain a first slice whose start code was split across deliveries. The plugin
-does not join deliveries. A first slice after leading junk and later pictures
-in the same delivery still follow the usual rules. See `tests/test_nal_scan.c`.
+come from a cut inside a slice or its start code. The plugin does not join
+deliveries. Padding zeros alone do not count as a loss, and a first slice
+after leading junk is still accepted. See `tests/test_nal_scan.c`.
 
 **Behaviour that did NOT change:**
 
@@ -41,21 +41,23 @@ in the same delivery still follow the usual rules. See `tests/test_nal_scan.c`.
 
 libuvc drops a damaged picture whole and normally still counts it in `frame->sequence`. A
 picture that a slow callback did not fetch in time is counted as well. The next picture then
-shows a gap, and that gap is the only sign of a lost picture that this element acts on. A
-frame that the element itself drops because it has no memory to list its NAL units counts as a gap too.
+shows a gap. A frame that the element itself drops because it has no memory to list its
+NAL units counts as a gap too.
 
 Not every loss shows. If a USB request fails without reporting any bytes, there can be no gap
 at all (CERALIVE/libuvc #36). Then nothing is held, and the pictures after the loss can look
 broken until the next key picture.
 
-The pictures after a loss can depend on the lost one. After a gap nothing goes out until the
-next key picture: an H.264 IDR, or an H.265 IRAP picture (BLA, IDR or CRA, types 16 to 21).
+The pictures after a loss can depend on the lost one. A gap or a dropped continuation
+as described above starts the same hold, even for later pictures in the same delivery.
+Nothing goes out until the next key picture: an H.264 IDR, or an H.265 IRAP picture
+(BLA, IDR or CRA, types 16 to 21).
 RASL pictures (8 and 9) behind that one stay back as well, because they also need a picture
-from before it. If the first picture after the gap is a key picture, nothing is held.
+from before it. If the first picture after the loss is a key picture, nothing is held.
 
 A camera can use intra refresh and never send another key picture, or send one rarely, so:
 
-- A hold ends after `LOSS_HOLD_MS` (2.5 s), counted from the gap. Further losses do not make
+- A hold ends after `LOSS_HOLD_MS` (2.5 s), counted from the loss. Further losses do not make
   it longer. That is enough for a key picture every 2 s, the Pocket 3 sends one every 30
   pictures. It stays below the 3 s without a picture that cerastream calls a stall.
 - After a hold that ran out, later losses hold nothing until a key picture has gone out. A

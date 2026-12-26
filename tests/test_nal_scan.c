@@ -48,7 +48,10 @@ static const Step split_avc[] = {
   {.in = X (D7), .units = 1},
   {X (I7), 1, {X (S7 P7 "\0\0\0" I7)}},
   {.in = X ("\0\0")},
-  {X ("\1\x41\x82\0\0\1\x41\x41" D7), 2, {X (D7)}},
+  /* Hold dependent pictures in this delivery and the next until an IDR. */
+  {.in = X ("\1\x41\x82\0\0\1\x41\x41" D7), .units = 2},
+  {.in = X (D7), .units = 1},
+  {X (I7 D7), 2, {X (I7), X (D7)}},
   /* Headers after a lost picture still belong to the next one. */
   {.in = X ("\0\0")},
   {.in = X ("\1\x41\x82\0\0\1\x41\x41" S7 P7), .units = 3},
@@ -59,6 +62,7 @@ static const Step avc[] = {
   {X (S7 P7 I7 MORE7 D7 AUD7 D7), 7, {X (S7 P7 I7 MORE7), X (D7), X (AUD7 D7)}},
   {X ("\xff\xee" D7), 1, {X (D7)}},     /* bytes before the first start code */
   {X ("\0\0\0\0\0\1\x41\x84"), 1, {X ("\0\0\0\1\x41\x84")}},
+  {X ("\0\0\0\0\0\1\x41\x41"), 1, {X ("\0\0\0\1\x41\x41")}},
   {X (D7 "\0\0\0\1"), 1, {X (D7 "\0\0\0\1")}},  /* a start code without a header */
   {X (D7 "\0\0\1" D7), 3, {X (D7), X ("\0\0\1" D7)}},   /* one right after another */
   {.in = X ("\1\2\3\4\5")},
@@ -79,13 +83,17 @@ static const Step split_hevc[] = {
   {.in = X (D), .units = 1},
   {X (I), 1, {X (V S P "\0\0\0" I)}},
   {.in = X ("\0")},
-  {X ("\0\1\x02\1\x82\0\0\1\x02\1\x41" D), 2, {X (D)}},
+  {.in = X ("\0\1\x02\1\x82\0\0\1\x02\1\x41" D), .units = 2},
+  {.in = X (D), .units = 1},
+  /* A CRA can end the hold, but its RASL picture still needs the lost picture. */
+  {X ("\0\0\1\x2a\1\x80\0\0\1\x10\1\x80" D), 3, {X ("\0\0\1\x2a\1\x80"), X (D)}},
 };
 
 static const Step hevc[] = {
   {X (V S P I MORE D SEI D), 8, {X (V S P I MORE), X (D), X (SEI D)}},
   {X (D "\0\0\1\x02\1"), 2, {X (D "\0\0\1\x02\1")}},    /* a slice without data */
   {X ("\xff" D "\0\0\0\1"), 1, {X (D "\0\0\0\1")}},
+  {X ("\0\0\0\0\0\1\x02\1\x41"), 1, {X ("\0\0\0\1\x02\1\x41")}},
   {.in = X ("\0\0\0\1")},
   {.in = X ("\1\2\3\4\5")},
   {.in = X (V), .units = 1},
