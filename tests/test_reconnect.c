@@ -684,7 +684,7 @@ GST_START_TEST (test_deep_recovery_retries_once_and_can_recover)
   run_ladder_scenario (TRUE, USB_DEEP_RECOVERY_PORT_CYCLED, FALSE, TRUE, &res);
 
   fail_unless (res.deep_calls == 1,
-      "the deep rung is a ONE-SHOT per silence episode, got %d calls",
+      "expected exactly one deep recovery attempt, got %d calls",
       res.deep_calls);
   fail_if (res.errored,
       "a device that returns after the escalation must not surface a "

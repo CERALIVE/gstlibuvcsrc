@@ -154,8 +154,8 @@ struct _GstLibuvcH264Src {
    * enumerate USB device` - at which point the reset rung has nothing left to
    * reset. deep_port_recovery (PROP_DEEP_PORT_RECOVERY, guarded by
    * GST_OBJECT_LOCK like the bounds above) opts into one sysfs escalation after
-   * the reset-and-reopen cycle has already failed; deep_recovery_used is its
-   * one-shot, re-armed on the same delivered-frame proof as the reset's.
+   * the reset-and-reopen cycle has already failed. deep_recovery_used limits
+   * this to one attempt per session. Only start() clears it, not delivered frames.
    *
    * recovery_target is resolved from sysfs while the device is still OPEN,
    * because after a failed re-enumeration there is no device directory left to
