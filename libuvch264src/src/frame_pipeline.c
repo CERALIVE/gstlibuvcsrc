@@ -859,9 +859,6 @@ static gboolean publish(GstLibuvcH264Src *self, DeliveryTime *time, const Header
  *     once with a strictly monotonic GST_BUFFER_OFFSET, so downstream can still
  *     detect real drops on the wire. Only a picture that cannot be shown is left
  *     out: before the first IDR, or after a lost one (see hold_back()).
- *   - A material, sustained divergence between the measured cadence and the
- *     negotiated fps is surfaced once via a one-time GST_INFO/WARNING for
- *     diagnostics; it does not change the stamping policy.
  *
  * Rationale: downstream (h264parse/mux/srt) wants honest arrival timing far more
  * than a synthetic constant rate; rewriting PTS onto the nominal grid is what

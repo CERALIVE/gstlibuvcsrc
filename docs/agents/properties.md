@@ -93,7 +93,9 @@ Controls the wedge-recovery port reset for a lost or silent stream. The default 
 
 Opt-in escalation for the case the port reset cannot fix: a reset the device never comes back from. The kernel retries enumeration `PORT_INIT_TRIES` times, each failing `error -71` (`EPROTO`), then logs `unable to enumerate USB device` and stops — and at that point the device object is gone, so there is nothing left for another `libusb_reset_device()` to reset.
 
-When `true`, the element escalates **once per silence episode**, and only after the port reset AND every reopen inside `reset-settle-max-ms` have already failed:
+When `true`, the element tries deep recovery **at most once per session**, only after the port reset and all reopen attempts within `reset-settle-max-ms` have failed. Only a new `start()` allows another attempt. `reset-rearm-frames` applies only to the port reset.
+
+The action depends on whether the device is still present:
 
 1. **Device-level `authorized` 0→1**, if the device object survived and still reports the vid:pid captured before the reset. A logical deauthorise + re-probe of exactly one device; the port's power state is untouched.
 2. **Port-level `disable` 1→0** (1 s hold), if the device object is gone. Clears `PORT_POWER` and the latched `C_CONNECTION`/`C_ENABLE` bits so the hub sees a genuine connect-change.

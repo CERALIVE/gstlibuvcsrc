@@ -49,9 +49,12 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 > `19d257b`, tag `ceralive-v0.0.10.1`.
 > `scripts/check-libuvc-fork.sh` checks the two full commit IDs below against the build script.
 
-- **Current release tag:** `ceralive-v0.0.10.1`. The build fetches the commit, not a tag or branch.
+- **Plugin pin:** `ceralive-v0.0.10.1`. The build fetches the commit, not a tag or branch.
+  libuvc also has `ceralive-v0.0.10.2`, which resends the format when restarting a stopped
+  bulk stream on the same stream handle. The plugin closes the stream and opens a new one
+  on each start, so it does not need that fix.
 - **Tag/HEAD commit SHA:** `19d257b0ea81b6a9490b507e01d95ef65ac50210`
-- **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of HEAD.
+- **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of the pinned commit.
 - **Supersedes:** `9f9e0a5bd7e3445032164ec57ba96ca9c147024b` (`main` after PR #38), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
 - **Hardware:** on 2026-12-25 the capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3
@@ -171,7 +174,7 @@ fork no longer asks for CMake 3.1.
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        19d257b0ea81b6a9490b507e01d95ef65ac50210   # main, tag ceralive-v0.0.10.1
+GIT_TAG        19d257b0ea81b6a9490b507e01d95ef65ac50210   # tag ceralive-v0.0.10.1
 ```
 
 ### Historical pin: `e6620fa`
@@ -398,7 +401,7 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 ## CI Guard Requirements
 
 
-1. **SHA pinning:** The fork's default branch HEAD must be pinned in build files by commit SHA, not by branch name. Branch names are mutable.
+1. **SHA pinning:** Pin the selected fork release by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
 3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures or the video endpoint clear on stop. It must also reject an ADR that documents another commit than the build uses.
 4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.

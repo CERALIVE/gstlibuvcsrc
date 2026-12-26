@@ -1529,9 +1529,9 @@ static gboolean gst_libuvc_h264_src_query(GstBaseSrc *basesrc, GstQuery *query) 
     /* A live source delivers a frame only once it has been fully captured, so
        the minimum latency is one frame interval; report it explicitly rather
        than leaving downstream sinks with the GstBaseSrc default of zero. max ==
-       min: the element does not buffer ahead. frame_interval is shared with the
-       frame_callback PTS estimator, which mutates it under the object lock, so
-       read it the same way; until negotiate() sets it, defer to the base class. */
+       min: the element does not buffer ahead. Read frame_interval under the
+       same lock that publish_caps() uses to set it. Until an interval is
+       available, defer to the base class. */
     GstClockTime latency;
     GST_OBJECT_LOCK(self);
     latency = self->frame_interval > 0
@@ -2495,10 +2495,8 @@ static gboolean gst_libuvc_h264_src_reopen_once(
   return TRUE;
 }
 
-/* Tear a live handle down with the spike's verified NATIVE sequence:
- * uvc_stop_streaming() -> uvc_close() -> uvc_unref_device(), where uvc_close()
- * owns the single libusb_close(). Never put force_usb_release() before
- * uvc_close() - the Task 4 spike proved that double-closes the libusb handle. */
+/* Stop streaming, close the handle, then release the device reference.
+ * uvc_close() owns the single libusb_close(). */
 static void gst_libuvc_h264_src_teardown_handle(GstLibuvcH264Src *self) {
   if (self->uvc_devh) {
     uvc_stop_streaming(self->uvc_devh);
@@ -2660,7 +2658,7 @@ static void gst_libuvc_h264_src_capture_recovery_target(
 }
 
 /* The rung BELOW the port reset, reached only once both the reset AND every
- * reopen inside the budget have failed. Opt-in, one shot per silence episode,
+ * reopen inside the budget have failed. Opt-in, at most once per session,
  * and it never decides for itself that it recovered anything: the caller still
  * has to see a delivered frame. */
 static gboolean gst_libuvc_h264_src_deep_recovery(GstLibuvcH264Src *self) {
