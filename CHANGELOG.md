@@ -18,6 +18,7 @@ Changes on main since v2026.9.0.
 - The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy. A camera that asks for more data per USB transfer than its stated maximum is no longer refused for that.
 - With the new libuvc, a picture larger than the camera's stated limit arrives whole instead of cut short. Now and then a good picture can be dropped. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - Fix for cameras that need their video channel cleared after a stop. Without that, they can give no picture when started again.
+- A camera that is plugged in but no longer answers can now be stopped in about a second and a half. A start on such a camera ends with an error after about 20 seconds instead of never. Tested with a simulated camera only. A camera that needs more than five seconds for a single answer can no longer be started. None is known.
 - The LGPL-2.1 license text is included in the repository.
 
 Hardware check: on 2026-12-25 the capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3 (H.264) and an earlier libuvc. All 13 of the camera's modes streamed. The picture size was changed 24 times, and the new size came through each time. One unplug during a stream was reported at once, and the picture came back after replugging. The restart fix ran on the same board in a small test program, with a Sony FX30 and the Pocket 3.
