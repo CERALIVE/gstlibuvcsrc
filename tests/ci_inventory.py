@@ -72,7 +72,7 @@ if not any(t["name"] == "reconnect_toggle_tsan" and any(
     p["name"] == "ENVIRONMENT" and "GST_CHECKS=test_reconnect_toggle" in p["value"]
     for p in t["properties"]) for t in inventory):
     sys.exit("Missing reconnect toggle race check")
-for case in "ladder junk order empty_idr sei deadline default zero stop flush held credit late lookup unplug wait resumed reset_noise delivery edge forced log success".split():
+for case in "ladder junk order empty_idr sei deadline silent default zero stop flush held credit late lookup unplug wait resumed reset_noise delivery edge forced log success".split():
     name = "recovery_budget_" + case
     tests = [t for t in inventory if t["name"] == name]
     if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
@@ -97,7 +97,8 @@ for group, cases in (("occupied", "live prelisten stale file symlink"),
                      ("release", "chmod listen lstat replaced")):
     socket += [("socket_" + group + "_" + case, "SOCKET_CASE=" + case) for case in cases.split()]
 ptz = [("ptz_" + case, "GST_CHECKS=test_ptz_" + case) for case in
-       "rejoin reset unknown_position empty_position short_answer capture_failure shutdown".split()]
+       "rejoin reset unknown_position empty_position short_answer capture_failure shutdown "
+       "silent late_answer".split()]
 for group, cases in (("race", "stop rejoin"), ("write", "native action socket"),
                      ("empty_zoom", "min max res cur"), ("no_terminal", "start rejoin command")):
     ptz += [("ptz_" + group + "_" + case, "PTZ_CASE=" + case) for case in cases.split()]

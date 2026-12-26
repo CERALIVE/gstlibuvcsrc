@@ -76,6 +76,7 @@ static void *const compat_syms_enum_open[] = {
   COMPAT_SYM (uvc_find_devices),
   COMPAT_SYM (uvc_free_device_list),
   COMPAT_SYM (uvc_open),
+  COMPAT_SYM (uvc_check_response),
   COMPAT_SYM (uvc_close),
   COMPAT_SYM (uvc_ref_device),
   COMPAT_SYM (uvc_unref_device),

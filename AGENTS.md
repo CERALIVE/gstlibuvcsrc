@@ -46,10 +46,10 @@ Keep all five `cache_load_` cases in both inventories.
 Keep all forty-six `live_headers_` cases in both inventories.
 Keep all sixteen `stream_control_` cases in both inventories.
 Keep `reconnect_toggle_tsan` free of `create()` suppressions.
-Keep all twenty-three `recovery_budget_` cases in both inventories.
+Keep all twenty-four `recovery_budget_` cases in both inventories.
 Keep all fifty-two `frame_rate_` cases in both inventories.
 Keep the fifteen control socket ownership cases, each with its ASan and TSan twin, in both.
-Keep the nineteen `ptz_` handle, write, answer and shutdown cases, each with its TSan twin, in both.
+Keep the twenty-one `ptz_` handle, write, answer and shutdown cases, each with its TSan twin, in both.
 Keep all twenty-six `mock_start_error_` cases in both inventories.
 
 ```bash

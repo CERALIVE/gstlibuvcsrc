@@ -348,8 +348,8 @@ the bus to begin with.
 
 ### libuvc 0.0.10: one camera checked
 
-The build pins fork commit `0d07b78b0a86d855bfcc0ba7d11127b0d6cfa7cb`, `main`
-after libuvc PR #44, which includes upstream v0.0.10. That commit has only been run with
+The build pins fork commit `62eaabdc6b8b84d3230e77ce0c212b9d2b7dfcbf`, `main`
+after libuvc PR #45, which includes upstream v0.0.10. That commit has only been run with
 simulated cameras. With earlier ones, on a ROCK 5B+, the plugin ran with
 the DJI Osmo Pocket 3 in H.264: 1920x1080 at 30 fps with `01bb4af`, then all 13 modes,
 size changes and one unplug and replug with `81f8063`. The endpoint clear of
@@ -368,6 +368,7 @@ other row and mode as unqualified. Check these on every camera:
 | If the first USB transfer of a start is refused, the error is I/O, no permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other cause. All were `UVC_ERROR_IO` | The bus error, and whether the camera failed when it was opened, when its mode was chosen or when the stream started. This row covers only the start |
 | A stop clears the halt state of a bulk camera's video endpoint. It asks with a limit of half a second first, so the camera gets the request twice | Whether a second start gives a picture, and how long a stop takes |
 | Each request that sets up a stream waits at most 5 s | Whether the camera still starts. One that needs longer for an answer ends with `UVC_ERROR_TIMEOUT` |
+| Each camera is asked once, right after it is opened, for the error code of its last video request, and has 2 s to answer or refuse | Whether the camera still starts, 10 times in a row. One that ignores this request ends with `UVC_ERROR_TIMEOUT` |
 | A pan, tilt or zoom write that carries no bytes fails | The `PTZ probe:` log line and what each command answers |
 
 #### Payload above `GET_MAX`

@@ -37,40 +37,45 @@ previous=e6620fa0ba59caa74c21aa180eab0b2b21adaf2b
 cut=01bb4afc9ebf6a4345654549293b551320601822
 uncleared=9f9e0a5bd7e3445032164ec57ba96ca9c147024b
 unlimited=19d257b0ea81b6a9490b507e01d95ef65ac50210
+unasked=0d07b78b0a86d855bfcc0ba7d11127b0d6cfa7cb
 
 # This older fork has the first three capabilities but none of the later ones.
-reject f3eda761b69acdfa6c0ffc02119b2bda172b9d46 7 \
+reject f3eda761b69acdfa6c0ffc02119b2bda172b9d46 8 \
 	uvc_get_stream_ctrl_format_size_interval UVC_STREAM_NOTIFY_LOSS \
 	uvc_get_spec_version 'project version 0.0.10' \
 	'whole compressed pictures' 'video endpoint cleared on stop' \
-	'time limit on setup requests'
+	'time limit on setup requests' uvc_check_response
 echo 'PASS: matching pins without exact frame intervals are rejected'
 
 # This one requests exact intervals but cannot tell a callback its stream is lost.
-reject 6143e9b3c593bc42e7420ca8a684aac45f68de1f 6 UVC_STREAM_NOTIFY_LOSS \
+reject 6143e9b3c593bc42e7420ca8a684aac45f68de1f 7 UVC_STREAM_NOTIFY_LOSS \
 	uvc_get_spec_version 'project version 0.0.10' \
 	'whole compressed pictures' 'video endpoint cleared on stop' \
-	'time limit on setup requests'
+	'time limit on setup requests' uvc_check_response
 echo 'PASS: matching pins without the lost-stream notice are rejected'
 
 # The previous pin has every change of ours but not upstream's 0.0.10.
-reject "$previous" 5 uvc_get_spec_version 'project version 0.0.10' \
+reject "$previous" 6 uvc_get_spec_version 'project version 0.0.10' \
 	'whole compressed pictures' 'video endpoint cleared on stop' \
-	'time limit on setup requests'
+	'time limit on setup requests' uvc_check_response
 echo 'PASS: matching pins from before libuvc 0.0.10 are rejected'
 
 # This one cuts a picture at the size the camera states.
-reject "$cut" 3 'whole compressed pictures' 'video endpoint cleared on stop' \
-	'time limit on setup requests'
+reject "$cut" 4 'whole compressed pictures' 'video endpoint cleared on stop' \
+	'time limit on setup requests' uvc_check_response
 echo 'PASS: matching pins that cut large pictures are rejected'
 
 # This one stops a bulk camera without clearing its video endpoint.
-reject "$uncleared" 2 'video endpoint cleared on stop' 'time limit on setup requests'
+reject "$uncleared" 3 'video endpoint cleared on stop' 'time limit on setup requests' uvc_check_response
 echo 'PASS: matching pins that leave the video endpoint uncleared are rejected'
 
 # With this one, starting a camera that answers nothing never returns.
-reject "$unlimited" 1 'time limit on setup requests'
+reject "$unlimited" 2 'time limit on setup requests' uvc_check_response
 echo 'PASS: matching pins that wait for a silent camera without a limit are rejected'
+
+# This one cannot tell in time whether a camera answers.
+reject "$unasked" 1 uvc_check_response
+echo 'PASS: matching pins that cannot ask a camera whether it answers are rejected'
 
 pin=$(sed -nE 's/^FORK_SHA="([0-9a-f]{40})".*/\1/p' scripts/build-libuvc.sh)
 guard "$pin" "$previous" 1

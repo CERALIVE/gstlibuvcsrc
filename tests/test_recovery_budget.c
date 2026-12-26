@@ -15,7 +15,7 @@
 #define SEI "\0\0\1\6S"
 #define LADDER "1000 2000 4000 8000 16000 "
 
-typedef enum { LIST, OPEN, FORMAT, HINTED, START, NAME, EXACT, CALLS } Call;
+typedef enum { LIST, OPEN, FORMAT, HINTED, START, NAME, EXACT, ANSWER, CALLS } Call;
 /* The nth such call since the reset takes 500 ms, then gives this answer. */
 typedef struct { Call call; gint nth; uvc_error_t error; } Slow;
 /* A unit the camera sends count times; a negative count never ends. */
@@ -38,6 +38,7 @@ static gint calls[CALLS], late, resets, starts;
 static gint reset_answer;       /* what libusb says about the port reset */
 static gint then_listed;        /* how many cameras a wait leaves listed, 0 for no change */
 static Slow slow;
+static gint silent;             /* so many reopened cameras answer nothing */
 static Feed feed[4];
 static void (*camera)(void);    /* plans the feed of every reopened session */
 static gint kind;               /* what the camera function should do */
@@ -163,6 +164,16 @@ CAMERA_CALL(LIST, uvc_find_devices, (uvc_context_t *c, uvc_device_t ***list, int
     const char *s), (c, list, v, p, s))
 CAMERA_CALL(LIST, uvc_get_device_list, (uvc_context_t *c, uvc_device_t ***list), (c, list))
 CAMERA_CALL(OPEN, uvc_open, (uvc_device_t *d, uvc_device_handle_t **h), (d, h))
+uvc_error_t __real_uvc_check_response(uvc_device_handle_t *, unsigned int);
+uvc_error_t __wrap_uvc_check_response(uvc_device_handle_t *h, unsigned int limit) {
+  uvc_error_t error = call(ANSWER);
+  if (armed && silent > 0) {
+    silent--;
+    now += limit * MS;
+    return UVC_ERROR_TIMEOUT;
+  }
+  return error != UVC_SUCCESS ? error : __real_uvc_check_response(h, limit);
+}
 CAMERA_CALL(FORMAT, uvc_get_stream_ctrl_format_size, (uvc_device_handle_t *h,
     uvc_stream_ctrl_t *c, enum uvc_frame_format f, int x, int y, int r), (h, c, f, x, y, r))
 CAMERA_CALL(EXACT, uvc_get_stream_ctrl_format_size_interval, (uvc_device_handle_t *h,
@@ -200,7 +211,7 @@ static void setup(void) {
   deadline = stopped = each_call = lag = each_look = 0;
   flush_on = -1;
   nonpictures = 0;
-  waits = stop_at = late = resets = starts = kind = looks = then_listed = 0;
+  waits = stop_at = late = resets = starts = kind = looks = then_listed = silent = 0;
   resume = armed = FALSE;
   reset_answer = LIBUSB_SUCCESS;
   slow = (Slow) {0};
@@ -411,21 +422,22 @@ static const struct {
   {.refuses = TRUE, .delays = POLLS, .want = {5, 5}},
   {{LIST, 1, 0}, .delays = "", .want = {1}},
   {{OPEN, 1, 0}, .delays = "", .want = {1, 1}},
-  {{FORMAT, 1, 0}, .delays = "", .want = {1, 1, 1}},
-  {{FORMAT, 1, UVC_ERROR_INVALID_MODE}, .delays = "", .want = {1, 1, 1}},
-  {{HINTED, 1, 0}, .accepts_hint = TRUE, .delays = "", .want = {1, 1, 1, 1}},
-  {{HINTED, 1, 0}, .delays = "", .want = {1, 1, 1, 1}},
-  {{FORMAT, 2, UVC_ERROR_INVALID_MODE}, .delays = "", .want = {1, 1, 2, 1}},
-  {{START, 1, 0}, .delays = "", .want = {1, 1, 2, 1, 1}},
-  {.wakes_late = TRUE, .delays = "", .want = {1, 1, 2, 1, 1}},
-  {.delays = "", .want = {1, 1, 2, 1, 1}},
+  {{ANSWER, 1, 0}, .delays = "", .want = {1, 1, [ANSWER] = 1}},
+  {{FORMAT, 1, 0}, .delays = "", .want = {1, 1, 1, [ANSWER] = 1}},
+  {{FORMAT, 1, UVC_ERROR_INVALID_MODE}, .delays = "", .want = {1, 1, 1, [ANSWER] = 1}},
+  {{HINTED, 1, 0}, .accepts_hint = TRUE, .delays = "", .want = {1, 1, 1, 1, [ANSWER] = 1}},
+  {{HINTED, 1, 0}, .delays = "", .want = {1, 1, 1, 1, [ANSWER] = 1}},
+  {{FORMAT, 2, UVC_ERROR_INVALID_MODE}, .delays = "", .want = {1, 1, 2, 1, [ANSWER] = 1}},
+  {{START, 1, 0}, .delays = "", .want = {1, 1, 2, 1, 1, [ANSWER] = 1}},
+  {.wakes_late = TRUE, .delays = "", .want = {1, 1, 2, 1, 1, [ANSWER] = 1}},
+  {.delays = "", .want = {1, 1, 2, 1, 1, [ANSWER] = 1}},
   /* At 4K60 a replacement camera may have a pixel cap. A slow descriptor
    * read rules out start; a slow accepted hint rules out even that read. */
-  {{NAME, 1, 0}, .check_quirk = TRUE, .delays = "", .want = {1, 1, 1, [NAME] = 1}},
+  {{NAME, 1, 0}, .check_quirk = TRUE, .delays = "", .want = {1, 1, 1, [NAME] = 1, [ANSWER] = 1}},
   {{HINTED, 1, 0}, .check_quirk = TRUE, .accepts_hint = TRUE, .delays = "",
-      .want = {1, 1, 1, 1}},
-  {{EXACT, 1, 0}, .delays = "", .want = {1, 1, [EXACT] = 1}},
-  {{EXACT, 1, UVC_ERROR_INVALID_MODE}, .delays = "", .want = {1, 1, [EXACT] = 1}},
+      .want = {1, 1, 1, 1, [ANSWER] = 1}},
+  {{EXACT, 1, 0}, .delays = "", .want = {1, 1, [EXACT] = 1, [ANSWER] = 1}},
+  {{EXACT, 1, UVC_ERROR_INVALID_MODE}, .delays = "", .want = {1, 1, [EXACT] = 1, [ANSWER] = 1}},
 };
 
 GST_START_TEST(test_recovery_budget_deadline) {
@@ -458,6 +470,27 @@ GST_START_TEST(test_recovery_budget_deadline) {
   fail_unless_equals_int64(now - deadline, slow.nth || lag ? 100 * MS : 0);
   fail_unless_equals_string(out->str, "P");
   fail_unless_equals_int(resets, 1);
+}
+GST_END_TEST;
+
+/* A reopened camera that answers nothing costs two seconds. It is closed without another
+ * request and gets its next try, until it answers. */
+GST_START_TEST(test_recovery_budget_silent) {
+  kind = 1;
+  silent = 2;
+  play(FALSE, __i__, then_silent);
+  if (__i__)
+    arm();
+  gint64 began = now;
+  fail_unless_equals_int(capture(1), GST_FLOW_OK);
+  fail_unless_equals_string(delays->str, __i__ ? "1000 2000 4000 " : "25 50 ");
+  fail_unless_equals_int(calls[ANSWER], 3);
+  fail_unless_equals_int(calls[FORMAT], 1);
+  fail_unless_equals_int(mock_uvc_open_count(), 4);
+  fail_unless_equals_int(mock_uvc_close_count(), 3);
+  fail_unless_equals_int64(now - began, (5 + 2 * 2) * SEC + (__i__ ? 7000 : 75) * MS + 10 * MS);
+  fail_unless_equals_int(late, 0);
+  fail_unless_equals_string(out->str, "PP");
 }
 GST_END_TEST;
 
@@ -859,6 +892,7 @@ static Suite *recovery_budget_suite(void) {
   tcase_add_test(tc, test_recovery_budget_empty_idr);
   tcase_add_test(tc, test_recovery_budget_sei);
   tcase_add_loop_test(tc, test_recovery_budget_deadline, 0, G_N_ELEMENTS(spent));
+  tcase_add_loop_test(tc, test_recovery_budget_silent, 0, 2);
   tcase_add_loop_test(tc, test_recovery_budget_default, 0, 2);
   tcase_add_test(tc, test_recovery_budget_zero);
   tcase_add_loop_test(tc, test_recovery_budget_stop, 0, 13);

@@ -54,7 +54,7 @@ Keep the forty-six `live_headers_` cases and their `HEADER_CASE` values aligned 
 See [live headers](../../tests/README.md#live-headers).
 Keep the sixteen `stream_control_` cases and their `GST_CHECKS` filters aligned with CI.
 See [stream control](../../tests/README.md#stream-control).
-Keep the twenty-three `recovery_budget_` cases and their `GST_CHECKS` filters aligned with CI.
+Keep the twenty-four `recovery_budget_` cases and their `GST_CHECKS` filters aligned with CI.
 See [recovery budget](../../tests/README.md#recovery-budget).
 Keep the fifty-two `frame_rate_` cases and their `RATE_CASE` values aligned with CI.
 See [frame rate](../../tests/README.md#frame-rate).
@@ -62,7 +62,7 @@ See [frame rate](../../tests/README.md#frame-rate).
 control socket. Keep its fifteen ownership registrations, `GST_CHECKS` filters and
 `SOCKET_CASE` values aligned with CI. See [control socket](../../tests/README.md#control-socket).
 `test_ptz` (the static suite build plus a TSan one) wraps the camera control calls to
-fail, hold and count them. Keep its nineteen handle, write, answer and shutdown registrations,
+fail, hold and count them. Keep its twenty-one handle, write, answer and shutdown registrations,
 `GST_CHECKS` filters and `PTZ_CASE` values aligned with CI. See
 [camera controls](../../tests/README.md#camera-controls).
 Keep the four `mock_start_error_` cases and their `START_ERROR` values aligned with CI.

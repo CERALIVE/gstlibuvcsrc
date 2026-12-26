@@ -102,6 +102,14 @@ GST_START_TEST (test_no_mem_maps_to_no_space_left)
 
 GST_END_TEST;
 
+/* Not BUSY: an engine takes that for a camera that another program holds. */
+GST_START_TEST (test_timeout_maps_to_failed)
+{
+  expect_resource_error (UVC_ERROR_TIMEOUT, GST_RESOURCE_ERROR_FAILED, FALSE);
+}
+
+GST_END_TEST;
+
 GST_START_TEST (test_unmapped_codes_fall_back_to_failed)
 {
   /* Anything outside the explicit set must land on RESOURCE / FAILED. */
@@ -139,6 +147,7 @@ error_map_suite (void)
   tcase_add_test (tc, test_invalid_mode_maps_to_settings);
   tcase_add_test (tc, test_access_maps_to_open_read_write);
   tcase_add_test (tc, test_no_mem_maps_to_no_space_left);
+  tcase_add_test (tc, test_timeout_maps_to_failed);
   tcase_add_test (tc, test_unmapped_codes_fall_back_to_failed);
   tcase_add_test (tc, test_disconnect_maps_to_read);
 

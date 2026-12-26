@@ -425,7 +425,7 @@ function(add_ptz_variant suffix sanitizer)
 
   set(_ptz_cases "")
   foreach(scenario properties capability_gate rejoin reset unknown_position
-      empty_position short_answer capture_failure shutdown)
+      empty_position short_answer capture_failure shutdown silent late_answer)
     list(APPEND _ptz_cases
       "ptz_${scenario}${suffix}:test_ptz_${scenario}")
   endforeach()
@@ -1543,7 +1543,7 @@ endforeach()
 add_static_gstcheck_exe(test_recovery_budget WRAP g_get_monotonic_time
   g_cond_wait_until g_async_queue_timeout_pop uvc_find_devices uvc_get_device_list uvc_open
   uvc_get_stream_ctrl_format_size uvc_get_stream_ctrl_format_size_interval uvc_probe_stream_ctrl uvc_start_streaming
-  uvc_get_device_descriptor buffer_has_picture)
+  uvc_get_device_descriptor uvc_check_response buffer_has_picture)
 set(_recovery_budget_cases
   "recovery_budget_ladder:test_recovery_budget_ladder"
   "recovery_budget_junk:test_recovery_budget_junk"
@@ -1551,6 +1551,7 @@ set(_recovery_budget_cases
   "recovery_budget_empty_idr:test_recovery_budget_empty_idr"
   "recovery_budget_sei:test_recovery_budget_sei"
   "recovery_budget_deadline:test_recovery_budget_deadline"
+  "recovery_budget_silent:test_recovery_budget_silent"
   "recovery_budget_default:test_recovery_budget_default"
   "recovery_budget_zero:test_recovery_budget_zero"
   "recovery_budget_stop:test_recovery_budget_stop"

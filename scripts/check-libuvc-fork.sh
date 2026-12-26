@@ -14,7 +14,7 @@
 #      to delegate to the script (i.e. NOT carry a second, drift-prone SHA).
 #
 #   2. CAPABILITY PRESENCE: the fork at the pinned SHA is MISSING any of the
-#      ten capabilities checked here. The fork merges upstream's release tags
+#      eleven capabilities checked here. The fork merges upstream's release tags
 #      and keeps its own changes on top (see the ADR), so this checks what the
 #      pinned commit provides, not how far it is from upstream:
 #        a. UVC_FRAME_FORMAT_H265            in include/  (H.265 format enum)
@@ -28,6 +28,7 @@
 #        h. whole compressed pictures        tests/whole_picture_assertions.c
 #        i. video endpoint cleared on stop   libusb_clear_halt() in src/stream.c
 #        j. time limit on setup requests     LIBUVC_SETUP_TIMEOUT_MS in src/stream.c
+#        k. uvc_check_response               in public header and source
 #
 # The fork is PUBLIC (ADR: fork-visibility PUBLIC) — the clone uses NO
 # credentials, deploy keys, or tokens. A failure to clone without auth is itself
@@ -255,9 +256,18 @@ else
 	bad "MISSING capability: time limit on setup requests"
 fi
 
+# 2k. The element asks every camera once whether it answers, before anything else.
+question='^[[:space:]]*uvc_error_t[[:space:]]+uvc_check_response[[:space:]]*\('
+if grep -Eq "$question" "${WORK}/include/libuvc/libuvc.h" &&
+   grep -Eq "$question" "${WORK}/src/device.c"; then
+	ok "capability: uvc_check_response in header and source"
+else
+	bad "MISSING capability: uvc_check_response in header or source"
+fi
+
 # --- Summary ----------------------------------------------------------------
 if [ "${fail_count}" -eq 0 ]; then
-	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 10 capabilities) ==="
+	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 11 capabilities) ==="
 	exit 0
 else
 	log "=== SUMMARY: ${fail_count} CHECK(S) FAILED ==="

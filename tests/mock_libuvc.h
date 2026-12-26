@@ -307,6 +307,7 @@ typedef enum {
   MOCK_UVC_STEP_INIT = 0,   /* uvc_init() */
   MOCK_UVC_STEP_FIND,       /* uvc_get_device_list(), also behind uvc_find_devices() */
   MOCK_UVC_STEP_OPEN,       /* uvc_open() */
+  MOCK_UVC_STEP_ANSWER,     /* uvc_check_response() */
   MOCK_UVC_STEP_NEGOTIATE,  /* both uvc_get_stream_ctrl_format_size*() calls */
   MOCK_UVC_STEP_COUNT,
 } mock_uvc_step_t;
@@ -314,6 +315,12 @@ typedef enum {
 /* Let `after` calls of this step through, then fail every later one with `err`.
  * UVC_SUCCESS disarms it, as does mock_uvc_reset(). */
 void mock_uvc_set_failure(mock_uvc_step_t step, uvc_error_t err, int after);
+
+/* How long the camera takes to answer uvc_check_response(), 0 by default. Nothing really
+ * waits: an answer that takes as long as the caller's limit is UVC_ERROR_TIMEOUT. */
+void mock_uvc_set_answer_time(unsigned int ms);
+/* uvc_check_response() calls since the last mock_uvc_reset(). */
+int mock_uvc_question_count(void);
 
 /* Force the NEXT uvc_start_streaming() to fail with this error, modelling the
  * A2 zero-transfer error path (a transfer count that submits no transfers).

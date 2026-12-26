@@ -720,6 +720,7 @@ names the reason. The debug text carries libuvc's code as `uvc_error_t=<n>`.
 | Insufficient permissions | `OPEN_READ_WRITE` |
 | Out of memory | `NO_SPACE_LEFT` |
 | Mode or operation refused by the camera | `SETTINGS` |
+| Camera is plugged in but does not answer | `FAILED` |
 | Anything else | `FAILED` |
 
 Useful selectors when `index=0` resolves to the wrong device (see **Properties**):

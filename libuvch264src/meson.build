@@ -28,7 +28,8 @@ libusb_dep = dependency('libusb-1.0', required: true)
 # and the check falsely reports NO. Pass it here so the probe matches the element
 # TUs' own build environment (mirrors the _GNU_SOURCE rationale above).
 cc = meson.get_compiler('c')
-foreach symbol : ['uvc_set_transfer_buffers', 'uvc_get_stream_ctrl_format_size_interval']
+foreach symbol : ['uvc_set_transfer_buffers', 'uvc_get_stream_ctrl_format_size_interval',
+    'uvc_check_response']
   if not cc.has_function(symbol, dependencies: libuvc_dep,
       prefix: '#include <libuvc/libuvc.h>', args: '-D_GNU_SOURCE')
     error('CeraLive libuvc with ' + symbol + ' is required')
