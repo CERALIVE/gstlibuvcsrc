@@ -72,6 +72,10 @@ enum {
 #define RESET_POLL_INITIAL_MS 25
 #define RESET_POLL_MAX_MS 200
 #define RECONNECT_BACKOFF_INITIAL_S 1
+/* How long a camera may take for its first answer after an open. USB gives a device half
+ * a second to begin it, but slower cameras work too. A Stop has to wait for this and for
+ * the close, which takes half a second more, and the engine allows it five seconds. */
+#define ANSWER_LIMIT_MS 2000
 /* How long the deep rung holds a port disabled between its two writes. The
  * kernel's own inter-retry cycle only holds power off for 2 * bPwrOn2PwrGood
  * (40 ms on the measured board) and demonstrably does not clear this state, so
@@ -848,6 +852,25 @@ static void gst_libuvc_h264_src_close_handle(GstLibuvcH264Src *self) {
   self->max_payload_effective = 0;
   self->transfer_buffers_effective = 0;
   GST_OBJECT_UNLOCK(self);
+}
+
+/* Open the camera and ask it once whether it answers, before anything else is read. One
+ * that is plugged in but hangs is closed again and gives UVC_ERROR_TIMEOUT. Any other
+ * failure of the question is no silence, so the next request reports it. Without time
+ * left before the deadline (0 = none), the camera is not asked. */
+static uvc_error_t gst_libuvc_h264_src_open_camera(GstLibuvcH264Src *self,
+                                                   uvc_device_t *dev, gint64 deadline) {
+  uvc_error_t res = uvc_open(dev, &self->uvc_devh);
+  if (res < 0) {
+    self->uvc_devh = NULL;
+    return res;
+  }
+  if (deadline_passed(deadline)
+      || uvc_check_response(self->uvc_devh, ANSWER_LIMIT_MS) != UVC_ERROR_TIMEOUT)
+    return UVC_SUCCESS;
+
+  gst_libuvc_h264_src_close_handle(self);
+  return UVC_ERROR_TIMEOUT;
 }
 
 /* Apply the opt-in transfer-buffers override to the open device handle, called
@@ -2104,7 +2127,7 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
     return FALSE;
   }
 
-  res = uvc_open(self->uvc_dev, &self->uvc_devh);
+  res = gst_libuvc_h264_src_open_camera(self, self->uvc_dev, 0);
   if (res < 0) {
     g_autofree gchar *context =
         g_strdup_printf("Unable to open UVC device at index %ld", device_ordinal);
@@ -2438,8 +2461,7 @@ static gboolean gst_libuvc_h264_src_reopen_once(
     return FALSE;
   }
 
-  if (uvc_open(selected, &self->uvc_devh) < 0) {
-    self->uvc_devh = NULL;
+  if (gst_libuvc_h264_src_open_camera(self, selected, deadline) < 0) {
     uvc_unref_device(selected);
     return FALSE;
   }

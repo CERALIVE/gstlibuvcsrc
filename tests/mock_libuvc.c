@@ -172,6 +172,8 @@ static int g_reopen_fail_next = 0;
  * UVC_ERROR_NO_DEVICE; -1 (default) never fails. */
 static uvc_error_t g_failure[MOCK_UVC_STEP_COUNT];
 static int g_failure_after[MOCK_UVC_STEP_COUNT];
+static unsigned int g_answer_time; /* of uvc_check_response(), in ms */
+static int g_question_count;
 
 static int g_uvc_open_attempts = 0;
 static int g_uvc_open_fail_after = -1;
@@ -261,8 +263,23 @@ void mock_uvc_set_failure(mock_uvc_step_t step, uvc_error_t err, int after) {
   pthread_mutex_unlock(&g_lock);
 }
 
+void mock_uvc_set_answer_time(unsigned int ms) {
+  pthread_mutex_lock(&g_lock);
+  g_answer_time = ms;
+  pthread_mutex_unlock(&g_lock);
+}
+
+int mock_uvc_question_count(void) {
+  pthread_mutex_lock(&g_lock);
+  int n = g_question_count;
+  pthread_mutex_unlock(&g_lock);
+  return n;
+}
+
 void mock_uvc_reset(void) {
   pthread_mutex_lock(&g_lock);
+  g_answer_time = 0;
+  g_question_count = 0;
   g_device_count = 1;
   g_frame_format = UVC_FRAME_FORMAT_H264;
   g_frame_mode = MOCK_UVC_FRAME_VALID;
@@ -1231,6 +1248,18 @@ void uvc_close(uvc_device_handle_t *devh) {
   pthread_mutex_destroy(&devh->lock);
   free(devh->frame_buf);
   free(devh);
+}
+
+uvc_error_t uvc_check_response(uvc_device_handle_t *devh, unsigned int timeout_ms) {
+  if (!devh)
+    return UVC_ERROR_INVALID_PARAM;
+  pthread_mutex_lock(&g_lock);
+  g_question_count++;
+  uvc_error_t res = injected_failure_locked(MOCK_UVC_STEP_ANSWER);
+  if (timeout_ms && g_answer_time >= timeout_ms)
+    res = UVC_ERROR_TIMEOUT;
+  pthread_mutex_unlock(&g_lock);
+  return res;
 }
 
 const uvc_format_desc_t *uvc_get_format_descs(uvc_device_handle_t *devh) {

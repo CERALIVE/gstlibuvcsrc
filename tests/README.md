@@ -267,7 +267,9 @@ SEIs all arrive but do not earn another reset.
 counts what still starts afterwards. This includes a 500 ms exact
 interval request that succeeds or refuses the mode. At 3840x2160 and 60 fps,
 a slow camera name read must prevent stream start, and a slow accepted payload
-hint must prevent even the name read. `default` and `zero` check the thirty
+hint must prevent even the name read. `silent` reopens two cameras that answer nothing
+before one that does. Each costs two seconds and is closed without a negotiation, in
+both recoveries. `default` and `zero` check the thirty
 picture re-arm and recovery without a deadline. `stop` interrupts every wait and
 plays on: a camera left open gets three seconds for its picture without another
 start, and a closed one gives an error. `flush` starts and ends a flush inside the
@@ -378,6 +380,10 @@ The `no_terminal_` cases use a camera without a camera terminal and expect pictu
 answers of a camera without these controls and not one control request: at `start`, for a
 `command` of every kind that comes first on its handle, and after a `rejoin` in place of
 a camera that could move.
+`silent` starts a camera that answers nothing. It must be asked once and nothing else, be
+closed when the start returns, and the error must say so. `late_answer` takes 1999 of the
+2000 ms, then fails the question with an I/O error, and expects pictures and working
+controls both times.
 `race_stop` counts transfers after withdrawal during a probe, a write and a
 socket query. `race_stop` and `race_rejoin` hold a
 command in its transfer while the camera is closed, and the close while commands

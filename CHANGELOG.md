@@ -18,12 +18,13 @@ Changes on main since v2026.9.0.
 - The package now ships libuvc 0.0.10. A UVC 1.5 camera is no longer refused because of its encoding unit, and a camera that is busy at start is reported as busy. A camera that asks for more data per USB transfer than its stated maximum is no longer refused for that.
 - With the new libuvc, a picture larger than the camera's stated limit arrives whole instead of cut short. Now and then a good picture can be dropped. A UVC 1.5 camera that refuses the longer setup request cannot be used.
 - Fix for cameras that need their video channel cleared after a stop. Without that, they can give no picture when started again.
-- A camera that is plugged in but no longer answers can now be stopped in about a second and a half. A start on such a camera ends with an error after about 20 seconds instead of never. Tested with a simulated camera only. A camera that needs more than five seconds for a single answer can no longer be started. None is known.
+- A camera that is plugged in but no longer answers can now be stopped in about a second and a half. A start on such a camera now ends with an error instead of never: after two and a half seconds if the camera is chosen by its USB address, and after up to nine seconds otherwise. That includes a camera that hangs but still answers basic USB requests. Tested with simulated cameras only.
+- Two kinds of camera can no longer be started: one that doesn't answer the plugin's first question within two seconds, and one that needs more than five seconds for a later answer. None is known.
 - The LGPL-2.1 license text is included in the repository.
 
 Hardware check: on 2026-12-25 the capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3 (H.264) and an earlier libuvc. All 13 of the camera's modes streamed. The picture size was changed 24 times, and the new size came through each time. One unplug during a stream was reported at once, and the picture came back after replugging. The restart fix ran on the same board in a small test program, with a Sony FX30 and the Pocket 3.
 
-At 1280x720 and 25 fps, pictures larger than the camera's stated limit arrived whole. The one-minute recordings of the other sizes and frame rates had no such picture once the stream was running, so this is not shown for them. The last picture before a size change or Stop was often cut off at the bottom. An older version does the same. The standstill after a lost picture has not been shown on a board. No other camera was tried with the plugin in this version.
+At 1280x720 and 25 fps, pictures larger than the camera's stated limit arrived whole. The one-minute recordings of the other sizes and frame rates had no such picture once the stream was running, so this is not shown for them. In the recordings, the last picture before a size change or Stop was often cut off at the bottom. The test recorder did that, because it drops the last two seconds. In a later test with simulated cameras, the plugin did not cut it. The standstill after a lost picture has not been shown on a board. No other camera was tried with the plugin in this version.
 
 ## v2026.9.0 (2026-09-16)
 

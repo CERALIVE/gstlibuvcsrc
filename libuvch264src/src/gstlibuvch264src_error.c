@@ -42,6 +42,11 @@ gst_libuvc_h264_src_post_error (GstElement * element, uvc_error_t err,
           ("%s: not enough USB transfer memory", ctx),
           ("uvc_error_t=%d (%s)", err, detail));
       break;
+    case UVC_ERROR_TIMEOUT:
+      GST_ELEMENT_ERROR (element, RESOURCE, FAILED,
+          ("%s: the UVC device does not answer", ctx),
+          ("uvc_error_t=%d (%s)", err, detail));
+      break;
     default:
       GST_ELEMENT_ERROR (element, RESOURCE, FAILED,
           ("%s: UVC operation failed", ctx),

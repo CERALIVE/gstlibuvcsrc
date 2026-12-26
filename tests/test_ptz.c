@@ -884,6 +884,60 @@ GST_START_TEST (test_ptz_no_terminal)
 
 GST_END_TEST;
 
+/* The engine checks each camera of a stream before the start, one after the other, and
+ * waits until it is closed again. So a camera that answers nothing is closed before its
+ * start fails, was asked nothing else, and the error says why. */
+GST_START_TEST (test_ptz_silent)
+{
+  GError *error = NULL;
+  GstBus *bus = gst_element_get_bus (bin);
+  mock_uvc_set_answer_time (2000);
+  GstStateChangeReturn ret = gst_element_set_state (bin, GST_STATE_PAUSED);
+  gint opened = mock_uvc_open_count (), closed = mock_uvc_close_count ();
+  GstMessage *message = gst_bus_pop_filtered (bus, GST_MESSAGE_ERROR);
+  if (message != NULL)
+    gst_message_parse_error (message, &error, NULL);
+  stop_element (NULL);
+  g_print ("silent: state=%d questions=%d controls=%d opened=%d closed=%d error=%s\n",
+      ret, mock_uvc_question_count (), g_atomic_int_get (&reads), opened, closed,
+      error ? error->message : "none");
+  gboolean named = g_error_matches (error, GST_RESOURCE_ERROR,
+      GST_RESOURCE_ERROR_FAILED) && strstr (error->message, "does not answer");
+  g_clear_error (&error);
+  if (message != NULL)
+    gst_message_unref (message);
+  gst_object_unref (bus);
+  fail_unless (ret == GST_STATE_CHANGE_FAILURE && named,
+      "the start must fail and say that the camera does not answer");
+  fail_unless (mock_uvc_question_count () == 1 && g_atomic_int_get (&reads) == 0,
+      "a silent camera must be asked once and nothing else");
+  fail_unless (opened == 1 && closed == 1,
+      "the camera must be closed when the start returns");
+}
+
+GST_END_TEST;
+
+/* Only silence counts. A camera that is slow, or fails this one question in another way,
+ * starts as before and keeps pan, tilt and zoom. */
+GST_START_TEST (test_ptz_late_answer)
+{
+  static const gint want[] = { 1000, 2000, 50 };
+  mock_uvc_set_answer_time (1999);
+  gboolean slow = plays () && set_ptz (1000, 2000, 50) && camera_at (want)
+      && mock_uvc_question_count () == 1;
+  mock_uvc_set_answer_time (0);
+  mock_uvc_set_failure (MOCK_UVC_STEP_ANSWER, UVC_ERROR_IO, 0);
+  gboolean refused = rejoin ((gpointer) &first_camera) != NULL && plays ()
+      && set_ptz (1000, 2000, 50) && camera_at (want)
+      && mock_uvc_question_count () == 2;
+  stop_element (NULL);
+  g_print ("late answer: slow=%d refused=%d questions=%d\n", slow, refused,
+      mock_uvc_question_count ());
+  fail_unless (slow && refused, "a camera that answers must start with its controls");
+}
+
+GST_END_TEST;
+
 /* Commands for close_during(): true when they did or reported what they must. */
 static gpointer
 set_pan (gpointer unused)
@@ -1177,6 +1231,8 @@ ptz_suite (void)
   tcase_add_test (faults, test_ptz_empty_zoom);
   tcase_add_test (faults, test_ptz_short_answer);
   tcase_add_test (faults, test_ptz_no_terminal);
+  tcase_add_test (faults, test_ptz_silent);
+  tcase_add_test (faults, test_ptz_late_answer);
   tcase_add_test (faults, test_ptz_race);
   tcase_add_test (faults, test_ptz_shutdown);
   tcase_add_test (faults, test_ptz_write);

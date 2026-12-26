@@ -104,7 +104,7 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           ## 🔒 Fork + source-list guard
 
-          `check-source-list.sh` checks CMake and Meson against sources.txt. `check-libuvc-fork.sh` checks the ADR pin, H.265, UVC 1.5, configurable auto-detach, `uvc_get_stream_ctrl_format_size_interval`, `UVC_STREAM_NOTIFY_LOSS`, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures, the video endpoint clear on stop and the time limit on setup requests. The fork fetch uses no credentials.
+          `check-source-list.sh` checks CMake and Meson against sources.txt. `check-libuvc-fork.sh` checks the ADR pin, H.265, UVC 1.5, configurable auto-detach, `uvc_get_stream_ctrl_format_size_interval`, `UVC_STREAM_NOTIFY_LOSS`, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures, the video endpoint clear on stop, the time limit on setup requests and `uvc_check_response`. The fork fetch uses no credentials.
           EOF
 
   reproducibility:
