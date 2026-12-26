@@ -940,6 +940,10 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
     gsize *au_starts = g_new(gsize, c ? c : 1);
     gsize au_count = split_access_units(self->frame_format, units, c, au_starts, c);
 
+    /* Extra zeros before the first start code are padding, not part of a lost slice. */
+    const unsigned char *lead = data;
+    while (c && lead < units[0].ptr && *lead == 0) lead++;
+
     for (gsize a = 0; a < au_count; a++) {
         gsize first = au_starts[a];
         gsize end = (a + 1 < au_count) ? au_starts[a + 1] : c;
@@ -962,6 +966,12 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         }
         gboolean has_slice = slice < end;
 
+        /* A cut in a slice or its start code can leave slice data before the first
+           complete unit. Still accept a real picture start after leading junk. */
+        const gboolean missing_first = first == 0 && lead < units[0].ptr && has_slice &&
+            !nal_opens_new_picture(self->frame_format, &units[slice]);
+        if (missing_first) hold_after_loss(self);
+
         /* Not a keyframe of this stream, so the gate below stays shut and its sets go too. */
         if (has_idr && is_leftover(self, &stage.update)) {
             GST_INFO_OBJECT(self, "Dropped a keyframe of the camera's last picture size");
@@ -977,7 +987,8 @@ void frame_callback(uvc_frame_t *frame, void *ptr) {
         const enum picture_kind kind =
             has_slice ? picture_kind(self->frame_format, &units[slice]) : PICTURE_OTHER;
         GstBuffer *buffer = NULL;
-        if ((self->had_idr || has_idr) && payload_len > 0 && !hold_back(self, kind)) {
+        if (!missing_first && (self->had_idr || has_idr) && payload_len > 0 &&
+            !hold_back(self, kind)) {
             prefix.action = SETS_NONE;
             prefix.len = 0;
             if (has_slice) choose_prefix(self, &stage, has_idr, &prefix);

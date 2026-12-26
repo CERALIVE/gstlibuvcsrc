@@ -41,10 +41,28 @@ typedef struct
 #define EOS "\0\0\0\1\x48\1\x80"
 #define END "\0\0\1\x4a\1\x80"
 
+static const Step split_avc[] = {
+  /* The first IDR slice starts across deliveries. Its second slice cannot open the gate. */
+  {.in = X (S7 P7 "\0\0\0"), .units = 2},
+  {.in = X ("\1\x65\x81" MORE7), .units = 1},
+  {.in = X (D7), .units = 1},
+  {X (I7), 1, {X (S7 P7 "\0\0\0" I7)}},
+  {.in = X ("\0\0")},
+  /* Hold dependent pictures in this delivery and the next until an IDR. */
+  {.in = X ("\1\x41\x82\0\0\1\x41\x41" D7), .units = 2},
+  {.in = X (D7), .units = 1},
+  {X (I7 D7), 2, {X (I7), X (D7)}},
+  /* Headers after a lost picture still belong to the next one. */
+  {.in = X ("\0\0")},
+  {.in = X ("\1\x41\x82\0\0\1\x41\x41" S7 P7), .units = 3},
+  {X (I7), 1, {X (S7 P7 I7)}},
+};
+
 static const Step avc[] = {
   {X (S7 P7 I7 MORE7 D7 AUD7 D7), 7, {X (S7 P7 I7 MORE7), X (D7), X (AUD7 D7)}},
   {X ("\xff\xee" D7), 1, {X (D7)}},     /* bytes before the first start code */
   {X ("\0\0\0\0\0\1\x41\x84"), 1, {X ("\0\0\0\1\x41\x84")}},
+  {X ("\0\0\0\0\0\1\x41\x41"), 1, {X ("\0\0\0\1\x41\x41")}},
   {X (D7 "\0\0\0\1"), 1, {X (D7 "\0\0\0\1")}},  /* a start code without a header */
   {X (D7 "\0\0\1" D7), 3, {X (D7), X ("\0\0\1" D7)}},   /* one right after another */
   {.in = X ("\1\2\3\4\5")},
@@ -59,10 +77,23 @@ static const Step avc[] = {
   {X (D7), 1, {X (D7)}},
 };
 
+static const Step split_hevc[] = {
+  {.in = X (V S P "\0\0\0"), .units = 3},
+  {.in = X ("\1\x28\1\x81\0\0\1\x28\1\x41"), .units = 1},
+  {.in = X (D), .units = 1},
+  {X (I), 1, {X (V S P "\0\0\0" I)}},
+  {.in = X ("\0")},
+  {.in = X ("\0\1\x02\1\x82\0\0\1\x02\1\x41" D), .units = 2},
+  {.in = X (D), .units = 1},
+  /* A CRA can end the hold, but its RASL picture still needs the lost picture. */
+  {X ("\0\0\1\x2a\1\x80\0\0\1\x10\1\x80" D), 3, {X ("\0\0\1\x2a\1\x80"), X (D)}},
+};
+
 static const Step hevc[] = {
   {X (V S P I MORE D SEI D), 8, {X (V S P I MORE), X (D), X (SEI D)}},
   {X (D "\0\0\1\x02\1"), 2, {X (D "\0\0\1\x02\1")}},    /* a slice without data */
   {X ("\xff" D "\0\0\0\1"), 1, {X (D "\0\0\0\1")}},
+  {X ("\0\0\0\0\0\1\x02\1\x41"), 1, {X ("\0\0\0\1\x02\1\x41")}},
   {.in = X ("\0\0\0\1")},
   {.in = X ("\1\2\3\4\5")},
   {.in = X (V), .units = 1},
@@ -165,13 +196,19 @@ play (const Step *step, guint count)
 GST_START_TEST (test_nal_scan_avc)
 {
   src->frame_format = UVC_FRAME_FORMAT_H264;
-  play (avc, G_N_ELEMENTS (avc));
+  if (__i__ == 0)
+    play (avc, G_N_ELEMENTS (avc));
+  else
+    play (split_avc, G_N_ELEMENTS (split_avc));
 }
 GST_END_TEST;
 
 GST_START_TEST (test_nal_scan_hevc)
 {
-  play (hevc, G_N_ELEMENTS (hevc));
+  if (__i__ == 0)
+    play (hevc, G_N_ELEMENTS (hevc));
+  else
+    play (split_hevc, G_N_ELEMENTS (split_hevc));
 }
 GST_END_TEST;
 
@@ -229,8 +266,8 @@ nal_scan_suite (void)
   Suite *s = suite_create ("nal_scan");
   TCase *tc = tcase_create ("callback");
   tcase_add_checked_fixture (tc, setup, teardown);
-  tcase_add_test (tc, test_nal_scan_avc);
-  tcase_add_test (tc, test_nal_scan_hevc);
+  tcase_add_loop_test (tc, test_nal_scan_avc, 0, 2);
+  tcase_add_loop_test (tc, test_nal_scan_hevc, 0, 2);
   tcase_add_test (tc, test_nal_scan_growth);
   tcase_add_loop_test (tc, test_nal_scan_refused, 1, 4);
   suite_add_tcase (s, tc);
