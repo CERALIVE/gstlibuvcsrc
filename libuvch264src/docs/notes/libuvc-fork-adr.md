@@ -46,31 +46,57 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 ## Fork URL
 
 > **CURRENT PIN (authoritative):** the build pins the fork at commit
-> `19d257b`, tag `ceralive-v0.0.10.1`.
+> `0d07b78`, `main` after CERALIVE/libuvc #44. No release tag has it yet.
 > `scripts/check-libuvc-fork.sh` checks the two full commit IDs below against the build script.
 
-- **Plugin pin:** `ceralive-v0.0.10.1`. The build fetches the commit, not a tag or branch.
-  libuvc also has `ceralive-v0.0.10.2`, which resends the format when restarting a stopped
-  bulk stream on the same stream handle. The plugin closes the stream and opens a new one
-  on each start, so it does not need that fix.
-- **Tag/HEAD commit SHA:** `19d257b0ea81b6a9490b507e01d95ef65ac50210`
+- **Plugin pin:** `main` after libuvc PR #44, four commits after `ceralive-v0.0.10.2`. The build
+  fetches the commit, not a tag or branch.
+- **Tag/HEAD commit SHA:** `0d07b78b0a86d855bfcc0ba7d11127b0d6cfa7cb`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of the pinned commit.
-- **Supersedes:** `9f9e0a5bd7e3445032164ec57ba96ca9c147024b` (`main` after PR #38), an ancestor.
+- **Supersedes:** `19d257b0ea81b6a9490b507e01d95ef65ac50210` (`ceralive-v0.0.10.1`), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
-- **Hardware:** on 2026-12-25 the capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3
-  and an earlier libuvc (`81f8063`, the head of libuvc PR #36): all 13 modes, 24 size changes,
-  and one unplug and replug. The results, including one failed check, are under "Board check"
+- **Hardware:** this commit has not been run on a board or with a real camera. On 2026-12-25 the
+  capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3 and an earlier libuvc (`81f8063`,
+  the head of libuvc PR #36): all 13 modes, 24 size changes, and one unplug and replug. The results, including one failed check, are under "Board check"
   below. The fix of libuvc PR #39 ran on the same board in a small test program, with a Sony
   FX30 and the Pocket 3.
 
-**Why this pin moved.** CERALIVE/libuvc #39 clears the halt state of a bulk camera's video
+**Why this pin moved.** CERALIVE/libuvc #42, #43 and #44 limit how long the library waits for a
+camera that is plugged in but answers nothing. The engine allows a stop 5 s during a settings
+change. Measured on 2026-12-26 with this plugin and a simulated bulk camera that falls silent
+while it streams:
+
+| Step | `19d257b` | `0d07b78` |
+|---|---|---|
+| Stop | 15.0 s | 1.5 s |
+| Start again, camera still silent, chosen by USB address | No result after 30 s | `UVC_ERROR_TIMEOUT` on the bus after 18.5 s |
+| The same, chosen by position | No result after 30 s | `UVC_ERROR_TIMEOUT` on the bus after 24.5 s |
+| Stop after that | Not reached | 1.0 s |
+| Start once the camera answers | Not reached | 6 of 6 gave pictures |
+
+A camera that takes 0.2 s or 0.9 s for each answer starts as fast as before. What else changes:
+
+- **A camera that needs more than 5 s for one setup answer can no longer be started.** None is
+  known.
+- **A silent camera gets its kernel driver back after the close, not during it.** A helper process
+  does that, or the close itself if the helper is gone. Until the driver is done, which can take
+  about half a minute, nobody else can open that camera. A search by vendor and product, by serial
+  number or by position opens every camera, so it can wait that long too. A camera chosen by its
+  USB address is not affected by another one.
+- **An isochronous camera is not asked at a stop,** so stopping a silent one can still take longer.
+
+The pin also brings in libuvc PR #40 (`ceralive-v0.0.10.2`), which resends the format when a
+stopped bulk stream restarts on the same stream handle. The plugin opens a new one on each start,
+so it does not use that. PR #41 changes only docs.
+
+**Why the pin moved to `19d257b`.** CERALIVE/libuvc #39 clears the halt state of a bulk camera's video
 endpoint when its stream stops, as Linux and Windows do. Some cameras give no picture at a
 later start without it. With the test program on a ROCK 5B+, 24 of 24 starts of the FX30
 after a stop gave a picture with the change. The failures without it, 4 of 4, were seen
 earlier the same day, not in one side-by-side run. The Pocket 3 restarted 20 of 20 times
 with and without it. The FX30 sent MJPEG and NV12, which this plugin
-does not take, so that result does not show an FX30 working here. A camera that is plugged in
-but does not answer the request can make a stop take up to five seconds longer.
+does not take, so that result does not show an FX30 working here. With that pin, a camera that is
+plugged in but does not answer the request made a stop take up to five seconds longer.
 
 **Why the pin moved to `9f9e0a5`.** CERALIVE/libuvc #36 delivers compressed pictures whole when a
 camera states its sizes too low. The picture buffer grows up to four bytes per pixel,
@@ -174,7 +200,7 @@ fork no longer asks for CMake 3.1.
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        19d257b0ea81b6a9490b507e01d95ef65ac50210   # tag ceralive-v0.0.10.1
+GIT_TAG        0d07b78b0a86d855bfcc0ba7d11127b0d6cfa7cb   # main after PR #44, no release tag
 ```
 
 ### Historical pin: `e6620fa`
@@ -378,7 +404,10 @@ and retains the descriptor guards. Update the build pin and this ADR together
 and rerun the guards and tests. Otherwise restore the previous plugin package
 with its matching library.
 
-To go back from `19d257b` to `9f9e0a5`, revert the PR that pinned `ceralive-v0.0.10.1`. That
+To go back from `0d07b78` to `19d257b`, revert the PR that pinned `0d07b78`. That also removes the
+setup limit check from the guard.
+
+To go back further to `9f9e0a5`, also revert the PR that pinned `ceralive-v0.0.10.1`. That
 also removes the endpoint check from the guard.
 
 To go back further to `01bb4af`, also revert plugin PR #44. That also removes the
@@ -403,7 +432,7 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 
 1. **SHA pinning:** Pin the selected fork release by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
-3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures or the video endpoint clear on stop. It must also reject an ADR that documents another commit than the build uses.
+3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures, the video endpoint clear on stop or a time limit on setup requests. It must also reject an ADR that documents another commit than the build uses.
 4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.
 5. **Test suite green:** All existing ctest targets must pass against the fork-sourced libuvc, including sanitizer variants.
 
