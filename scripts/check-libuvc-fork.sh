@@ -14,7 +14,7 @@
 #      to delegate to the script (i.e. NOT carry a second, drift-prone SHA).
 #
 #   2. CAPABILITY PRESENCE: the fork at the pinned SHA is MISSING any of the
-#      eleven capabilities checked here. The fork merges upstream's release tags
+#      twelve capabilities checked here. The fork merges upstream's release tags
 #      and keeps its own changes on top (see the ADR), so this checks what the
 #      pinned commit provides, not how far it is from upstream:
 #        a. UVC_FRAME_FORMAT_H265            in include/  (H.265 format enum)
@@ -29,6 +29,7 @@
 #        i. video endpoint cleared on stop   libusb_clear_halt() in src/stream.c
 #        j. time limit on setup requests     LIBUVC_SETUP_TIMEOUT_MS in src/stream.c
 #        k. uvc_check_response               in public header and source
+#        l. video check after bulk stop     in stream.c and device.c
 #
 # The fork is PUBLIC (ADR: fork-visibility PUBLIC) — the clone uses NO
 # credentials, deploy keys, or tokens. A failure to clone without auth is itself
@@ -265,9 +266,19 @@ else
 	bad "MISSING capability: uvc_check_response in header or source"
 fi
 
+# 2l. A successful endpoint clear does not mean the video controls work.
+if grep -Fq 'devh->bulk_stopped = 1;' "${WORK}/src/stream.c" &&
+   grep -Fq 'devh->bulk_stopped = 0;' "${WORK}/src/stream.c" &&
+   grep -Fq 'devh->unanswered || devh->bulk_stopped' "${WORK}/src/device.c" &&
+   grep -Fq 'check_bulk_closes()' "${WORK}/tests/teardown_assertions.c"; then
+	ok "capability: video check after bulk stop"
+else
+	bad "MISSING capability: video check after bulk stop"
+fi
+
 # --- Summary ----------------------------------------------------------------
 if [ "${fail_count}" -eq 0 ]; then
-	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 11 capabilities) ==="
+	log "=== SUMMARY: ALL CHECKS PASSED (pin integrity + 12 capabilities) ==="
 	exit 0
 else
 	log "=== SUMMARY: ${fail_count} CHECK(S) FAILED ==="

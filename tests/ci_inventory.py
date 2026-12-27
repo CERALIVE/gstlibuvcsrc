@@ -72,6 +72,12 @@ if not any(t["name"] == "reconnect_toggle_tsan" and any(
     p["name"] == "ENVIRONMENT" and "GST_CHECKS=test_reconnect_toggle" in p["value"]
     for p in t["properties"]) for t in inventory):
     sys.exit("Missing reconnect toggle race check")
+for case in "stop start deadline resume interrupt address concurrent".split():
+    name = "driver_hold_" + case
+    tests = [t for t in inventory if t["name"] == name]
+    if len(tests) != 1 or not any(p["name"] == "ENVIRONMENT" and
+        "GST_CHECKS=test_" + name in p["value"] for p in tests[0]["properties"]):
+        sys.exit("Missing driver hold case: " + name)
 for case in "ladder junk order empty_idr sei deadline silent default zero stop flush held credit late lookup unplug wait resumed reset_noise delivery edge forced log success".split():
     name = "recovery_budget_" + case
     tests = [t for t in inventory if t["name"] == name]
