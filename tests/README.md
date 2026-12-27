@@ -259,6 +259,10 @@ late success and failure, a shorter reset budget, repeated interruption, a secon
 camera, balanced cleanup and pictures after a fresh start or a timely reopen.
 `address` holds an empty list across the four-second limit, then offers a different
 camera at the same address. Only a fresh Start may open it.
+`concurrent` holds the first open while a second start selects the same camera
+by ordinal, equivalent address or serial. Only one native open may run at once.
+Both starts must succeed when the mock allows it. Cancelling either caller must
+wake the waiting start without admitting another claim during cleanup.
 The six-second watchdog releases a stuck test, not a simulated camera on the happy path.
 
 ## Recovery budget

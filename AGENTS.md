@@ -48,7 +48,7 @@ Keep all forty-six `live_headers_` cases in both inventories.
 Keep all sixteen `stream_control_` cases in both inventories.
 Keep `reconnect_toggle_tsan` free of `create()` suppressions.
 Keep all twenty-four `recovery_budget_` cases in both inventories.
-Keep the six `driver_hold_` cases in both inventories. Never join a pending USB open on Stop.
+Keep the seven `driver_hold_` cases in both inventories. Never join a pending USB open on Stop.
 Keep all fifty-two `frame_rate_` cases in both inventories.
 Keep the fifteen control socket ownership cases, each with its ASan and TSan twin, in both.
 Keep the twenty-one `ptz_` handle, write, answer and shutdown cases, each with its TSan twin, in both.

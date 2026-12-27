@@ -1956,7 +1956,7 @@ typedef struct {
   guint address; /* bus:address + 1, zero until a legacy selector resolves */
   GstLibuvcH264Src *waiter; /* identity only, cleared before the caller leaves */
   pthread_cond_t changed;
-  gboolean ready, cancelled;
+  gboolean admitted, ready, cancelled;
   gint64 deadline, wait_until;
   uvc_context_t *ctx;
   uvc_device_t *dev;
@@ -1975,21 +1975,52 @@ static gint64 open_clock(void) {
   return (gint64) now.tv_sec * G_USEC_PER_SEC + now.tv_nsec / 1000;
 }
 
-static gboolean reserved(CameraOpen *job, guint address) {
+static CameraOpen *reservation_owner(CameraOpen *job, guint address) {
   const GstLibuvcDeviceSelector *a = &job->selector;
   for (GSList *entry = opening; entry; entry = entry->next) {
     CameraOpen *other = entry->data;
-    if (other == job)
+    if (other == job || !other->admitted)
       continue;
     const GstLibuvcDeviceSelector *b = &other->selector;
     if ((address && other->address == address) ||
         (a->type == b->type && a->type != UVC_SEL_BUS_ADDR &&
          a->ordinal == b->ordinal && a->vid == b->vid && a->pid == b->pid &&
          g_strcmp0(a->serial, b->serial) == 0))
-      return TRUE;
+      return other;
   }
+  return NULL;
+}
+
+static struct timespec open_end(gint64 until) {
+  return (struct timespec) { .tv_sec = until / G_USEC_PER_SEC,
+                             .tv_nsec = (until % G_USEC_PER_SEC) * 1000 };
+}
+
+/* Under open_lock. Two healthy starts can overlap. Serialize just the
+ * conflicting opens, using the same deadline as the handoff. A cancelled
+ * owner may never return, so refuse rather than queue behind its cleanup. */
+static gboolean reserve_open(CameraOpen *job, guint address) {
+  struct timespec end = open_end(job->wait_until);
+  CameraOpen *owner;
+  while ((owner = reservation_owner(job, address))) {
+    if (owner->cancelled || job->cancelled ||
+        pthread_cond_timedwait(&job->changed, &open_lock, &end) != 0)
+      return FALSE;
+  }
+  if (job->cancelled || open_clock() >= job->wait_until)
+    return FALSE;
+  job->admitted = TRUE;
   job->address = address;
-  return FALSE;
+  return TRUE;
+}
+
+/* A worker waiting for a resolved address and its caller waiting for
+ * handoff can both be asleep on the same condition. */
+static void wake_open_waiters(void) {
+  for (GSList *entry = opening; entry; entry = entry->next) {
+    CameraOpen *job = entry->data;
+    pthread_cond_broadcast(&job->changed);
+  }
 }
 
 static gboolean expired(CameraOpen *job) {
@@ -2041,7 +2072,7 @@ static void find_and_open(CameraOpen *job) {
 
   guint address = 1u + 256u * uvc_get_bus_number(job->dev) + uvc_get_device_address(job->dev);
   pthread_mutex_lock(&open_lock);
-  gboolean busy = reserved(job, address);
+  gboolean busy = !reserve_open(job, address);
   pthread_mutex_unlock(&open_lock);
   if (busy || expired(job)) {
     job->result = busy ? UVC_ERROR_BUSY : UVC_ERROR_TIMEOUT;
@@ -2086,6 +2117,7 @@ static gpointer open_worker(gpointer data) {
     uvc_exit(job->ctx);
   pthread_mutex_lock(&open_lock);
   opening = g_slist_remove(opening, job);
+  wake_open_waiters();
   pthread_mutex_unlock(&open_lock);
   pthread_cond_destroy(&job->changed);
   g_free((gchar *) job->selector.serial);
@@ -2102,8 +2134,7 @@ static uvc_error_t open_once(GstLibuvcH264Src *self, const GstLibuvcDeviceSelect
   if (left <= 0)
     return UVC_ERROR_TIMEOUT;
   gint64 until = open_clock() + MIN(left, limit);
-  struct timespec end = { .tv_sec = until / G_USEC_PER_SEC,
-                          .tv_nsec = (until % G_USEC_PER_SEC) * 1000 };
+  struct timespec end = open_end(until);
 
   CameraOpen *job = g_new0(CameraOpen, 1);
   job->selector = *sel;
@@ -2124,9 +2155,12 @@ static uvc_error_t open_once(GstLibuvcH264Src *self, const GstLibuvcDeviceSelect
 
   pthread_mutex_lock(&open_lock);
   guint address = sel->type == UVC_SEL_BUS_ADDR ? 1u + 256u * sel->bus + sel->addr : 0;
-  gboolean busy = reserved(job, address) || g_atomic_int_get(&self->flushing);
+  /* Register before waiting so unlock can cancel even a queued Start. */
+  opening = g_slist_prepend(opening, job);
+  gboolean busy = g_atomic_int_get(&self->flushing) || !reserve_open(job, address);
   GThread *thread = busy ? NULL : g_thread_try_new("uvc-open", open_worker, job, NULL);
   if (!thread) {
+    opening = g_slist_remove(opening, job);
     pthread_mutex_unlock(&open_lock);
     pthread_cond_destroy(&job->changed);
     g_free((gchar *) job->selector.serial);
@@ -2134,7 +2168,6 @@ static uvc_error_t open_once(GstLibuvcH264Src *self, const GstLibuvcDeviceSelect
     return busy ? UVC_ERROR_BUSY : UVC_ERROR_NO_MEM;
   }
   self->uvc_ctx = NULL;
-  opening = g_slist_prepend(opening, job);
   while (!job->ready && !job->cancelled) {
     if (pthread_cond_timedwait(&job->changed, &open_lock, &end) != 0)
       break;
@@ -2142,12 +2175,13 @@ static uvc_error_t open_once(GstLibuvcH264Src *self, const GstLibuvcDeviceSelect
   job->waiter = NULL;
   job->cancelled |= !job->ready || open_clock() >= until || g_atomic_int_get(&self->flushing);
   *gone = job->end_exact_reset;
-  pthread_cond_signal(&job->changed);
   if (job->cancelled) {
+    wake_open_waiters();
     pthread_mutex_unlock(&open_lock);
     g_thread_unref(thread);
     return UVC_ERROR_TIMEOUT;
   }
+  pthread_cond_signal(&job->changed);
   self->uvc_ctx = g_steal_pointer(&job->ctx);
   self->uvc_devh = g_steal_pointer(&job->handle);
   if (self->uvc_devh)
@@ -2424,7 +2458,7 @@ static gboolean gst_libuvc_h264_src_unlock(GstBaseSrc *src) {
     CameraOpen *job = entry->data;
     if (job->waiter == self) {
       job->cancelled = TRUE;
-      pthread_cond_signal(&job->changed);
+      pthread_cond_broadcast(&job->changed);
     }
   }
   pthread_mutex_unlock(&open_lock);

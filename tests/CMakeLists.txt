@@ -1540,8 +1540,10 @@ foreach(_case order whole broadcast range ambiguous answer empty hint reopen fal
 endforeach()
 
 # Real state transitions with a simulated driver holding discovery or open.
-add_static_gstcheck_exe(test_driver_hold WRAP uvc_open uvc_exit uvc_find_devices uvc_get_device_list)
+add_static_gstcheck_exe(test_driver_hold WRAP uvc_open uvc_exit uvc_find_devices uvc_get_device_list
+  pthread_cond_timedwait)
 set(_driver_hold_cases
+  "driver_hold_concurrent:test_driver_hold_concurrent"
   "driver_hold_address:test_driver_hold_address"
   "driver_hold_stop:test_driver_hold_stop"
   "driver_hold_start:test_driver_hold_start"

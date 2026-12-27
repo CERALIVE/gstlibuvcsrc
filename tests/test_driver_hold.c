@@ -1,4 +1,5 @@
 #include <gst/check/gstcheck.h>
+#include <pthread.h>
 #undef GST_CAT_DEFAULT
 #include "gstlibuvch264src_internal.h"
 #include "mock_libuvc.h"
@@ -11,10 +12,27 @@ static int attempts, exits, pictures, hold_at, finished;
 static gboolean held, released, watchdog, refuse, discovery;
 static int lookups;
 static gboolean reuse_address;
+static _Thread_local gboolean watch_wait;
+static gboolean watch_lookup;
+static int waiting, returned;
 
 static void signal_change(void) {
   g_cond_broadcast(&changed);
   g_mutex_unlock(&lock);
+}
+
+/* Find the second start at its wait, not by sleeping and hoping it ran.
+ * For different selectors the collision is only visible after lookup. */
+int __real_pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
+int __wrap_pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
+                                  const struct timespec *until) {
+  if (watch_wait) {
+    watch_wait = FALSE;
+    g_mutex_lock(&lock);
+    waiting = TRUE;
+    signal_change();
+  }
+  return __real_pthread_cond_timedwait(cond, mutex, until);
 }
 
 /* uvc_exit returns before the reservation can be released. Wait for the
@@ -70,6 +88,8 @@ uvc_error_t __wrap_uvc_get_device_list(uvc_context_t *ctx, uvc_device_t ***list)
 uvc_error_t __real_uvc_find_devices(uvc_context_t *, uvc_device_t ***, int, int, const char *);
 uvc_error_t __wrap_uvc_find_devices(uvc_context_t *ctx, uvc_device_t ***list,
                                     int v, int p, const char *sn) {
+  if (watch_lookup)
+    watch_wait = TRUE;
   if (discovery)
     driver();
   return __real_uvc_find_devices(ctx, list, v, p, sn);
@@ -131,6 +151,7 @@ static void setup(void) {
   held = released = watchdog = refuse = discovery = FALSE;
   lookups = 0;
   reuse_address = FALSE;
+  watch_lookup = waiting = returned = FALSE;
   hold_at = 2;
 }
 
@@ -297,6 +318,62 @@ static gpointer start(gpointer data) {
   return GINT_TO_POINTER(GST_BASE_SRC_GET_CLASS(src)->start(src));
 }
 
+static gpointer second_start(gpointer data) {
+  watch_wait = !watch_lookup;
+  gpointer result = start(data);
+  g_mutex_lock(&lock);
+  returned = TRUE;
+  signal_change();
+  return result;
+}
+
+GST_START_TEST(test_driver_hold_concurrent) {
+  gboolean alias = __i__ == 2;
+  gboolean cancel_second = __i__ == 3;
+  gboolean cancel_first = __i__ == 4;
+  GstBaseSrc *a = g_object_new(GST_TYPE_LIBUVC_H264_SRC, "index",
+      __i__ == 0 ? "1" : "bus:1:8", NULL);
+  GstBaseSrc *b = g_object_new(GST_TYPE_LIBUVC_H264_SRC, "index",
+      __i__ == 0 ? "1" : alias ? "serial:chosen" : "bus:01:08", NULL);
+  hold_at = 1;
+  GThread *first = g_thread_new("first", start, a);
+  wait_for(&held, TRUE);
+  watch_lookup = alias;
+  GThread *second = g_thread_new("second", second_start, b);
+  gint64 end = g_get_monotonic_time() + G_TIME_SPAN_SECOND;
+  g_mutex_lock(&lock);
+  while (!waiting && !returned && g_cond_wait_until(&changed, &lock, end)) {}
+  gboolean queued = waiting && !returned && attempts == 1;
+  g_mutex_unlock(&lock);
+
+  if (cancel_first || cancel_second) {
+    GstBaseSrc *cancel = cancel_first ? a : b;
+    GST_BASE_SRC_GET_CLASS(cancel)->unlock(cancel);
+    GST_BASE_SRC_GET_CLASS(cancel)->unlock_stop(cancel);
+    wait_for(&returned, TRUE);
+  }
+  g_mutex_lock(&lock);
+  int before = attempts;
+  released = TRUE;
+  signal_change();
+  gboolean one = GPOINTER_TO_INT(g_thread_join(first));
+  gboolean two = GPOINTER_TO_INT(g_thread_join(second));
+  wait_for(&finished, 1);
+  g_print("concurrent %d: queued=%d before=%d starts=%d/%d attempts=%d\n",
+      __i__, queued, before, one, two, attempts);
+  GST_BASE_SRC_GET_CLASS(a)->stop(a);
+  GST_BASE_SRC_GET_CLASS(b)->stop(b);
+  gst_object_unref(a);
+  gst_object_unref(b);
+  fail_unless(queued && !watchdog && before == 1);
+  fail_unless(one == !cancel_first && two == !(cancel_first || cancel_second));
+  fail_unless(attempts == 1 + two && mock_uvc_question_count() == one + two);
+  fail_unless(mock_uvc_opened_device_index() == 1);
+  fail_unless(mock_uvc_open_count() == mock_uvc_close_count());
+  fail_unless(mock_uvc_init_count() == exits && mock_uvc_device_lists_outstanding() == 0);
+}
+GST_END_TEST;
+
 GST_START_TEST(test_driver_hold_interrupt) {
   GstBaseSrc *src = g_object_new(GST_TYPE_LIBUVC_H264_SRC, "index", "bus:1:8", NULL);
   GstBaseSrcClass *klass = GST_BASE_SRC_GET_CLASS(src);
@@ -344,6 +421,7 @@ static Suite *driver_hold_suite(void) {
   tcase_add_test(tc, test_driver_hold_resume);
   tcase_add_test(tc, test_driver_hold_interrupt);
   tcase_add_test(tc, test_driver_hold_address);
+  tcase_add_loop_test(tc, test_driver_hold_concurrent, 0, 5);
   suite_add_tcase(s, tc);
   return s;
 }

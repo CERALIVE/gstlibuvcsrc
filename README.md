@@ -243,10 +243,12 @@ as a disconnect. A stream the element stops itself is never treated as lost.
 ### When the system driver holds the camera
 
 Each lookup at Start or during recovery has four seconds to find, open and
-check the camera. A shorter reset budget still wins. Stop can interrupt this
-wait during recovery. If the driver lets go later, the plugin closes the late
-handle instead of starting it. Until cleanup finishes, another attempt on the
-same address reports busy. A slow but working camera can miss the limit too.
+check the camera. A shorter reset budget still wins. Simultaneous starts for
+the same camera take turns opening it within that limit. The camera itself
+can still refuse the second open. Stop can interrupt this wait during recovery.
+If the driver lets go later, the plugin closes the late handle instead of
+starting it. Until that cleanup finishes, another attempt on the same address
+reports busy. A slow but working camera can miss the limit too.
 This limit does not cover mode setup or closing a running stream.
 
 ### Wedged-device recovery (enabled by default)
