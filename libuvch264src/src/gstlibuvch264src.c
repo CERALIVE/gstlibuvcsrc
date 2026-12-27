@@ -1,4 +1,5 @@
 #include <sys/eventfd.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,9 +73,8 @@ enum {
 #define RESET_POLL_INITIAL_MS 25
 #define RESET_POLL_MAX_MS 200
 #define RECONNECT_BACKOFF_INITIAL_S 1
-/* How long a camera may take for its first answer after an open. USB gives a device half
- * a second to begin it, but slower cameras work too. A Stop has to wait for this and for
- * the close, which takes half a second more, and the engine allows it five seconds. */
+/* The first video request has its own limit inside the worker. Stop during
+ * recovery cancels handoff without waiting for the answer or late close. */
 #define ANSWER_LIMIT_MS 2000
 /* How long the deep rung holds a port disabled between its two writes. The
  * kernel's own inter-retry cycle only holds power off for 2 * bPwrOn2PwrGood
@@ -852,25 +852,6 @@ static void gst_libuvc_h264_src_close_handle(GstLibuvcH264Src *self) {
   self->max_payload_effective = 0;
   self->transfer_buffers_effective = 0;
   GST_OBJECT_UNLOCK(self);
-}
-
-/* Open the camera and ask it once whether it answers, before anything else is read. One
- * that is plugged in but hangs is closed again and gives UVC_ERROR_TIMEOUT. Any other
- * failure of the question is no silence, so the next request reports it. Without time
- * left before the deadline (0 = none), the camera is not asked. */
-static uvc_error_t gst_libuvc_h264_src_open_camera(GstLibuvcH264Src *self,
-                                                   uvc_device_t *dev, gint64 deadline) {
-  uvc_error_t res = uvc_open(dev, &self->uvc_devh);
-  if (res < 0) {
-    self->uvc_devh = NULL;
-    return res;
-  }
-  if (deadline_passed(deadline)
-      || uvc_check_response(self->uvc_devh, ANSWER_LIMIT_MS) != UVC_ERROR_TIMEOUT)
-    return UVC_SUCCESS;
-
-  gst_libuvc_h264_src_close_handle(self);
-  return UVC_ERROR_TIMEOUT;
 }
 
 /* Apply the opt-in transfer-buffers override to the open device handle, called
@@ -1965,7 +1946,220 @@ static void set_opened_index(GstLibuvcH264Src *self, const gchar *index) {
   GST_OBJECT_UNLOCK(self);
 }
 
-/* Resolve `selector` against a fresh enumeration, returning a REFERENCED device.
+/* The driver can hold open/claim before the first timed video request. The
+ * worker owns the entire context until the caller takes it back. Never give
+ * it an element reference: even finalization must not wait for the driver.
+ * The engine builds a new element for a retry, so reservations span elements. */
+enum { OPEN_INIT_FAILED = -2, OPEN_NO_MATCH = -1 };
+typedef struct {
+  GstLibuvcDeviceSelector selector;
+  guint address; /* bus:address + 1, zero until a legacy selector resolves */
+  GstLibuvcH264Src *waiter; /* identity only, cleared before the caller leaves */
+  pthread_cond_t changed;
+  gboolean ready, cancelled;
+  gint64 deadline, wait_until;
+  uvc_context_t *ctx;
+  uvc_device_t *dev;
+  uvc_device_handle_t *handle;
+  long ordinal;
+  gboolean end_exact_reset; /* protected by open_lock, including during lookup */
+  uvc_error_t result;
+} CameraOpen;
+
+static pthread_mutex_t open_lock = PTHREAD_MUTEX_INITIALIZER;
+static GSList *opening;
+
+static gint64 open_clock(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (gint64) now.tv_sec * G_USEC_PER_SEC + now.tv_nsec / 1000;
+}
+
+static gboolean reserved(CameraOpen *job, guint address) {
+  const GstLibuvcDeviceSelector *a = &job->selector;
+  for (GSList *entry = opening; entry; entry = entry->next) {
+    CameraOpen *other = entry->data;
+    if (other == job)
+      continue;
+    const GstLibuvcDeviceSelector *b = &other->selector;
+    if ((address && other->address == address) ||
+        (a->type == b->type && a->type != UVC_SEL_BUS_ADDR &&
+         a->ordinal == b->ordinal && a->vid == b->vid && a->pid == b->pid &&
+         g_strcmp0(a->serial, b->serial) == 0))
+      return TRUE;
+  }
+  job->address = address;
+  return FALSE;
+}
+
+static gboolean expired(CameraOpen *job) {
+  pthread_mutex_lock(&open_lock);
+  gboolean cancelled = job->cancelled;
+  pthread_mutex_unlock(&open_lock);
+  return cancelled || open_clock() >= job->wait_until || deadline_passed(job->deadline);
+}
+
+static void find_and_open(CameraOpen *job) {
+  const GstLibuvcDeviceSelector *sel = &job->selector;
+  job->ordinal = OPEN_NO_MATCH;
+  if (!job->ctx && (job->result = uvc_init(&job->ctx, NULL)) < 0) {
+    job->ordinal = OPEN_INIT_FAILED;
+    job->ctx = NULL;
+    return;
+  }
+  if (expired(job))
+    return;
+  /* uvc_find_devices opens candidates for strings, even without filters. */
+  uvc_device_t **list = NULL;
+  job->result = sel->type == UVC_SEL_BUS_ADDR
+      ? uvc_get_device_list(job->ctx, &list)
+      : uvc_find_devices(job->ctx, &list, 0, 0, NULL);
+  gboolean readable = job->result >= 0 && list != NULL;
+  if (readable) {
+    for (int i = 0; list[i] && !expired(job); i++) {
+      if (gst_libuvc_h264_src_selector_matches(sel, list[i], i)) {
+        job->ordinal = i;
+        job->dev = list[i];
+        uvc_ref_device(job->dev);
+        break;
+      }
+    }
+  }
+  if (sel->type == UVC_SEL_BUS_ADDR) {
+    /* Publish the list verdict before open can block. A read error permits
+     * another look; a readable list without the address never does. */
+    pthread_mutex_lock(&open_lock);
+    job->end_exact_reset = readable && !job->dev;
+    pthread_mutex_unlock(&open_lock);
+  }
+  if (job->result >= 0 && (!list || !list[0]))
+    job->result = UVC_ERROR_NO_DEVICE;
+  if (list)
+    uvc_free_device_list(list, 1);
+  if (!job->dev)
+    return;
+
+  guint address = 1u + 256u * uvc_get_bus_number(job->dev) + uvc_get_device_address(job->dev);
+  pthread_mutex_lock(&open_lock);
+  gboolean busy = reserved(job, address);
+  pthread_mutex_unlock(&open_lock);
+  if (busy || expired(job)) {
+    job->result = busy ? UVC_ERROR_BUSY : UVC_ERROR_TIMEOUT;
+    return;
+  }
+  job->result = uvc_open(job->dev, &job->handle);
+  if (job->result < 0) {
+    job->handle = NULL;
+    return;
+  }
+  /* Only a timeout is silence. Leave refusals to the next request. */
+  if (expired(job) || uvc_check_response(job->handle, ANSWER_LIMIT_MS) == UVC_ERROR_TIMEOUT) {
+    uvc_close(job->handle);
+    job->handle = NULL;
+    job->result = UVC_ERROR_TIMEOUT;
+  }
+}
+
+static gpointer open_worker(gpointer data) {
+  CameraOpen *job = data;
+  /* Take the reservation lock before touching the caller's context. */
+  pthread_mutex_lock(&open_lock);
+  gboolean cancelled = job->cancelled;
+  pthread_mutex_unlock(&open_lock);
+  if (!cancelled && open_clock() < job->wait_until)
+    find_and_open(job);
+  if (job->dev && !job->handle)
+    uvc_unref_device(g_steal_pointer(&job->dev));
+  pthread_mutex_lock(&open_lock);
+  job->ready = TRUE;
+  pthread_cond_signal(&job->changed);
+  /* The caller either takes the resources or leaves them all here. */
+  while (job->waiter)
+    pthread_cond_wait(&job->changed, &open_lock);
+  pthread_mutex_unlock(&open_lock);
+
+  if (job->handle)
+    uvc_close(job->handle);
+  if (job->dev)
+    uvc_unref_device(job->dev);
+  if (job->ctx)
+    uvc_exit(job->ctx);
+  pthread_mutex_lock(&open_lock);
+  opening = g_slist_remove(opening, job);
+  pthread_mutex_unlock(&open_lock);
+  pthread_cond_destroy(&job->changed);
+  g_free((gchar *) job->selector.serial);
+  g_free(job);
+  return NULL;
+}
+
+/* A separate monotonic wait bounds the native call, not the retry schedule.
+ * Leave a second of the engine's five for the state change itself. */
+static uvc_error_t open_once(GstLibuvcH264Src *self, const GstLibuvcDeviceSelector *sel,
+                            gint64 deadline, long *ordinal, gboolean *gone) {
+  const gint64 limit = 4 * G_TIME_SPAN_SECOND;
+  gint64 left = deadline ? deadline - g_get_monotonic_time() : limit;
+  if (left <= 0)
+    return UVC_ERROR_TIMEOUT;
+  gint64 until = open_clock() + MIN(left, limit);
+  struct timespec end = { .tv_sec = until / G_USEC_PER_SEC,
+                          .tv_nsec = (until % G_USEC_PER_SEC) * 1000 };
+
+  CameraOpen *job = g_new0(CameraOpen, 1);
+  job->selector = *sel;
+  job->selector.index = NULL;
+  job->selector.serial = g_strdup(sel->serial);
+  /* If we detach before the verdict, the missing list could show an
+   * unplug. A later occupant of this address needs a fresh Start. */
+  job->end_exact_reset = sel->type == UVC_SEL_BUS_ADDR;
+  job->deadline = deadline;
+  job->wait_until = until;
+  job->waiter = self;
+  job->ctx = self->uvc_ctx;
+  pthread_condattr_t attr;
+  pthread_condattr_init(&attr);
+  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+  pthread_cond_init(&job->changed, &attr);
+  pthread_condattr_destroy(&attr);
+
+  pthread_mutex_lock(&open_lock);
+  guint address = sel->type == UVC_SEL_BUS_ADDR ? 1u + 256u * sel->bus + sel->addr : 0;
+  gboolean busy = reserved(job, address) || g_atomic_int_get(&self->flushing);
+  GThread *thread = busy ? NULL : g_thread_try_new("uvc-open", open_worker, job, NULL);
+  if (!thread) {
+    pthread_mutex_unlock(&open_lock);
+    pthread_cond_destroy(&job->changed);
+    g_free((gchar *) job->selector.serial);
+    g_free(job);
+    return busy ? UVC_ERROR_BUSY : UVC_ERROR_NO_MEM;
+  }
+  self->uvc_ctx = NULL;
+  opening = g_slist_prepend(opening, job);
+  while (!job->ready && !job->cancelled) {
+    if (pthread_cond_timedwait(&job->changed, &open_lock, &end) != 0)
+      break;
+  }
+  job->waiter = NULL;
+  job->cancelled |= !job->ready || open_clock() >= until || g_atomic_int_get(&self->flushing);
+  *gone = job->end_exact_reset;
+  pthread_cond_signal(&job->changed);
+  if (job->cancelled) {
+    pthread_mutex_unlock(&open_lock);
+    g_thread_unref(thread);
+    return UVC_ERROR_TIMEOUT;
+  }
+  self->uvc_ctx = g_steal_pointer(&job->ctx);
+  self->uvc_devh = g_steal_pointer(&job->handle);
+  if (self->uvc_devh)
+    self->uvc_dev = g_steal_pointer(&job->dev);
+  *ordinal = job->ordinal;
+  uvc_error_t result = job->result;
+  pthread_mutex_unlock(&open_lock);
+  g_thread_join(thread);
+  return result;
+}
+
+/* Resolve `selector` against a fresh enumeration and open the match.
  *
  * With deadline == 0 this is the single-shot lookup start() and the reconnect
  * ladder have always done. With a nonzero deadline it keeps re-enumerating on a
@@ -1978,8 +2172,8 @@ static void set_opened_index(GstLibuvcH264Src *self, const gchar *index) {
  * strict also stops reading candidates at the deadline, because reading one opens it.
  * start() does without: its deadline ends the polling, never a look it has begun.
  *
- * out_gone, if passed, is set once a list that could be read no longer has the exact
- * USB address asked for, and that ends the polling: a camera that comes back, plugged in
+ * out_gone, if passed, ends exact polling when the address is absent or the
+ * lookup is still pending at cancellation: a camera that comes back, plugged in
  * again or re-enumerated by the reset, is a new device for a new start to look up, and
  * the old address can by then be another one's. A list that could not be read says
  * nothing about the camera.
@@ -1987,47 +2181,27 @@ static void set_opened_index(GstLibuvcH264Src *self, const gchar *index) {
  * out_error says why nothing was found: libuvc's error when the search failed,
  * UVC_ERROR_NO_DEVICE when it listed no camera, and UVC_SUCCESS when it listed some
  * and none matched. */
-static gboolean gst_libuvc_h264_src_resolve_device(
+static gboolean gst_libuvc_h264_src_open_camera(
     GstLibuvcH264Src *self, const GstLibuvcDeviceSelector *selector,
-    gint64 deadline, gboolean strict, uvc_device_t **out_dev, long *out_ordinal,
+    gint64 deadline, gboolean strict, long *out_ordinal,
     uvc_error_t *out_error, gboolean *out_gone) {
   guint interval_ms = RESET_POLL_INITIAL_MS;
   gint attempt = 0;
 
   for (;;) {
-    uvc_device_t **dev_list = NULL;
-    /* uvc_find_devices() opens candidates for their strings even without filters. */
-    uvc_error_t rc = selector->type == UVC_SEL_BUS_ADDR
-        ? uvc_get_device_list(self->uvc_ctx, &dev_list)
-        : uvc_find_devices(self->uvc_ctx, &dev_list, 0, 0, NULL);
-    gboolean enum_ok = rc >= 0 && dev_list != NULL && dev_list[0] != NULL;
-    if (enum_ok) {
-      for (int i = 0; dev_list[i] != NULL && !(strict && deadline_passed(deadline)); i++) {
-        if (gst_libuvc_h264_src_selector_matches(selector, dev_list[i], i)) {
-          /* The list free unrefs every entry, so take our own ref first. */
-          uvc_ref_device(dev_list[i]);
-          *out_dev = dev_list[i];
-          if (out_ordinal != NULL) {
-            *out_ordinal = i;
-          }
-          uvc_free_device_list(dev_list, 1);
-          if (out_error != NULL) {
-            *out_error = UVC_SUCCESS;
-          }
-          return TRUE;
-        }
-      }
-    }
-    gboolean gone = selector->type == UVC_SEL_BUS_ADDR && rc >= 0 && dev_list != NULL;
-    if (dev_list != NULL)
-      uvc_free_device_list(dev_list, 1);
-    if (out_error != NULL) {
-      *out_error = rc < 0 ? rc : enum_ok ? UVC_SUCCESS : UVC_ERROR_NO_DEVICE;
-    }
+    long ordinal = -1;
+    gboolean gone = FALSE;
+    uvc_error_t rc = open_once(self, selector, strict ? deadline : 0, &ordinal, &gone);
+    if (out_error)
+      *out_error = rc;
+    if (out_ordinal)
+      *out_ordinal = ordinal;
     if (out_gone != NULL && gone) {
       *out_gone = TRUE;
       return FALSE;
     }
+    if (ordinal >= 0 || !self->uvc_ctx)
+      return self->uvc_devh != NULL;
 
     if (deadline == 0 || deadline_passed(deadline)) {
       return FALSE;
@@ -2048,7 +2222,6 @@ static gboolean gst_libuvc_h264_src_resolve_device(
 
 static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   GstLibuvcH264Src *self = GST_LIBUVC_H264_SRC(src);
-  uvc_error_t res;
 
   GST_DEBUG_OBJECT(self, "Starting libuvc source");
 
@@ -2088,13 +2261,6 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   }
   long device_ordinal = -1;
 
-  // Initialize libuvc context
-  res = uvc_init(&self->uvc_ctx, NULL);
-  if (res < 0) {
-    gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res, "Failed to initialize libuvc");
-    return FALSE;
-  }
-  
   // A restart after a forced cleanup can race the bus: the previous session's
   // handle has only just closed, and the device may not be enumerable again for
   // a moment. Poll for it within the recovery budget rather than sleeping a
@@ -2111,31 +2277,24 @@ static gboolean gst_libuvc_h264_src_start(GstBaseSrc *src) {
   }
 
   uvc_error_t search_error = UVC_SUCCESS;
-  if (!gst_libuvc_h264_src_resolve_device(self, &selector, resolve_deadline, FALSE,
-                                          &self->uvc_dev, &device_ordinal,
-                                          &search_error, NULL)) {
-    if (search_error != UVC_SUCCESS) {
+  if (!gst_libuvc_h264_src_open_camera(self, &selector, resolve_deadline, FALSE,
+                                       &device_ordinal, &search_error, NULL)) {
+    if (device_ordinal == OPEN_INIT_FAILED) {
+      gst_libuvc_h264_src_post_error(GST_ELEMENT(self), search_error, "Failed to initialize libuvc");
+    } else if (device_ordinal >= 0) {
+      g_autofree gchar *context =
+          g_strdup_printf("Unable to open UVC device at index %ld", device_ordinal);
+      gst_libuvc_h264_src_post_error(GST_ELEMENT(self), search_error, context);
+    } else if (search_error != UVC_SUCCESS) {
       gst_libuvc_h264_src_post_error(GST_ELEMENT(self), search_error,
-          "Searching for UVC devices");
+          self->uvc_ctx ? "Searching for UVC devices" : "Preparing to open UVC device");
     } else {
       GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
           ("No UVC device matching \"%s\"", index),
           ("selector matched none of the enumerated UVC devices"));
     }
-    uvc_exit(self->uvc_ctx);
-    self->uvc_ctx = NULL;
-    return FALSE;
-  }
-
-  res = gst_libuvc_h264_src_open_camera(self, self->uvc_dev, 0);
-  if (res < 0) {
-    g_autofree gchar *context =
-        g_strdup_printf("Unable to open UVC device at index %ld", device_ordinal);
-    gst_libuvc_h264_src_post_error(GST_ELEMENT(self), res, context);
-    uvc_unref_device(self->uvc_dev);
-    self->uvc_dev = NULL;
-    uvc_exit(self->uvc_ctx);
-    self->uvc_ctx = NULL;
+    if (self->uvc_ctx)
+      uvc_exit(g_steal_pointer(&self->uvc_ctx));
     return FALSE;
   }
 
@@ -2259,6 +2418,16 @@ static gboolean gst_libuvc_h264_src_unlock(GstBaseSrc *src) {
   g_autoptr(GAsyncQueue) queue = g_async_queue_ref(self->frame_queue);
   GST_OBJECT_UNLOCK(self);
   g_async_queue_push(queue, FLUSH_SENTINEL);
+
+  pthread_mutex_lock(&open_lock);
+  for (GSList *entry = opening; entry; entry = entry->next) {
+    CameraOpen *job = entry->data;
+    if (job->waiter == self) {
+      job->cancelled = TRUE;
+      pthread_cond_signal(&job->changed);
+    }
+  }
+  pthread_mutex_unlock(&open_lock);
 
   // Wake a reconnect backoff parked in g_cond_wait_until() (Task 7). The flag is
   // set before the broadcast and re-checked by the waiter under reconnect_lock,
@@ -2439,7 +2608,7 @@ static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
  * which is NOT by itself proof the device is delivering; see
  * gst_libuvc_h264_src_await_first_picture().
  *
- * `gone` is resolve_device()'s out_gone; the ladder passes NULL and keeps its rungs.
+ * `gone` is open_camera()'s out_gone; the ladder passes NULL and keeps its rungs.
  *
  * `deadline` (0 = none) bounds the WHOLE call, not just the resolve: libuvc's
  * open and format negotiation are synchronous USB control transfers with their
@@ -2450,22 +2619,9 @@ static uvc_error_t gst_libuvc_h264_src_start_stream(GstLibuvcH264Src *self,
 static gboolean gst_libuvc_h264_src_reopen_once(
     GstLibuvcH264Src *self, const GstLibuvcDeviceSelector *selector,
     gint64 deadline, gboolean *gone) {
-  uvc_device_t *selected = NULL;
-  if (!gst_libuvc_h264_src_resolve_device(self, selector, deadline, TRUE,
-                                          &selected, NULL, NULL, gone)) {
+  if (!gst_libuvc_h264_src_open_camera(self, selector, deadline, TRUE, NULL, NULL, gone)) {
     return FALSE;
   }
-
-  if (deadline_passed(deadline)) {
-    uvc_unref_device(selected);
-    return FALSE;
-  }
-
-  if (gst_libuvc_h264_src_open_camera(self, selected, deadline) < 0) {
-    uvc_unref_device(selected);
-    return FALSE;
-  }
-  self->uvc_dev = selected;
 
   // Re-apply the opt-in max-payload override idempotently (Task 12). A post-replug
   // link that came back as USB2 or a device that now refuses the value falls back
@@ -2797,7 +2953,8 @@ static gboolean gst_libuvc_h264_src_recover_wedged_device(
   // here, and only from here: it is the rung below a reset that did not take,
   // never a substitute for one. A flush outranks it, and so does the one-shot.
   /* A physical port reprobe could act on a new occupant of the old port. */
-  if (selector.type != UVC_SEL_BUS_ADDR && !g_atomic_int_get(&self->flushing)
+  /* A timed-out open still owns the context and may be claiming the port. */
+  if (self->uvc_ctx && selector.type != UVC_SEL_BUS_ADDR && !g_atomic_int_get(&self->flushing)
       && gst_libuvc_h264_src_deep_recovery(self)) {
     // Same reasoning as the post-reset re-init above: the escalation puts the
     // device through another re-enumeration, so the context must not straddle
@@ -2846,7 +3003,7 @@ static gboolean gst_libuvc_h264_src_settle_until_frame(
     if (!gst_libuvc_h264_src_reopen_once(self, selector, deadline, &gone)) {
       if (gone) {
         GST_WARNING_OBJECT(self,
-            "Wedge recovery: the camera left its USB address; not waiting for it");
+            "Wedge recovery: USB address absent or lookup unfinished; a fresh Start is required");
         break;
       }
       // MEASURED on hardware: the first reopen after a real port reset routinely

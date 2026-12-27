@@ -46,14 +46,14 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 ## Fork URL
 
 > **CURRENT PIN (authoritative):** the build pins the fork at commit
-> `62eaabd`, `main` after CERALIVE/libuvc #45. No release tag has it yet.
+> `a659967`, `main` after CERALIVE/libuvc #47.
 > `scripts/check-libuvc-fork.sh` checks the two full commit IDs below against the build script.
 
-- **Plugin pin:** `main` after libuvc PR #45, five commits after `ceralive-v0.0.10.2`. The build
+- **Plugin pin:** `main` after libuvc PR #47. The build
   fetches the commit, not a tag or branch.
-- **Tag/HEAD commit SHA:** `62eaabdc6b8b84d3230e77ce0c212b9d2b7dfcbf`
+- **Tag/HEAD commit SHA:** `a6599678df4a3772e95432f45cdbda741d155ec0`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of the pinned commit.
-- **Supersedes:** `0d07b78b0a86d855bfcc0ba7d11127b0d6cfa7cb` (PR #44), an ancestor.
+- **Supersedes:** `62eaabdc6b8b84d3230e77ce0c212b9d2b7dfcbf` (PR #45), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
 - **Hardware:** this commit has not been run on a board or with a real camera. On 2026-12-25 the
   capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3 and an earlier libuvc (`81f8063`,
@@ -61,7 +61,15 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
   below. The fix of libuvc PR #39 ran on the same board in a small test program, with a Sony
   FX30 and the Pocket 3.
 
-**Why this pin moved.** CERALIVE/libuvc #45 adds `uvc_check_response()`, and opening a camera no
+**Why this pin moved.** A bulk camera can answer the USB endpoint clear even when
+its video controls have stopped answering. After a bulk stop, libuvc now checks
+video before releasing each claimed interface. A refusal gets normal cleanup.
+On a timeout (500 ms), it skips the interface reset and lets the helper return
+the camera to the driver after close. Without a helper, close can still wait
+for the driver. The check also affects working cameras that answer too late.
+This was tested with simulated cameras only.
+
+**Why the pin moved to `62eaabd`.** CERALIVE/libuvc #45 adds `uvc_check_response()`, and opening a camera no
 longer reads its names. The element asks every camera once, right after it opens it, and gives it
 2 s. If no answer comes, it closes the camera, and the start fails with `UVC_ERROR_TIMEOUT`. A
 reopen during recovery does the same and goes on to its next try. The question is a video request,
@@ -81,6 +89,13 @@ with simulated bulk cameras, this plugin, and a small program with cerastream's 
 | Verified start by vendor and product: the close | 23.5 s | 3.5 s |
 | Stop of a camera that fell silent during the stream | 1.5 s | 1.5 s |
 
+The 2.5 s does not include waiting for the system driver to release the camera.
+That wait can happen before the first video request. The plugin now gives discovery,
+open and the question together at most 4 s per try, less if the reset budget runs out.
+Stop interrupts this wait during recovery. The worker keeps the context and closes
+any late handle before another try can claim that address. This does not bound
+the close of a running stream.
+
 The first row is the engine's own check, which already fails the start. A camera that answers only
 basic requests gave the same 2.5 s and 0.0 s. Restarts of a camera that needs its video endpoint
 cleared still worked, 20 of 20 on the same and on a new pipeline.
@@ -92,8 +107,8 @@ What it costs:
   DJI Osmo Pocket 3 and the Sony FX30 with it at the next board check.
 - A slow camera has one more question to answer, but no names. One that takes 0.7 s for each answer
   started after 6.3 s instead of 14.0 s, one that takes 1.2 s after 10.8 s instead of 12.6 s.
-- **Not covered:** a camera that hangs during a stream but still answers basic requests. A stop asks
-  only such a request, so it took 30 s with a simulated kernel driver, before and after this change.
+- **Not covered by `62eaabd`:** a camera that hangs during a stream but still answers basic
+  requests. Stop took 30 s with a simulated kernel driver. This led to the bulk stop check above.
 
 **Why the pin moved to `0d07b78`.** CERALIVE/libuvc #42, #43 and #44 limit how long the library waits for a
 camera that is plugged in but answers nothing. The engine allows a stop 5 s during a settings
@@ -236,7 +251,7 @@ fork no longer asks for CMake 3.1.
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        62eaabdc6b8b84d3230e77ce0c212b9d2b7dfcbf   # main after PR #45, no release tag
+GIT_TAG        a6599678df4a3772e95432f45cdbda741d155ec0   # main after PR #47
 ```
 
 ### Historical pin: `e6620fa`
@@ -440,6 +455,9 @@ and retains the descriptor guards. Update the build pin and this ADR together
 and rerun the guards and tests. Otherwise restore the previous plugin package
 with its matching library.
 
+To restore `62eaabd`, restore its matching plugin and library together. That pair
+lacks both the check after a bulk stop and the interruptible reopen.
+
 To go back from `62eaabd` to `0d07b78`, revert the PR that pinned `62eaabd`. That also removes the
 question from the element and its check from the guard and both builds.
 
@@ -471,7 +489,7 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 
 1. **SHA pinning:** Pin the selected fork release by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
-3. **Required API:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures, the video endpoint clear on stop, a time limit on setup requests or `uvc_check_response`. It must also reject an ADR that documents another commit than the build uses.
+3. **Required capabilities:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures, the video endpoint clear on stop, a time limit on setup requests, `uvc_check_response` or the video check after a bulk stop. It must also reject an ADR that documents another commit than the build uses.
 4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.
 5. **Test suite green:** All existing ctest targets must pass against the fork-sourced libuvc, including sanitizer variants.
 

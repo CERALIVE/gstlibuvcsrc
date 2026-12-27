@@ -240,6 +240,15 @@ Pictures that arrived before the notice still go downstream first. libuvc cannot
 see a camera that just stops sending, so five seconds without a frame still count
 as a disconnect. A stream the element stops itself is never treated as lost.
 
+### When the system driver holds the camera
+
+Each lookup at Start or during recovery has four seconds to find, open and
+check the camera. A shorter reset budget still wins. Stop can interrupt this
+wait during recovery. If the driver lets go later, the plugin closes the late
+handle instead of starting it. Until cleanup finishes, another attempt on the
+same address reports busy. A slow but working camera can miss the limit too.
+This limit does not cover mode setup or closing a running stream.
+
 ### Wedged-device recovery (enabled by default)
 
 A UVC device can go silent while still fully present on the bus — enumerated and
@@ -252,7 +261,9 @@ so only a delivered frame proves recovery. With `reconnect=false`, the default
 `auto-port-reset=true` enables this attempt; disabling it skips the reset. USB
 access still requires appropriate permissions. A genuinely unplugged device surfaces the usual
 `RESOURCE/READ` error. With an exact `bus:` selector that happens at once: the reset fails, or
-the address is missing from the device list after it. With any other selector it can take
+the address is missing from the device list after it. If the lookup times out
+before the list is checked, recovery also ends. A fresh Start is required because
+another camera may have taken that address. With any other selector it can take
 `reset-settle-max-ms`, because the camera could come back under a new address.
 
 Nothing here is timed against a particular camera: recovery finishes as soon as

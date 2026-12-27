@@ -1539,6 +1539,17 @@ foreach(_case order whole broadcast range ambiguous answer empty hint reopen fal
     "frame_rate_${_case}:test_frame_rate:RATE_CASE=${_case}")
 endforeach()
 
+# Real state transitions with a simulated driver holding discovery or open.
+add_static_gstcheck_exe(test_driver_hold WRAP uvc_open uvc_exit uvc_find_devices uvc_get_device_list)
+set(_driver_hold_cases
+  "driver_hold_address:test_driver_hold_address"
+  "driver_hold_stop:test_driver_hold_stop"
+  "driver_hold_start:test_driver_hold_start"
+  "driver_hold_deadline:test_driver_hold_deadline"
+  "driver_hold_resume:test_driver_hold_resume"
+  "driver_hold_interrupt:test_driver_hold_interrupt")
+add_gstcheck_multicase_test(test_driver_hold "${STATIC_SUITE_SANITIZER}" "${_driver_hold_cases}")
+
 # Recovery waits and reconnect tries on a counter instead of a clock.
 add_static_gstcheck_exe(test_recovery_budget WRAP g_get_monotonic_time
   g_cond_wait_until g_async_queue_timeout_pop uvc_find_devices uvc_get_device_list uvc_open

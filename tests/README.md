@@ -251,6 +251,16 @@ wraps the libuvc negotiation, buffer count and start calls.
 enables reconnect while another handles a loss. Either setting may win, but
 the read and write must be synchronized. This case does not suppress `create()`.
 
+## Driver-held open
+
+Run `ctest --test-dir build/qa -R '^driver_hold_' --output-on-failure --no-tests=error`.
+The mock holds discovery or open until after Stop and destruction. The tests check
+late success and failure, a shorter reset budget, repeated interruption, a second
+camera, balanced cleanup and pictures after a fresh start or a timely reopen.
+`address` holds an empty list across the four-second limit, then offers a different
+camera at the same address. Only a fresh Start may open it.
+The six-second watchdog releases a stuck test, not a simulated camera on the happy path.
+
 ## Recovery budget
 
 Run `ctest --test-dir build/qa -R '^recovery_budget_' --output-on-failure --no-tests=error`.
