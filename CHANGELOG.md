@@ -7,7 +7,7 @@ Changes on main since v2026.9.0.
 - In lab tests, a cut inside a slice or its start code let the remaining slices through as a separate picture. The plugin now drops that fragment and waits for recovery as after other losses. It cannot take back a part already sent. We have not seen this on a real camera.
 - A camera selected by its USB address (`index="bus:<bus>:<addr>"`) is opened at that address only. Other cameras are no longer opened while looking for it.
 - Unplugging a camera selected that way during a stream is now reported at once, without the wait of up to 8 seconds. A cable that drops out briefly now raises the error too.
-- DJI Osmo Pocket 3: fewer garbled pictures after a change of picture size. It can still happen on the first start or after replugging. The first picture can take up to 1.2 seconds longer.
+- DJI Osmo Pocket 3: fewer garbled pictures after a change of picture size. It can still happen on the first start or after replugging. The first pictures can be held for 1.2 s, then until the next key picture.
 - After a lost picture, the video now stands still for a moment instead of showing broken images. It goes on with the next full picture, which a DJI Osmo Pocket 3 sends about once a second. If none comes within 2.5 seconds, it goes on without one, as before.
 - The wrong built-in H.264 header is no longer used for other sizes or frame rates. It could give a green picture or wrong timing.
 - Better picture timing, especially for H.265.
