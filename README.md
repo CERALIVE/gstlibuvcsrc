@@ -278,6 +278,12 @@ own readiness loop. Only delivered pictures count toward `reset-rearm-frames`
 still re-enumerating can push the total past the budget (measured ~22 s against
 an 8 s budget). Size it for the fast path.
 
+When a bulk or isochronous stream closes, libuvc checks whether the camera still
+answers video requests. If it times out, libuvc skips its own interface reset
+and lets the Linux helper return the driver after close. Without the helper,
+close still waits for the driver. Linux can also reset an isochronous interface
+during release.
+
 **Recover a wedged device with a wider budget (slow-enumerating camera):**
 ```
 gst-launch-1.0 libuvch264src index=0 reset-settle-max-ms=15000 \

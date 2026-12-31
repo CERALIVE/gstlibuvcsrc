@@ -29,7 +29,7 @@
 #        i. video endpoint cleared on stop   libusb_clear_halt() in src/stream.c
 #        j. time limit on setup requests     LIBUVC_SETUP_TIMEOUT_MS in src/stream.c
 #        k. uvc_check_response               in public header and source
-#        l. video check after bulk stop     in stream.c and device.c
+#        l. video check after bulk and isochronous stops in stream.c and device.c
 #
 # The fork is PUBLIC (ADR: fork-visibility PUBLIC) — the clone uses NO
 # credentials, deploy keys, or tokens. A failure to clone without auth is itself
@@ -267,13 +267,15 @@ else
 fi
 
 # 2l. A successful endpoint clear does not mean the video controls work.
-if grep -Fq 'devh->bulk_stopped = 1;' "${WORK}/src/stream.c" &&
-   grep -Fq 'devh->bulk_stopped = 0;' "${WORK}/src/stream.c" &&
-   grep -Fq 'devh->unanswered || devh->bulk_stopped' "${WORK}/src/device.c" &&
-   grep -Fq 'check_bulk_closes()' "${WORK}/tests/teardown_assertions.c"; then
-	ok "capability: video check after bulk stop"
+if grep -Fq 'devh->stream_stopped = 1;' "${WORK}/src/stream.c" &&
+   grep -Fq 'devh->stream_stopped = 0;' "${WORK}/src/stream.c" &&
+   grep -Fq 'devh->unanswered || devh->stream_stopped' "${WORK}/src/device.c" &&
+   grep -Fq 'check_stream_closes()' "${WORK}/tests/teardown_assertions.c" &&
+   grep -Fq 'config.interface = &bulk;' "${WORK}/tests/teardown_assertions.c" &&
+   grep -Fq 'config.interface = &iso;' "${WORK}/tests/teardown_assertions.c"; then
+	ok "capability: video check after bulk and isochronous stops"
 else
-	bad "MISSING capability: video check after bulk stop"
+	bad "MISSING capability: video check after bulk and isochronous stops"
 fi
 
 # --- Summary ----------------------------------------------------------------
