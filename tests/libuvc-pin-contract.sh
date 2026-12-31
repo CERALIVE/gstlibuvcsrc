@@ -28,7 +28,7 @@ reject() {
 	shift 2
 	guard "$old" "$old" "$failures"
 	grep -Fq "PASS pin integrity: build-libuvc.sh SHA matches ADR ($old)" "$scratch/result"
-	grep -Fq 'FAIL MISSING capability: video check after bulk stop' "$scratch/result"
+	grep -Fq 'FAIL MISSING capability: video check after bulk and isochronous stops' "$scratch/result"
 	for capability in "$@"; do
 		grep -Fq "FAIL MISSING capability: $capability" "$scratch/result"
 	done
@@ -40,6 +40,10 @@ uncleared=9f9e0a5bd7e3445032164ec57ba96ca9c147024b
 unlimited=19d257b0ea81b6a9490b507e01d95ef65ac50210
 unasked=0d07b78b0a86d855bfcc0ba7d11127b0d6cfa7cb
 before_bulk_check=62eaabdc6b8b84d3230e77ce0c212b9d2b7dfcbf
+before_iso_check=a6599678df4a3772e95432f45cdbda741d155ec0
+
+reject "$before_iso_check" 1
+echo 'PASS: matching pins that check video only after bulk stops are rejected'
 
 # This one asks at open, but a successful endpoint clear hides silent video at close.
 reject "$before_bulk_check" 1
