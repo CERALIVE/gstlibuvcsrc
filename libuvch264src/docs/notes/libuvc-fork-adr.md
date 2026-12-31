@@ -46,12 +46,12 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 ## Fork URL
 
 > **CURRENT PIN (authoritative):** the build pins the fork at commit
-> `fe36eb4` from CERALIVE/libuvc #48.
+> `6dfb045`, `main` after CERALIVE/libuvc #48.
 > `scripts/check-libuvc-fork.sh` checks the two full commit IDs below against the build script.
 
-- **Plugin pin:** libuvc PR #48. The build
+- **Plugin pin:** `main` after libuvc PR #48. The build
   fetches the commit, not a tag or branch.
-- **Tag/HEAD commit SHA:** `fe36eb477de3240b4a96c1c7b807ced524c8b126`
+- **Tag/HEAD commit SHA:** `6dfb045884d126c6f6eca032a7ddf96c96f07842`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of the pinned commit.
 - **Supersedes:** `a6599678df4a3772e95432f45cdbda741d155ec0` (PR #47), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
@@ -256,7 +256,7 @@ fork no longer asks for CMake 3.1.
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        fe36eb477de3240b4a96c1c7b807ced524c8b126   # libuvc PR #48
+GIT_TAG        6dfb045884d126c6f6eca032a7ddf96c96f07842   # main after PR #48
 ```
 
 ### Historical pin: `e6620fa`

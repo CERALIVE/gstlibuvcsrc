@@ -348,8 +348,8 @@ the bus to begin with.
 
 ### libuvc 0.0.10: one camera checked
 
-The build pins fork commit `fe36eb477de3240b4a96c1c7b807ced524c8b126`
-from libuvc PR #48, which includes upstream v0.0.10. That commit has only been run with
+The build pins fork commit `6dfb045884d126c6f6eca032a7ddf96c96f07842`, `main`
+after libuvc PR #48, which includes upstream v0.0.10. That code has only been run with
 simulated cameras. With earlier ones, on a ROCK 5B+, the plugin ran with
 the DJI Osmo Pocket 3 in H.264: 1920x1080 at 30 fps with `01bb4af`, then all 13 modes,
 size changes and one unplug and replug with `81f8063`. The endpoint clear of
