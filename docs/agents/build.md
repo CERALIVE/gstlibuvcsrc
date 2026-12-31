@@ -44,12 +44,12 @@ The `Dockerfile` pins both the base image and the libuvc source:
 debian:trixie-slim@sha256:d7e12182ce18b85b93007c1dedf31f2d29e01ccf3182cc4017c709b6259bc132
 ```
 
-`scripts/build-libuvc.sh` pins fork commit `6dfb045`, libuvc `main` after PR #48.
+`scripts/build-libuvc.sh` pins fork commit `0e8c89b`, libuvc PR #49 head.
 It needs CMake 3.21 and libusb 1.0.21 or newer.
 The fork guard also requires its lost-stream notice flag, `UVC_STREAM_NOTIFY_LOSS` (0x02),
 `uvc_get_spec_version`, version 0.0.10, whole compressed pictures, the video endpoint
 clear on stop, a time limit on setup requests, `uvc_check_response` and
-the video check after bulk and isochronous stops.
+the video check after bulk and isochronous stops and failed isochronous starts.
 CMake and Meson require `uvc_set_transfer_buffers`,
 `uvc_get_stream_ctrl_format_size_interval`, `uvc_check_response` and `UVC_STREAM_NOTIFY_LOSS`.
 Check the loaded library as well.

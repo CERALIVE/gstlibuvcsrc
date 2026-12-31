@@ -348,8 +348,8 @@ the bus to begin with.
 
 ### libuvc 0.0.10: one camera checked
 
-The build pins fork commit `6dfb045884d126c6f6eca032a7ddf96c96f07842`, `main`
-after libuvc PR #48, which includes upstream v0.0.10. That code has only been run with
+The build pins fork commit `0e8c89b9cfc087346d6713733db4f659c7bf2703`, the head of
+libuvc PR #49, which includes upstream v0.0.10. That code has only been run with
 simulated cameras. With earlier ones, on a ROCK 5B+, the plugin ran with
 the DJI Osmo Pocket 3 in H.264: 1920x1080 at 30 fps with `01bb4af`, then all 13 modes,
 size changes and one unplug and replug with `81f8063`. The endpoint clear of
@@ -368,6 +368,7 @@ other row and mode as unqualified. Check these on every camera:
 | If the first USB transfer of a start is refused, the error is I/O, no permission, unplugged, busy or out of memory, and `UVC_ERROR_OTHER` for any other cause. All were `UVC_ERROR_IO` | The bus error, and whether the camera failed when it was opened, when its mode was chosen or when the stream started. This row covers only the start |
 | A stop clears the halt state of a bulk camera's video endpoint. It asks with a limit of half a second first, so the camera gets the request twice | Whether a second start gives a picture, and how long a stop takes |
 | After bulk and isochronous stops, close checks video. A timeout skips libuvc's own interface reset | Whether the camera answers or refuses within half a second, the driver returns and a fresh start gives pictures |
+| Close also checks video when all attempts to select the isochronous setting fail | Whether a camera that answers again gets normal cleanup and starts again |
 | Each request that sets up a stream waits at most 5 s | Whether the camera still starts. One that needs longer for an answer ends with `UVC_ERROR_TIMEOUT` |
 | Each camera is asked once, right after it is opened, for the error code of its last video request, and has 2 s to answer or refuse | Whether the camera still starts, 10 times in a row. One that ignores this request ends with `UVC_ERROR_TIMEOUT` |
 | A pan, tilt or zoom write that carries no bytes fails | The `PTZ probe:` log line and what each command answers |

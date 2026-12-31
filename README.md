@@ -279,7 +279,8 @@ still re-enumerating can push the total past the budget (measured ~22 s against
 an 8 s budget). Size it for the fast path.
 
 When a bulk or isochronous stream closes, libuvc checks whether the camera still
-answers video requests. If it times out, libuvc skips its own interface reset
+answers video requests. It also checks if all three attempts to select an
+isochronous video setting failed. If the check times out, libuvc skips its own interface reset
 and lets the Linux helper return the driver after close. Without the helper,
 close still waits for the driver. Linux can also reset an isochronous interface
 during release.

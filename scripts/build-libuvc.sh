@@ -20,7 +20,7 @@ set -euo pipefail
 
 # --- Pinned coordinates — the ONLY place the pin lives ----------------
 FORK_URL="https://github.com/CeraLive/libuvc.git"
-FORK_SHA="6dfb045884d126c6f6eca032a7ddf96c96f07842"      # libuvc main after PR #48
+FORK_SHA="0e8c89b9cfc087346d6713733db4f659c7bf2703"      # libuvc PR #49 head
 log() { printf '[build-libuvc] %s\n' "$*"; }
 die() { printf '[build-libuvc] ERROR: %s\n' "$*" >&2; exit 1; }
 

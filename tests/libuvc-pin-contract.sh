@@ -41,6 +41,12 @@ unlimited=19d257b0ea81b6a9490b507e01d95ef65ac50210
 unasked=0d07b78b0a86d855bfcc0ba7d11127b0d6cfa7cb
 before_bulk_check=62eaabdc6b8b84d3230e77ce0c212b9d2b7dfcbf
 before_iso_check=a6599678df4a3772e95432f45cdbda741d155ec0
+before_start_check=6dfb045884d126c6f6eca032a7ddf96c96f07842
+
+guard "$before_start_check" "$before_start_check" 1
+grep -Fq "PASS pin integrity: build-libuvc.sh SHA matches ADR ($before_start_check)" "$scratch/result"
+grep -Fq 'FAIL MISSING capability: video check after failed isochronous starts' "$scratch/result"
+echo 'PASS: matching pins that miss a failed isochronous start are rejected'
 
 reject "$before_iso_check" 1
 echo 'PASS: matching pins that check video only after bulk stops are rejected'
