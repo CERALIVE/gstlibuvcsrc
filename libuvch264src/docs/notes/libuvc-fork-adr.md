@@ -46,14 +46,14 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
 ## Fork URL
 
 > **CURRENT PIN (authoritative):** the build pins the fork at commit
-> `6dfb045`, `main` after CERALIVE/libuvc #48.
+> `823d619`, `main` after CERALIVE/libuvc #49.
 > `scripts/check-libuvc-fork.sh` checks the two full commit IDs below against the build script.
 
-- **Plugin pin:** `main` after libuvc PR #48. The build
+- **Plugin pin:** `main` after libuvc PR #49. The build
   fetches the commit, not a tag or branch.
-- **Tag/HEAD commit SHA:** `6dfb045884d126c6f6eca032a7ddf96c96f07842`
+- **Tag/HEAD commit SHA:** `823d61974b7b2bc2a5b611474eeba9270ef6fac6`
 - **Base SHA (provenance only):** `68d07a00e11d1944e27b7295ee69673239c00b4b`, confirmed ancestor of the pinned commit.
-- **Supersedes:** `a6599678df4a3772e95432f45cdbda741d155ec0` (PR #47), an ancestor.
+- **Supersedes:** `6dfb045884d126c6f6eca032a7ddf96c96f07842` (PR #48), an ancestor.
 - **Library file:** `libuvc.so.0.0.10`. The SONAME is still `libuvc.so.0`.
 - **Hardware:** this commit has not been run on a board or with a real camera. On 2026-12-25 the
   capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3 and an earlier libuvc (`81f8063`,
@@ -61,10 +61,15 @@ Do not pin an upstream commit here. Upstream releases reach the plugin through a
   below. The fix of libuvc PR #39 ran on the same board in a small test program, with a Sony
   FX30 and the Pocket 3.
 
-**Why this pin moved.** Closing an isochronous stream now checks video before
+**Why this pin moved.** If all three attempts to select an isochronous video
+setting fail, close checks video before resetting the interface. Only a fresh
+timeout counts as silence. A camera that answers gets normal cleanup.
+
+**Why the pin moved to `6dfb045`.** Closing an isochronous stream checks video before
 each interface release, just as for bulk. In simulation a silent camera with
 two interfaces and a running helper spent one second waiting for answers.
-Linux can still reset the interface during release. Bulk stops are unchanged.
+Linux can spend up to five more seconds resetting the interface during release.
+About six seconds in all is an estimate, not a hardware measurement.
 
 **Why the pin moved to `a659967`.** A bulk camera can answer the USB endpoint clear even when
 its video controls have stopped answering. After a bulk stop, libuvc now checks
@@ -256,7 +261,7 @@ fork no longer asks for CMake 3.1.
 
 ```
 GIT_REPOSITORY https://github.com/CeraLive/libuvc.git
-GIT_TAG        6dfb045884d126c6f6eca032a7ddf96c96f07842   # main after PR #48
+GIT_TAG        823d61974b7b2bc2a5b611474eeba9270ef6fac6   # main after PR #49
 ```
 
 ### Historical pin: `e6620fa`
@@ -460,7 +465,9 @@ and retains the descriptor guards. Update the build pin and this ADR together
 and rerun the guards and tests. Otherwise restore the previous plugin package
 with its matching library.
 
-To restore `a659967`, revert the isochronous pin change including its guard and test.
+To restore `6dfb045`, revert the failed-start pin change including its guard and test.
+
+To restore `a659967`, also revert the isochronous stop pin change including its guard and test.
 
 To restore `62eaabd`, restore its matching plugin and library together. That pair
 lacks both the check after a bulk stop and the interruptible reopen.
@@ -496,7 +503,7 @@ libuvc is BSD-3-Clause. The fork must preserve the original `LICENSE` file and a
 
 1. **SHA pinning:** Pin the selected fork release by commit SHA, not by branch name. Branch names are mutable.
 2. **Reproducibility:** Two independent builds from the same SHA must produce byte-identical libuvc shared objects (modulo build timestamps embedded by the toolchain, if any).
-3. **Required capabilities:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures, the video endpoint clear on stop, a time limit on setup requests, `uvc_check_response` or the video check after bulk and isochronous stops. It must also reject an ADR that documents another commit than the build uses.
+3. **Required capabilities:** The pin guard must reject a matching pin without exact intervals, the lost-stream notice, `uvc_get_spec_version`, version 0.0.10, whole compressed pictures, the video endpoint clear on stop, a time limit on setup requests, `uvc_check_response` or the video check after bulk and isochronous stops and failed isochronous starts. It must also reject an ADR that documents another commit than the build uses.
 4. **No credential requirement:** Because the fork is PUBLIC, no `GIT_CREDENTIALS` or deploy keys are needed in CI. CI must confirm the clone succeeds without authentication.
 5. **Test suite green:** All existing ctest targets must pass against the fork-sourced libuvc, including sanitizer variants.
 

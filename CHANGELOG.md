@@ -23,6 +23,7 @@ Changes on main since v2026.9.0.
 - Finding, opening and checking a camera now has a four-second limit. A working camera can miss it. The first video request still has two seconds and later setup requests have five seconds each.
 - In simulations, a bulk camera that still answered basic USB requests but not video requests stopped sooner. The helper returned it to the system driver after close. Without the helper, Stop can still wait for the driver.
 - In simulations, a silent isochronous camera also closed sooner with the helper. Linux can still reset the interface during close.
+- In simulation, if a camera stopped answering after setup, closing it after a failed switch to the isochronous video setting avoided another long wait. Start still tries three times.
 - The LGPL-2.1 license text is included in the repository.
 
 Hardware check: on 2026-12-25 the capture plugin ran on a ROCK 5B+ with a DJI Osmo Pocket 3 (H.264) and an earlier libuvc. All 13 of the camera's modes streamed. The picture size was changed 24 times, and the new size came through each time. One unplug during a stream was reported at once, and the picture came back after replugging. The restart fix ran on the same board in a small test program, with a Sony FX30 and the Pocket 3.
